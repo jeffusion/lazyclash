@@ -83,12 +83,6 @@ func TestSnapshotDeadlineIdentifiesFailedPhase(t *testing.T) {
 		t.Run(phase.Error(), func(t *testing.T) {
 			a, svc := runningApp(t)
 			switch phase {
-			case snapshotInstance:
-				unlock, err := a.lockHome(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer unlock()
 			case snapshotService:
 				a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
 					<-ctx.Done()
@@ -102,6 +96,15 @@ func TestSnapshotDeadlineIdentifiesFailedPhase(t *testing.T) {
 				}
 			}
 			synctest.Test(t, func(t *testing.T) {
+				if phase == snapshotInstance {
+					// Create the lock's wait queue in the same bubble as
+					// Snapshot so its deadline advances while queued.
+					unlock, err := a.lockHome(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unlock()
+				}
 				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 				defer cancel()
 				s, err := a.Snapshot(ctx)
