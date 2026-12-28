@@ -49,7 +49,7 @@ func TestYAMLEditorFormatUndoOnlyBeforeNextEdit(t *testing.T) {
 		e := NewEditor(source)
 		e.SetWidth(23)
 		e.Focus()
-		e.moveFormatCaret(source, 1, 12)
+		e.placeCaret(source, 1, 12)
 		before := e.SelectionState().caret
 		if changed, failure := e.Format(); !changed || failure != "" {
 			t.Fatalf("format did not run: %q", failure)

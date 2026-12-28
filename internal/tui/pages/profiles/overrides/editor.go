@@ -223,23 +223,20 @@ func (c *Workspace) EditInput(msg tea.Msg) (cmd tea.Cmd, changed bool, problem s
 			}
 		}
 	}
-	if area := e.Area(c.Page.Focus); area != nil {
-		before := area.Value()
-		if c.Page.Focus == YAMLTextID {
-			var failure string
-			cmd, failure = e.YAML.Handle(msg, before)
-			if failure != "" {
-				return nil, false, failure
-			}
-		} else {
-			*area, cmd = area.Update(msg)
+	if c.Page.Focus == YAMLTextID {
+		before := e.YAML.Value()
+		cmd, problem = e.YAML.Handle(msg, before)
+		if problem != "" {
+			return nil, false, problem
 		}
-		if value := area.Value(); value != before {
+		if value := e.YAML.Value(); value != before {
 			changed = true
-			if c.Page.Focus == YAMLTextID {
-				e.yamlDirty = value != e.yamlOriginal
-			}
+			e.yamlDirty = value != e.yamlOriginal
 		}
+	} else if area := e.Area(c.Page.Focus); area != nil {
+		before := area.Value()
+		*area, cmd = area.Update(msg)
+		changed = area.Value() != before
 	}
 	return cmd, changed, ""
 }

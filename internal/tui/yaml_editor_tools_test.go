@@ -14,7 +14,7 @@ func TestYAMLEditorTerminalClipboardAppliesOnlyToRequestingDraft(t *testing.T) {
 	const source = "mode: rule\n"
 	const clipboardText = "mode: direct\r\n"
 	ctrlV := tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl}
-	for _, scenario := range []string{"accepted", "empty", "invalid characters", "oversize", "caret changed", "selection changed", "draft changed", "key returned", "editor closed", "unrelated selector", "timeout", "manual pasted"} {
+	for _, scenario := range []string{"accepted", "key released", "empty", "invalid characters", "oversize", "caret changed", "selection changed", "draft changed", "key returned", "editor closed", "unrelated selector", "timeout", "manual pasted"} {
 		t.Run(scenario, func(t *testing.T) {
 			reply := tea.ClipboardMsg{Content: clipboardText, Selection: ansi.SystemClipboard}
 			m := inlineProfileEditorFixture(t, source)
@@ -31,6 +31,12 @@ func TestYAMLEditorTerminalClipboardAppliesOnlyToRequestingDraft(t *testing.T) {
 			}
 			expected := source
 			switch scenario {
+			case "key released":
+				m, _ = update(m, tea.KeyReleaseMsg(ctrlV))
+				if m.profileDialogs.yamlPaste != r || editor.area.SelectedText() != source {
+					t.Fatal("key release lost the pending paste or its selection")
+				}
+				expected = "mode: direct\n"
 			case "accepted":
 				expected = "mode: direct\n"
 			case "empty":

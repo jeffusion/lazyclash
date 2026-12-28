@@ -270,9 +270,15 @@ func TestOverrideExternalGlyphFollowsSharedYAMLTools(t *testing.T) {
 				}
 			}
 			m = finishFocusTooltip(t, m)
+			wantY := ext.Y - m.tooltip.bounds.H
+			if !m.lowColor() && tc.width > 24 {
+				// The single-row color hint fits in the unused row below
+				// the toolbar, leaving the last YAML row exposed.
+				wantY = ext.Y + ext.H
+			}
 			if m.tooltip.open != profileEditorExternal || m.tooltipFocus() != profileEditorExternal ||
-				!strings.Contains(ansi.Strip(m.screen), "外部编辑") || m.tooltip.bounds.Y+m.tooltip.bounds.H != ext.Y {
-				t.Fatal("keyboard focus did not open the localized tooltip immediately above the tool")
+				!strings.Contains(ansi.Strip(m.screen), "外部编辑") || m.tooltip.bounds.Y != wantY {
+				t.Fatal("keyboard focus did not open the localized tooltip next to the tool")
 			}
 			m, _ = update(m, special(tea.KeyTab))
 			if m.profileDialogs.editor.inline.focus != profileEditorCancel || m.tooltip.open != "" ||
@@ -282,8 +288,8 @@ func TestOverrideExternalGlyphFollowsSharedYAMLTools(t *testing.T) {
 			m, _ = update(m, tea.MouseMotionMsg{X: ext.X + 1, Y: ext.Y})
 			m, _ = update(m, m.tooltip.generation)
 			if m.tooltip.open != profileEditorExternal || !strings.Contains(ansi.Strip(m.screen), "外部编辑") ||
-				m.tooltip.bounds.Y+m.tooltip.bounds.H != ext.Y {
-				t.Fatal("hover did not activate the external edit tooltip immediately above the tool")
+				m.tooltip.bounds.Y != wantY {
+				t.Fatal("hover and keyboard focus placed the external edit hint differently")
 			}
 			body := findTarget(t, m, profileEditorText)
 			m, _ = update(m, tea.MouseMotionMsg{X: body.X, Y: body.Y})

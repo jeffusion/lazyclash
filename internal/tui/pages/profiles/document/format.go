@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -43,7 +42,7 @@ func (e *Editor) Format() (bool, string) {
 		col += afterIndent - beforeIndent
 	}
 	e.SetValue(after)
-	e.moveFormatCaret(after, row, col)
+	e.placeCaret(after, row, col)
 	e.formatUndo = &formatUndo{original: before, caret: caret}
 	return true, ""
 }
@@ -53,20 +52,6 @@ func yamlLineIndent(text string, row int) int {
 		_, text, _ = strings.Cut(text, "\n")
 	}
 	return len(text) - len(strings.TrimLeft(text, " "))
-}
-
-// The textarea exposes logical position lookup but does not expose a row
-// setter. Find the rendered start of the desired logical line, independent
-// of wraps, without walking and repainting each intervening row.
-func (e *Editor) moveFormatCaret(value string, row, col int) {
-	top := e.ScrollYOffset()
-	displayRow := sort.Search(len(value)+e.LineCount(), func(y int) bool {
-		return e.PositionAt(0, y-top).Row >= row
-	})
-	e.BeginSelection(0, displayRow-top)
-	e.EndSelection()
-	e.SetCursorColumn(col)
-	e.SetHeight(e.Height())
 }
 
 func FormatYAML(source string) (string, string) {

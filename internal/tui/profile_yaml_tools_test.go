@@ -289,3 +289,33 @@ func TestEditableYAMLFormatSilentlyKeepsValidYAMLWhenFormattingIsUnsafe(t *testi
 		})
 	}
 }
+
+func TestEditableYAMLClickInDistantWindowEditsTheDisplayedRow(t *testing.T) {
+	for _, inline := range []bool{false, true} {
+		m, editor, textID, _, _ := editableYAMLFixture(t, inline)
+		source := "prepend:\n" + strings.Repeat("  - DOMAIN,edge.example.invalid,DIRECT\n", 550)
+		doc := editor(m)
+		doc.SetValue(source)
+		doc.MoveToBegin()
+		m.layout()
+		area := findTarget(t, m, textID)
+		if !doc.Scroll(300) {
+			t.Fatal("could not browse to the distant block")
+		}
+		m.layout()
+		point := m.textareaOrigin(area)
+		m, _ = update(m, tea.MouseClickMsg{X: point.X, Y: point.Y, Button: tea.MouseLeft}, tea.MouseReleaseMsg{X: point.X, Y: point.Y, Button: tea.MouseLeft})
+		if editor(m).Line() != 300 || editor(m).Column() != 0 {
+			t.Fatalf("inline=%v: click resolved to %d:%d", inline, editor(m).Line(), editor(m).Column())
+		}
+		m, _ = update(m, paste("# local\n"))
+		lines := strings.Split(source, "\n")
+		lines[300] = "# local\n" + lines[300]
+		if editor(m).Value() != strings.Join(lines, "\n") {
+			t.Fatalf("inline=%v: editing a distant row changed other lines", inline)
+		}
+		if !inline && !m.profileDialogs.customization.HasUnstagedYAML() {
+			t.Fatal("incremental editor missed an edit outside the first window")
+		}
+	}
+}

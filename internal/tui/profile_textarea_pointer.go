@@ -67,7 +67,9 @@ func (m *Model) textareaOrigin(hit layout.Region) image.Point {
 }
 
 func (m *Model) endTextareaDrag() {
-	if area := m.inputTextarea(m.textareaDrag); area != nil {
+	if editor := m.profileYAMLEditor(m.textareaDrag); editor != nil {
+		editor.EndSelection()
+	} else if area := m.inputTextarea(m.textareaDrag); area != nil {
 		area.EndSelection()
 	}
 	m.textareaDrag = ""
@@ -106,7 +108,12 @@ func (m *Model) textareaMouse(event tea.MouseMsg) (bool, tea.Cmd) {
 				m.textareaDrag = hit.ID
 				m.hover = hit.ID
 				origin := m.textareaOrigin(hit)
-				area.BeginSelection(mouse.X-origin.X, min(max(mouse.Y-origin.Y, 0), area.Height()-1))
+				x, y := mouse.X-origin.X, min(max(mouse.Y-origin.Y, 0), area.Height()-1)
+				if editor := m.profileYAMLEditor(hit.ID); editor != nil {
+					editor.BeginSelection(x, y)
+				} else {
+					area.BeginSelection(x, y)
+				}
 				return true, cmd
 			}
 		}
