@@ -1,8 +1,10 @@
 """Regression checks for PTY polling semantics and Go fixture startup."""
+import base64
 import json
 import os
 from pathlib import Path
 import runpy
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -30,12 +32,61 @@ class PollingTerminal(smoke.Terminal):
 
 
 class PollingTests(unittest.TestCase):
+    def test_kitty_counts_startup_icons_through_the_first_plot_only(self):
+        graphics = runpy.run_path(str(Path(__file__).with_name("graphics-pty.py")))
+        end = graphics["FRAME_END"]
+
+        def upload(width, height, kind):
+            # The dashboard check reads just the PNG header of each upload.
+            header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+            header += struct.pack(">IIBBBBB", width, height, 8, kind, 0, 0, 0)
+            return b"\x1b_Ga=T,f=100;" + base64.b64encode(header) + b"\x1b\\"
+
+        icons = upload(24, 24, 6) * 7
+        plot = upload(192, 120, 2) * 8 + end
+        update = upload(84, 120, 2) + end
+        zoom = upload(22, 23, 6) * 7 + end
+        for separator in (b"", end):
+            with self.subTest(separate_frames=bool(separator)):
+                term = PollingTerminal([
+                    {"data": icons + separator + plot + update}, {"data": icons + end},
+                    {"data": b"\x1b[14t"}, {"data": zoom}, {"data": zoom},
+                ])
+                term.send, term.resize = Mock(), Mock()
+                with patch("builtins.print"):
+                    graphics["dashboard_updates"](term)
+                term.resize.assert_called_once_with(145, 42)
+
+        # A later frame in the same PTY read must not hide missing startup icons.
+        term = PollingTerminal([{"data": plot + icons + end}])
+        with self.assertRaisesRegex(AssertionError, "uploaded 0 vector icons"):
+            graphics["dashboard_updates"](term)
+
     def test_complete_wait_skips_partial_and_synchronized_frames(self):
         terminal = PollingTerminal([{"state": "csi"}, {"synchronized": True}, {}])
         checked = []
         terminal.wait_until(lambda: checked.append(True) or True, "ready", interval=0.04)
         self.assertEqual(checked, [True])
         self.assertEqual(terminal.intervals, [0.04] * 3)
+
+    def test_resize_requires_new_output_even_when_the_old_marker_is_still_visible(self):
+        terminal = PollingTerminal([{}, {"data": b"header", "synchronized": True},
+                                    {"data": b" ready"}, {"data": b" body"}, {}, {}])
+        terminal.screen.columns, terminal.screen.rows = 114, 24
+        terminal.raw.extend(b"old")
+        terminal.resize = Mock()
+        inspected = []
+        terminal.resize_until(80, 24, lambda: inspected.append(bytes(terminal.raw)) or True, "header")
+        terminal.resize.assert_called_once_with(80, 24)
+        self.assertEqual(inspected, [b"oldheader ready"])
+        self.assertEqual(terminal.raw, b"oldheader ready body")
+
+    def test_unchanged_size_needs_no_redraw(self):
+        terminal = PollingTerminal([{}, {}])
+        terminal.screen.columns, terminal.screen.rows = 120, 32
+        terminal.resize = Mock()
+        terminal.resize_until(120, 32, lambda: True, "already laid out")
+        terminal.resize.assert_called_once_with(120, 32)
 
     def test_legacy_page_wait_can_accept_partial_parser_state(self):
         terminal = PollingTerminal([{"state": "csi"}])
@@ -64,12 +115,45 @@ class PollingTests(unittest.TestCase):
         terminal.wait_absent("needle")
         self.assertEqual(terminal.intervals, [0.1])
 
+    def test_proxy_save_waits_for_the_new_port_on_the_actionable_settings_row(self):
+        terminal = PollingTerminal([{}, {}, {}, {}])
+        saved = "Proxy Ports  17897\nEnter Edit ports"
+        terminal.screen.text = Mock(side_effect=[
+            "Edit Proxy Ports\n" + saved, "Proxy Ports  17897\nSaving",
+            "Proxy Ports  7897\nOther row 17897\nEnter Edit ports", saved,
+        ])
+        terminal.wait_proxy_port_saved(17897)
+        self.assertEqual(len(terminal.intervals), 4)
+
     def test_controller_save_waits_for_an_actionable_listener_row(self):
         action = "Enter Edit HTTP(S) Listener"
         terminal = PollingTerminal([{}, {}, {}])
         terminal.screen.text = Mock(side_effect=["Saving", "Edit External Control (API)\n" + action, action])
         terminal.wait_controller_saved()
         self.assertEqual(len(terminal.intervals), 3)
+
+    def test_profile_card_age_tracks_fetch_and_can_cross_a_minute_during_save(self):
+        module = runpy.run_path(str(Path(__file__).with_name("profiles-pty.py")))
+        check = module["assert_fetch_age"]
+        updated = "1970-01-01T00:00:00.123456789Z"
+        with patch("time.time", return_value=62):
+            check("Test    just now", updated, 58)
+            check("Test    1m ago", updated, 58)
+            for wrong in ("Test    just now", "Test    11m ago", "1m ago    Test"):
+                with self.assertRaisesRegex(AssertionError, "misplaced fetch age"):
+                    check(wrong, updated, 61)
+
+    def test_profile_column_waits_for_all_cards_after_resize(self):
+        module = runpy.run_path(str(Path(__file__).with_name("profiles-pty.py")))
+        visible = module["profile_column_visible"]
+        terminal = PollingTerminal()
+        names = ["Home", "Work", "Travel"]
+        terminal.screen.cells = [" Home   Work  ", " Travel  "]
+        self.assertFalse(visible(terminal, names))
+        terminal.screen.cells = [" Home  ", " Travel  "]
+        self.assertFalse(visible(terminal, names))
+        terminal.screen.cells = [" Home  ", " Work  ", " Travel  "]
+        self.assertTrue(visible(terminal, names))
 
     def test_saved_profile_menus_wait_for_validation_and_keep_an_exact_count(self):
         module = runpy.run_path(str(Path(__file__).with_name("profiles-pty.py")))
@@ -83,6 +167,237 @@ class PollingTests(unittest.TestCase):
         extra.screen.text = lambda: "First ⋯\nSecond ⋯\nThird ⋯"
         with self.assertRaisesRegex(AssertionError, "expected 2 saved profile card menus"):
             check(extra, 2)
+
+    def test_provider_resize_waits_for_toolbar_and_modal_close(self):
+        resize = runpy.run_path(str(Path(__file__).with_name("rules-management-pty.py")))["resize_provider_panel"]
+        terminal = PollingTerminal([{"data": b"body"}, {}, {}, {"data": b"title"},
+                                    {}, {}, {"data": b"actions"}, {}, {}])
+        terminal.screen = smoke.Screen(40, 16)
+        terminal.resize = Mock()
+        # Shrinking can leave the first provider visible while clipping the
+        # toolbar. The last line repeats the close shortcut outside the modal.
+        cells = terminal.screen.cells
+        cells[1][3] = "▦"
+        cells[7][:9] = "scroll-00"
+        cells[15][:5] = "Close"
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            if len(terminal.intervals) == 4:
+                cells[1][31] = "↻"
+            if len(terminal.intervals) == 7:
+                cells[13][32:37] = "Close"
+
+        terminal.read = redraw
+        resize(terminal, 40, 16, {"providers.close": "Close"})
+        self.assertEqual(len(terminal.intervals), 9)
+
+    def test_log_search_waits_past_cleared_query_and_partial_results(self):
+        check = runpy.run_path(str(Path(__file__).with_name("logs-pty.py")))["wait_for_case_match"]
+        terminal = PollingTerminal([{}, {}, {}, {}, {"data": b"last row"}, {}, {}])
+        match = "event-054 Case-Needle"
+        states = [match + " ERROR-MARKER", "case-needle " + match,
+                  "case-needle " + match + " 11 / 60", "case-needle " + match + " 1 / 60 ERROR-MARKER"]
+        terminal.screen.text = lambda: ("case-needle " + match + " 1 / 60" if terminal.raw
+                                        else states[len(terminal.intervals) - 1])
+        check(terminal)
+        self.assertTrue(terminal.raw)
+
+        retained = PollingTerminal([{}, {}, {}])
+        retained.screen.text = lambda: "case-needle ERROR-MARKER " + match + " 1 / 60"
+        with self.assertRaisesRegex(AssertionError, "unrelated messages"):
+            check(retained)
+
+    def test_log_pause_reads_past_header_into_paused_rows(self):
+        paused = runpy.run_path(str(Path(__file__).with_name("logs-pty.py")))["paused_events"]
+        words = {"logs.resume_display": "Resume", "logs.display_paused": "Paused",
+                 "logs.latest": "Latest", "logs.new_count": "%d new"}
+        terminal = PollingTerminal([{}, {}, {}, {"data": b"list and footer"}, {}, {}])
+        terminal.screen = smoke.Screen(40, 5)
+        cells = terminal.screen.cells
+        cells[0][:6] = "Resume"
+        cells[1][:9] = "event-001"
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            if terminal.raw:
+                cells[1][:9] = "event-002"
+                cells[-2][:13] = "Paused Latest"
+
+        terminal.read = redraw
+        self.assertEqual(paused(terminal, words), [2])
+
+    def test_wrapped_log_rechecks_message_column_after_resize(self):
+        module = runpy.run_path(str(Path(__file__).with_name("logs-pty.py")))
+        terminal = PollingTerminal([{}, {}, {}, {}, {}])
+        terminal.screen = smoke.Screen(40, 4)
+        terminal.screen.cells[0] = list("                 event-057")
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            if len(terminal.intervals) == 3:
+                terminal.screen.cells = [list("   LONG-MESSAGE-END")]
+            if len(terminal.intervals) == 4:
+                terminal.screen.cells = [list("   event-057"), list("   LONG-MESSAGE-"), list("   END")]
+
+        terminal.read = redraw
+        module["wait_long_payload"](terminal)
+        self.assertEqual(len(terminal.intervals), 4)
+
+    def test_overview_tab_waits_for_new_complete_output(self):
+        module = runpy.run_path(str(Path(__file__).with_name("overview-pty.py")))
+        terminal = PollingTerminal([{}, {}, {"data": b"new", "synchronized": True}, {"data": b" focus"}])
+        terminal.raw.extend(b"old")
+        terminal.send = Mock()
+        module["tab_to_next_control"](terminal)
+        terminal.send.assert_called_once_with(b"\t")
+        self.assertEqual(terminal.raw, b"oldnew focus")
+
+    def test_overview_cards_wait_for_the_outline_before_reading_a_heading(self):
+        module = runpy.run_path(str(Path(__file__).with_name("overview-pty.py")))
+        terminal = PollingTerminal([{}, {"data": b"clock"}, {}, {},
+                                    {"data": b"card", "synchronized": True},
+                                    {"data": b" heading"}, {}, {}])
+        terminal.send = Mock()
+        terminal.screen.cells = [list("User service")]
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            if b"card" in terminal.raw:
+                terminal.screen.cells = [list("┌──┐"), list("Core")]
+
+        terminal.read = redraw
+        module["tab_to_cards"](terminal)
+        terminal.send.assert_called_once_with(b"\t")
+        self.assertEqual(terminal.raw, b"clockcard heading")
+        self.assertEqual(len(terminal.intervals), 8)
+
+    def test_overview_tab_recognizes_adjacent_offline_site_menus(self):
+        module = runpy.run_path(str(Path(__file__).with_name("overview-pty.py")))
+        terminal = PollingTerminal([{}, {}, {"data": b"site"}, {}, {}, {"data": b"next"}, {}, {}])
+        terminal.send = Mock()
+        terminal.screen.cells = [list("Enter Menu")]
+        terminal.screen.text = lambda: {b"": "› GitHub", b"site": "› Google",
+                                        b"sitenext": "› Start"}[bytes(terminal.raw)]
+        module["tab_controls"](terminal, ["Start"], (), [], "no-color")
+        self.assertEqual(terminal.send.call_count, 2)
+
+    def test_overview_tab_recognizes_wide_plain_mode_markers(self):
+        module = runpy.run_path(str(Path(__file__).with_name("overview-pty.py")))
+        terminal = PollingTerminal([{}, {}, {"data": b"next"}, {}, {}])
+        terminal.send = Mock()
+        terminal.screen.cells = [list("Enter Mode")]
+        terminal.screen.text = lambda: "+   规则        全局" if not terminal.raw else "*   规则    ›   全局"
+        modes = ["规则", "全局"]
+        module["tab_controls"](terminal, modes, modes, [], "no-color")
+        terminal.send.assert_called_once_with(b"\t")
+
+    def test_overview_hover_waits_for_a_complete_color_change(self):
+        module = runpy.run_path(str(Path(__file__).with_name("overview-pty.py")))
+        wait = module["wait_ip_refresh_hover"]
+        terminal = PollingTerminal([{}, {}, {"data": b"hover", "synchronized": True},
+                                    {"data": b"end"}])
+        terminal.screen.styles = [[None, ("idle", "surface")]]
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            if terminal.raw:
+                terminal.screen.styles[0][1] = ("accent", "surface")
+
+        terminal.read = redraw
+        wait(terminal, 1, 0, "accent", "surface")
+        self.assertEqual(terminal.raw, b"hoverend")
+
+        terminal = PollingTerminal([{"closed": True}])
+        terminal.screen.styles = [[None, ("accent", "wrong")]]
+        with self.assertRaisesRegex(AssertionError, "IP refresh icon"):
+            wait(terminal, 1, 0, "accent", "surface")
+
+    def test_default_sort_waits_for_the_same_completed_header(self):
+        module = runpy.run_path(str(Path(__file__).with_name("connections-pty.py")))
+        words = {"connections.destination": "Host", "connections.chain": "Chain"}
+        terminal = PollingTerminal([{}, {}, {}, {"synchronized": True}, {}, {}, {}])
+        terminal.screen.cells = [list("Host Chain ▼")]
+        rows = iter(["Host Chain ▼", "", "Host Chain ▲", "Host Chain", "Host Chain"])
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            terminal.screen.cells[0] = list(next(rows, "Host Chain"))
+
+        terminal.read = redraw
+        module["wait_for_default_sort"](terminal, words, 0)
+        self.assertEqual(len(terminal.intervals), 7)
+
+    def test_group_wait_does_not_accept_the_previous_disclosure(self):
+        module = runpy.run_path(str(Path(__file__).with_name("proxies-pty.py")))
+        wait = module["wait_group_disclosure"]
+        old, new = module["DISCLOSURE_EXPANDED"], module["DISCLOSURE_COLLAPSED"]
+        terminal = PollingTerminal([{}, {}, {"synchronized": True}, {}, {"data": b"cards"}, {}, {}])
+        disclosure = Mock(side_effect=[old, old, None, new])
+        with patch.dict(wait.__globals__, group_disclosure=disclosure):
+            wait(terminal, "PROXY", new)
+        self.assertEqual(terminal.raw, b"cards")
+
+    def test_home_waits_for_the_group_not_the_focused_member(self):
+        module = runpy.run_path(str(Path(__file__).with_name("proxies-pty.py")))
+        focus = module["focus_first_group"]
+        terminal = PollingTerminal([{}, {}, {"data": b"header"}, {"data": b"footer"}, {}, {}])
+        terminal.key = Mock()
+        terminal.screen.text = lambda: "› AUTO"
+
+        def header(_, name):
+            if not terminal.raw:
+                return 2, 4, 80, "  AUTO"
+            return 2, 4, 80, "› ← AUTO"
+
+        with patch.dict(focus.__globals__, group_header=header):
+            focus(terminal, "AUTO")
+        terminal.key.assert_called_once_with(b"\x1b[H")
+        self.assertEqual(terminal.raw, b"headerfooter")
+
+    def test_proxy_height_waits_for_updated_group_spacing(self):
+        module = runpy.run_path(str(Path(__file__).with_name("proxies-pty.py")))
+        resize = module["resize_directory"]
+        terminal = PollingTerminal([{"data": b"header"}, {}, {}, {"data": b"body"}, {}, {}])
+        terminal.screen.columns, terminal.screen.rows = 80, 32
+        terminal.resize = Mock()
+        first = (4, 4, 76, "PROXY")
+        header = Mock(side_effect=[first, (0, 7), AssertionError(), first, (0, 7), first, (0, 6)])
+        with patch.dict(resize.__globals__, group_header=header):
+            resize(terminal, 80, 20, 2)
+        terminal.resize.assert_called_once_with(80, 20)
+        self.assertEqual(terminal.raw, b"headerbody")
+        self.assertEqual(len(terminal.intervals), 6)
+
+    def test_collapse_all_waits_for_toolbar_and_closed_groups(self):
+        module = runpy.run_path(str(Path(__file__).with_name("proxies-pty.py")))
+        action = "Collapse all"
+        open_group = "PROXY " + module["DISCLOSURE_EXPANDED"]
+        closed_group = "AUTO " + module["DISCLOSURE_COLLAPSED"]
+        terminal = PollingTerminal([{}, {}, {}, {}, {}, {"data": b"toolbar"}, {}, {},
+                                    {"data": b"groups"}, {"data": b"footer"}, {}, {}])
+        terminal.screen.cells = [list(action), list(open_group), list(closed_group)]
+        terminal.screen.text = lambda: "\n".join(map("".join, terminal.screen.cells))
+        terminal.click_text = Mock()
+        read = terminal.read
+
+        def redraw(interval):
+            read(interval)
+            if terminal.raw == b"toolbar":
+                terminal.screen.cells = [list(open_group), list(closed_group)]
+            elif terminal.raw == b"toolbargroups":
+                terminal.screen.cells = [list(closed_group)]
+
+        terminal.read = redraw
+        module["collapse_all"](terminal, {"proxies.collapse_all": action})
+        terminal.click_text.assert_called_once_with(action)
+        self.assertEqual(terminal.raw, b"toolbargroupsfooter")
 
     def test_settle_needs_two_quiet_complete_reads(self):
         terminal = PollingTerminal([{}, {"state": "csi"}, {}, {"data": b"x"}, {}, {}])

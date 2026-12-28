@@ -385,6 +385,15 @@ class Terminal:
             # frame. Give the program a chance to replace the clipped old view.
             self.read(0.5)
 
+    def resize_until(self, columns, rows, ready, description):
+        """Wait for new output and the target layout, then drain the rest of that frame."""
+        changed = (columns, rows) != (self.screen.columns, self.screen.rows)
+        before = len(self.raw)
+        self.resize(columns, rows)
+        self.wait_until(lambda: (not changed or len(self.raw) > before) and ready(),
+                        description, timeout=4, interval=0.03, read_first=False)
+        self.settle()
+
     def key(self, data):
         self.send(data)
         self.read(0.08)
@@ -447,6 +456,16 @@ class Terminal:
         self.wait_until(lambda: self.screen.setting_control(label, "⚙"),
                         "Missing settings gear beside " + label)
         self.click(*self.screen.setting_control(label, "⚙"))
+
+    def wait_proxy_port_saved(self, port):
+        # Wait through validation, the listener change and the fresh snapshot.
+        # A typed value in the open editor is not evidence of a completed save.
+        def ready():
+            text = self.screen.text()
+            return ("Edit Proxy Ports" not in text and "Enter Edit ports" in text
+                    and any("Proxy Ports" in row and str(port) in row for row in text.splitlines()))
+
+        self.wait_until(ready, "Proxy port did not return to the updated settings row", timeout=30)
 
     def wait_controller_saved(self):
         # The editor title can disappear while the save is still pending.

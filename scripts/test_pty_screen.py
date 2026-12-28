@@ -7,6 +7,11 @@ import pty_driver as module
 Screen = module.Screen
 
 class ScreenTests(unittest.TestCase):
+    def test_selection_rail_and_edges_are_one_cell(self):
+        screen = Screen(5, 1)
+        screen.feed("▗▄▝▀".encode())
+        self.assertEqual(screen.cells[0], ["▗", "▄", "▝", "▀", " "])
+
     def test_glyph_queries_leave_cells_and_cursor_alone(self):
         screen = Screen(8, 1)
         for chunk in (b"A\x1b_25a1;s\x1b", b"\\\x1b_25a1;q;cp=e0b6\x1b\\", b"\x1b]7771;?;57526;57524\x1b\\B"):

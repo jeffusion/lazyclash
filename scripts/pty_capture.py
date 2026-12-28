@@ -64,7 +64,8 @@ def png(screen, path, font_path, cjk_path, size):
             if not text:
                 continue
             fg, bg, heavy, underline = screen.styles[y][x]
-            cells = 2 if unicodedata.east_asian_width(text[0]) in "WF" else 1
+            # The screen marks the second cell of each wide glyph.
+            cells = 2 if x + 1 < len(row) and row[x + 1] == "" else 1
             left, top = x * cell_w, y * cell_h
             draw.rectangle((left, top, left + cells * cell_w - 1, top + cell_h - 1), fill=bg)
             # Nerd Fonts uses both the BMP and supplementary private use areas.

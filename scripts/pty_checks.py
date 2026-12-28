@@ -35,10 +35,18 @@ def segmented_faces(titles, counts=None, *, screen=None):
         mode: (x - 1 - (widest - width - visible.get(mode, 0)) // 2, y)
         for mode, (x, y, width) in titles.items()
     }
-    # Look one cell outside the compact face for a cap or a plain marker.
-    # This works even when all titles have wrapped onto separate rows.
-    pad = int(screen is not None and any(
-        x > 0 and screen.cells[y][x - 1] in ("\ue0b6", "*", "+", "›") for x, y in compact.values()))
+    # Measure the equal padding from adjacent label centers. When every
+    # item wraps onto its own line only the normal one-cell pad is possible.
+    positions = list(compact.values())
+    for (x, y), (nx, ny) in zip(positions, positions[1:]):
+        if y == ny:
+            extra = nx - x - widest - 2
+            assert extra in (0, 2, 4, 6), "unexpected segment spacing"
+            pad = extra // 2
+            break
+    else:
+        pad = int(screen is not None and any(
+            x > 0 and screen.cells[y][x - 1] in ("\ue0b6", "*", "+", "›") for x, y in positions))
     return {mode: (x - pad, y, widest + 2 + 2 * pad) for mode, (x, y) in compact.items()}
 
 
