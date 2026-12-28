@@ -69,15 +69,18 @@ func (m *Model) beginProfileImport(draft app.ProfileDraft, operation string) tea
 	}, notificationOperation{Key: key, Context: title, profileImport: true})
 }
 
-// Show the committed card as soon as the snapshot is available for validation.
-// A later full snapshot reconciles library order and changes from other sessions.
+// Show the new card in its committed slot immediately. Otherwise the first
+// validation result can move cards while the user is navigating the grid.
+// A concurrent change from another session may have shortened the local list.
 func (m *Model) finishProfileSave(saved app.ProfileSaveResult, canceled bool) tea.Cmd {
 	if !slices.Contains(m.snapshot.Profiles, saved.ID) {
-		m.snapshot.Profiles = append(m.snapshot.Profiles, saved.ID)
+		ids := m.snapshot.Profiles
+		m.snapshot.Profiles = slices.Insert(slices.Clip(ids), min(saved.Position, len(ids)), saved.ID)
 	}
 	index := slices.IndexFunc(m.snapshot.ProfileDetails, func(info app.ProfileInfo) bool { return info.ID == saved.ID })
 	if index < 0 {
-		m.snapshot.ProfileDetails = append(m.snapshot.ProfileDetails, saved.ProfileInfo)
+		details := m.snapshot.ProfileDetails
+		m.snapshot.ProfileDetails = slices.Insert(slices.Clip(details), min(saved.Position, len(details)), saved.ProfileInfo)
 	} else {
 		m.snapshot.ProfileDetails = slices.Clone(m.snapshot.ProfileDetails)
 		m.snapshot.ProfileDetails[index] = saved.ProfileInfo
