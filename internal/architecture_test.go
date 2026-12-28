@@ -48,10 +48,10 @@ func TestPackageDependencies(t *testing.T) {
 				continue
 			case (pkg == "tui" || strings.HasPrefix(pkg, "tui/")) && projectPackage == "cli":
 				t.Errorf("%s calls the CLI from the TUI", name)
-			case pkg == "tui/layout" || pkg == "tui/theme":
+			case pkg == "tui/layout" || pkg == "tui/theme" || pkg == "tui/internal/graphics":
 				t.Errorf("%s imports %s from a UI primitive", name, dependency)
 			case pkg == "tui/widget":
-				if projectPackage != "tui/layout" && projectPackage != "tui/theme" && projectPackage != "i18n" && projectPackage != "termtext" {
+				if projectPackage != "tui/layout" && projectPackage != "tui/theme" && projectPackage != "tui/internal/graphics" && projectPackage != "i18n" && projectPackage != "termtext" {
 					t.Errorf("%s imports %s from outside the shared UI", name, dependency)
 				}
 			case strings.HasPrefix(pkg, "tui/"):

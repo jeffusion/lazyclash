@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/nelvko/lazyclash/internal/tui/internal/graphics"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
 )
 
@@ -49,27 +50,18 @@ func (c capsuleImage) RGBA64At(x, y int) color.RGBA64 {
 	}
 	w, h := float64(c.cell.X), float64(c.cell.Y)
 	px := float64(x) + .5
-	radius := min(w, h/2)
-	dx := math.Abs(px - c.centerX)
-	// Each end cap occupies one cell of the track.
+	// Leave daylight between consecutive rows and a small rim of rail
+	// around the thumb. Its center still travels exactly two cells.
+	radius := max(.5, h/2-math.Round(h*.065))
+	thumbRadius := max(.5, min(w, radius)-math.Round(h*.055))
+	dy := float64(y) + .5 - h/2
+	dot := graphics.DiscCoverage(px-c.centerX, dy, thumbRadius)
 	edge := max(0, w-px, px-(switchTrackWidth-1)*w)
-	// Integrate horizontal runs so a fractional shift redistributes edge
-	// coverage without changing the area of the circle.
-	const samples = 4
-	var track, dot float64
-	for i := range samples {
-		dy := float64(y) + (float64(i)+.5)/samples - h/2
-		span := w * math.Sqrt(1-4*dy*dy/(h*h))
-		track += min(1, max(0, span+.5-edge))
-		if r2 := radius*radius - dy*dy; r2 > 0 {
-			span = math.Sqrt(r2)
-			dot += min(1, 2*span, max(0, span+.5-dx))
-		}
-	}
+	track := graphics.EllipseCoverage(edge, dy, w, radius)
 	// RGBA64 stores premultiplied channels. The part outside the track
 	// remains transparent, including at the two end positions.
 	mix := func(bg, fg uint16) uint16 {
-		return uint16(math.Round((float64(bg)*(track-dot) + float64(fg)*dot) / samples))
+		return uint16(math.Round(float64(bg)*(track-dot) + float64(fg)*dot))
 	}
 	return color.RGBA64{R: mix(c.rail.R, c.thumb.R), G: mix(c.rail.G, c.thumb.G), B: mix(c.rail.B, c.thumb.B), A: mix(c.rail.A, c.thumb.A)}
 }

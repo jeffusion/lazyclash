@@ -68,6 +68,7 @@ const (
 
 	ProxyNodeSelectedBackground = "#3d546b"
 	ProxyCurrentMember          = "#c0c7d2"
+	ProxyReferenceArrow         = "#737f8c"
 	ProxyNodeEmphasizedBlue     = "#b8cfec"
 	ProxyNodeEmphasizedMeta     = "#cfd5df"
 	ProxyNodeEmphasizedFast     = "#b8dfb3"
@@ -113,12 +114,31 @@ func Render(s, foreground, background string, dimmed bool) string {
 	if dimmed {
 		return Backdrop(s)
 	}
-	style := lipgloss.NewStyle().Foreground(lipgloss.Color(foreground)).Background(lipgloss.Color(background))
+	// A single span has no margins, wrapping or alignment. Use the
+	// same SGR as Lip Gloss without measuring the line for padding.
+	fg, bg := lipgloss.Color(foreground), lipgloss.Color(background)
+	if fg != (lipgloss.NoColor{}) && bg != (lipgloss.NoColor{}) &&
+		!strings.ContainsAny(s, "\t\r\n") {
+		open := ansi.Style{}.ForegroundColor(fg).BackgroundColor(bg).String()
+		return open + RestoreAfterReset(s, open) + ansi.ResetStyle
+	}
+	style := lipgloss.NewStyle().Foreground(fg).Background(bg)
 	if strings.Contains(s, "\x1b[") {
 		open, _, _ := strings.Cut(style.Render("x"), "x")
 		s = RestoreAfterReset(s, open)
 	}
 	return style.Render(s)
+}
+
+// Canvas styles a rectangular, cell-aligned screen. Lip Gloss normally
+// measures every line again to pad shorter ones in multi-line text.
+func Canvas(screen, background string) string {
+	if screen == "" || strings.ContainsAny(screen, "\r\t") {
+		return Render(screen, Foreground, background, false)
+	}
+	open, close, _ := strings.Cut(Render("x", Foreground, background, false), "x")
+	screen = RestoreAfterReset(screen, open)
+	return open + strings.ReplaceAll(screen, "\n", close+"\n"+open) + close
 }
 
 // RestoreAfterReset keeps the enclosing surface or underline across nested

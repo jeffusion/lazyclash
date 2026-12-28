@@ -10,6 +10,38 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestRenderMatchesLipGlossColorSpans(t *testing.T) {
+	colors := []string{Foreground, Panel, "#0f0", "212", "", "#gggggg"}
+	for _, fg := range colors {
+		for _, bg := range colors {
+			style := lipgloss.NewStyle().Foreground(lipgloss.Color(fg)).Background(lipgloss.Color(bg))
+			open, _, _ := strings.Cut(style.Render("x"), "x")
+			for _, text := range []string{
+				"", "  ", " 节点 e\u0301 🇨🇳 ", "▄▀", "a\tb", "a\r\n字",
+				"\x1b[1mA\x1b[0m B\x1b[m字 ", "\x1b[31m红\x1b[m\x1b[0m",
+			} {
+				want := style.Render(RestoreAfterReset(text, open))
+				if got := Render(text, fg, bg, false); got != want {
+					t.Errorf("%q on %q, %q: got %q, want %q", fg, bg, text, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestCanvasKeepsNestedStylesOnAlignedRows(t *testing.T) {
+	for _, bg := range []string{Background, BackdropBackground} {
+		for _, screen := range []string{"", " ", "A 字\n🙂e\u0301 ", "\t\r\n",
+			Render("内容", Foreground, Panel, false) + " \n\x1b[1mhi\x1b[0m!  ",
+			"\x1b[48;5;27m文\x1b[m\n  ",
+		} {
+			if got, want := Canvas(screen, bg), Render(screen, Foreground, bg, false); got != want {
+				t.Errorf("canvas %q: got %q, want %q", screen, got, want)
+			}
+		}
+	}
+}
+
 func TestRowHoverIsDarkerThanCardAndCanvas(t *testing.T) {
 	for _, profile := range []colorprofile.Profile{colorprofile.TrueColor, colorprofile.ANSI256} {
 		for _, light := range []bool{false, true} {

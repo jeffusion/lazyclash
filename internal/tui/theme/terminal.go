@@ -55,24 +55,9 @@ func Adapt(screen string, profile colorprofile.Profile, light bool) string {
 // Mist. Leave quantization to Adapt, after the dialog has been composited.
 func ShadeBackdrop(screen string, profile colorprofile.Profile, light bool) string {
 	palette := framePalette{colorprofile.TrueColor, light}
-	veil := color.RGBA{8, 15, 26, 255}
-	if light {
-		veil = color.RGBA{157, 177, 197, 255}
-	} else if profile == colorprofile.ANSI256 {
-		// Keep the primary action above the first blue step in the xterm cube.
-		veil = color.RGBA{18, 25, 36, 255}
-	}
-	blend := func(ink, cover uint8) uint8 {
-		return uint8((45*int(ink) + 55*int(cover) + 50) / 100)
-	}
+	tint := newBackdropTint(profile, light)
 	return mapColors(Render(screen, Foreground, Background, false), func(c color.Color, role int) color.Color {
-		ink := rgba(palette.color(c, role))
-		r, g, b := blend(ink.R, veil.R), blend(ink.G, veil.G), blend(ink.B, veil.B)
-		if profile == colorprofile.ANSI256 && max(r, g, b)-min(r, g, b) < 32 {
-			// Near-neutral fills can otherwise jump to saturated cyan or blue.
-			return color.Gray{Y: uint8((int(r) + int(g) + int(b)) / 3)}
-		}
-		return color.RGBA{r, g, b, 255}
+		return tint.mix(rgba(palette.color(c, role)))
 	})
 }
 
@@ -152,4 +137,10 @@ func mapStyle(params ansi.Params, transform func(color.Color, int) color.Color) 
 
 func ForegroundForProfile(c color.Color, profile colorprofile.Profile, light bool) color.Color {
 	return (framePalette{profile, light}).color(c, 38)
+}
+
+// BackgroundForProfile uses the same background role as a terminal SGR 48.
+// Mist deliberately maps some RGB tokens differently for foreground ink.
+func BackgroundForProfile(c color.Color, profile colorprofile.Profile, light bool) color.Color {
+	return (framePalette{profile, light}).color(c, 48)
 }
