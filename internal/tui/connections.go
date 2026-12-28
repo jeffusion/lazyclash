@@ -23,7 +23,11 @@ func (m *Model) observeConnections(at time.Time) {
 	if m.connections.Observe(snapshot, at, m.runtime.source.Installation) {
 		m.hover, m.focus = "", "conn.active"
 	}
-	m.reconcileConnections()
+	// Rates, history and pending closes still advance in the background.
+	// Restore the list selection against the latest sample on page entry.
+	if m.page == "connections" || m.connections.Detail != nil {
+		m.reconcileConnections()
+	}
 }
 
 // A foreground service read can observe a stop or replacement before the stream
@@ -54,6 +58,11 @@ func (m *Model) connectionSnapshot() *controller.ConnectionSnapshot {
 }
 
 func (m *Model) reconcileConnections() {
+	// A single runtime message may carry several different samples. Changes
+	// to filtering, ordering or pause also come through here.
+	if m.connections.Frame != nil {
+		*m.connections.Frame = connections.Frame{}
+	}
 	previousIndex := m.connections.SelectedIndex
 	m.connections.Reconcile(m.filteredConnections(), m.liveConnectionSnapshot())
 	if m.page == "connections" && m.connections.Detail == nil && strings.HasPrefix(m.focus, "connection.") {
@@ -271,6 +280,7 @@ func (m *Model) connectionActivate(id string) tea.Cmd {
 			m.connections.Capture.ClearArchive()
 			m.connections.Selected, m.connections.SelectedIndex = "", 0
 			m.scroll, m.focus = 0, "conn.closed"
+			m.reconcileConnections()
 		}
 	case id == "conn.close-all":
 		if !m.connections.Confirming && m.canCloseAllConnections() {
@@ -298,7 +308,7 @@ func (m *Model) connectionActivate(id string) tea.Cmd {
 		c := m.connections.Detail
 		id, start, source := c.ID, c.Start, m.runtime.source
 		m.hover, m.focus = "", "conn.back"
-		cmd := m.begin(m.tr("connections.closing"), m.tr("connections.close_requested"), func(ctx context.Context) error {
+		cmd := m.beginConnectionClose(m.tr("connections.closing"), m.tr("connections.close_requested"), func(ctx context.Context) error {
 			return m.backend.CloseObservedConnection(ctx, id, start, source)
 		}, notificationOperation{Key: notificationKey("connection.close", id), Context: m.tr("connections.close") + " · " + id})
 		m.connections.StartClose(id, start, m.id)
@@ -321,9 +331,22 @@ func (m *Model) connectionActivate(id string) tea.Cmd {
 		// filtering or pause. Resume the live view to observe its result.
 		m.connections.Capture.Resume()
 		source := m.runtime.source
-		return m.begin(m.tr("connections.closing_all"), m.tr("connections.close_all_requested"), func(ctx context.Context) error {
+		return m.beginConnectionClose(m.tr("connections.closing_all"), m.tr("connections.close_all_requested"), func(ctx context.Context) error {
 			return m.backend.CloseAllConnections(ctx, source)
 		}, notificationOperation{Key: "connections.close-all", Context: m.tr("connections.close_all")})
 	}
 	return nil
+}
+
+// A full settings snapshot contains no connection rows. Leave successful
+// disconnects to the shared stream, without dropping an interrupted refresh
+// or the ownership recheck after a failed request.
+func (m *Model) beginConnectionClose(label, success string, work func(context.Context) error, op notificationOperation) tea.Cmd {
+	live := m.hasWatchedSnapshot()
+	return m.beginAction(label, func(ctx context.Context) resultMsg {
+		if err := work(ctx); err != nil {
+			return resultMsg{err: err}
+		}
+		return resultMsg{success: success, keepSnapshot: live}
+	}, op)
 }

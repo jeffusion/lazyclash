@@ -16,16 +16,7 @@ func (m *Model) connectionListView() connections.ListView {
 		Order: m.connections.Order, Reversed: m.connections.Reversed, CanSort: m.canSortConnections(), Light: m.effectiveTheme() == prefs.ThemeLight}
 }
 
-func (m *Model) beginConnectionFrame() func() {
-	rows, err := m.connectionSource().Filter(m.connections.Filter(), m.connections.Order, m.connections.Reversed)
-	m.connections.Frame = &connections.Frame{Rows: rows, InvalidFilter: err != nil}
-	return func() { m.connections.Frame = nil }
-}
-
 func (m *Model) filteredConnections() connections.Matches {
-	if frame := m.connections.Frame; frame != nil {
-		return frame.Rows
-	}
 	return m.connections.Rows(m.connectionSource())
 }
 

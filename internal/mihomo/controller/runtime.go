@@ -79,31 +79,51 @@ func (c Client) Connections(ctx context.Context) (ConnectionSnapshot, error) {
 	return decodeConnections(raw)
 }
 
+type wireConnection struct {
+	ID          string              `json:"id"`
+	Metadata    *ConnectionMetadata `json:"metadata"`
+	Upload      *int64              `json:"upload"`
+	Download    *int64              `json:"download"`
+	Start       time.Time           `json:"start"`
+	Chains      []string            `json:"chains"`
+	Rule        string              `json:"rule"`
+	RulePayload string              `json:"rulePayload"`
+}
+
+type connectionList struct {
+	rows    []wireConnection
+	present bool
+}
+
+// Decode the array while the input frame is available. A RawMessage
+// would copy the entire list just to unmarshal it a second time.
+func (c *connectionList) UnmarshalJSON(data []byte) error {
+	c.present = true // Mihomo sends null when idle. A missing field is invalid.
+	// Start a fresh slice even for a repeated field, so an incomplete
+	// record cannot inherit fields from the previous list. Typical rows
+	// with metadata take a few hundred bytes. Cap the speculative
+	// allocation for unusually verbose frames, not the decoded length.
+	const estimatedRowBytes, maxPrealloc = 320, 8192
+	c.rows = make([]wireConnection, 0, min(len(data)/estimatedRowBytes, maxPrealloc))
+	return json.Unmarshal(data, &c.rows)
+}
+
 func decodeConnections(raw []byte) (ConnectionSnapshot, error) {
 	var value struct {
-		UploadTotal   *int64          `json:"uploadTotal"`
-		DownloadTotal *int64          `json:"downloadTotal"`
-		Connections   json.RawMessage `json:"connections"`
-		Memory        uint64          `json:"memory"`
+		UploadTotal   *int64         `json:"uploadTotal"`
+		DownloadTotal *int64         `json:"downloadTotal"`
+		Connections   connectionList `json:"connections"`
+		Memory        uint64         `json:"memory"`
 	}
 	invalid := diag.New("diagnostic.api.connectionsResponse", "invalid Mihomo connections response")
-	if json.Unmarshal(raw, &value) != nil || value.UploadTotal == nil || value.DownloadTotal == nil || *value.UploadTotal < 0 || *value.DownloadTotal < 0 || len(value.Connections) == 0 {
+	if json.Unmarshal(raw, &value) != nil || value.UploadTotal == nil || value.DownloadTotal == nil || *value.UploadTotal < 0 || *value.DownloadTotal < 0 || !value.Connections.present {
 		return ConnectionSnapshot{}, invalid
 	}
-	var entries []struct {
-		ID          string              `json:"id"`
-		Metadata    *ConnectionMetadata `json:"metadata"`
-		Upload      *int64              `json:"upload"`
-		Download    *int64              `json:"download"`
-		Start       time.Time           `json:"start"`
-		Chains      []string            `json:"chains"`
-		Rule        string              `json:"rule"`
-		RulePayload string              `json:"rulePayload"`
+	entries := value.Connections.rows
+	result := ConnectionSnapshot{
+		UploadTotal: *value.UploadTotal, DownloadTotal: *value.DownloadTotal, Memory: value.Memory,
+		Connections: make([]Connection, 0, len(entries)),
 	}
-	if json.Unmarshal(value.Connections, &entries) != nil {
-		return ConnectionSnapshot{}, invalid
-	}
-	result := ConnectionSnapshot{UploadTotal: *value.UploadTotal, DownloadTotal: *value.DownloadTotal, Connections: []Connection{}, Memory: value.Memory}
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if !ValidConnectionID(entry.ID) || seen[entry.ID] || entry.Metadata == nil || entry.Upload == nil || entry.Download == nil || *entry.Upload < 0 || *entry.Download < 0 {

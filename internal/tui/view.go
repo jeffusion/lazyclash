@@ -123,7 +123,8 @@ func (m *Model) renderLayout() { m.renderFrame(false) }
 
 func (m *Model) renderFrame(repairFocus bool) {
 	if m.page == "connections" && m.connections.Frame == nil {
-		defer m.beginConnectionFrame()()
+		m.connections.Frame = &connections.Frame{}
+		defer func() { m.connections.Frame = nil }()
 	}
 	cache := &dashboardFrame{}
 	if repairFocus {

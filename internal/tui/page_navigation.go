@@ -82,6 +82,9 @@ func (m *Model) browsePage(page string) {
 		m.rules.Stop()
 		m.page = page
 		m.scroll = m.pageViews[page].scroll
+		if page == "connections" {
+			m.reconcileConnections()
+		}
 		m.checkRuleReturn(false)
 		m.hover = ""
 	}

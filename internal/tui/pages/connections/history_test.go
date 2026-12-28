@@ -69,6 +69,30 @@ func TestConnectionHistoryDoesNotAliasSnapshotsOrReturnedEntries(t *testing.T) {
 	}
 }
 
+func TestConnectionHistoryOwnsUnchangedAndReplacedChains(t *testing.T) {
+	at := time.Unix(1000, 0)
+	var history History
+	first := controller.Connection{ID: "first", Start: at, Chains: []string{"A", "PROXY"}}
+	second := controller.Connection{ID: "second", Start: at, Chains: []string{"B", "PROXY"}}
+	history.Observe(historySnapshot(at, first, second), at, "installation")
+	first.Chains[0], second.Chains[0] = "mutated", "mutated"
+	first.Chains, second.Chains = []string{"A", "PROXY"}, []string{"C", "PROXY"}
+	first.Upload = 42
+	next := historySnapshot(at.Add(time.Second), first, second)
+	rates := history.Observe(next, at, "installation")
+	if got := rates.For(first.ID); !got.Valid || got.Upload != 42 || len(history.Rows()) != 0 {
+		t.Fatal("updating a path changed the connection lifetime or rate")
+	}
+	first.Chains[0], second.Chains[0] = "reused", "reused"
+	next.Connections.Connections[0].Upload = 0
+	history.Observe(historySnapshot(at.Add(2*time.Second)), at, "installation")
+	rows := history.Rows()
+	if len(rows) != 2 || rows[0].Connection.Chains[0] != "A" || rows[0].Connection.Upload != 42 ||
+		rows[1].Connection.Chains[0] != "C" {
+		t.Fatal("the archive retained a mutable input row or chain")
+	}
+}
+
 func TestConnectionHistoryIgnoresDuplicateAndOutOfOrderSuccessfulSamples(t *testing.T) {
 	at := time.Unix(1000, 0)
 	one := controller.Connection{ID: "one", Start: at}
@@ -255,6 +279,11 @@ func TestConnectionHistoryRetainsOnlyNewestFiveHundred(t *testing.T) {
 	history.Observe(historySnapshot(at.Add(time.Second)), at, "installation")
 	if len(history.closed) != historyLimit || cap(history.closed) >= len(rows) {
 		t.Fatal("large closure batch retained backing storage for discarded entries")
+	}
+	for i, entry := range history.closed {
+		if entry.Connection.ID != rows[i].ID || !entry.ClosedAt.Equal(at.Add(time.Second)) {
+			t.Fatalf("incorrect order or closure time at row %d", i)
+		}
 	}
 }
 

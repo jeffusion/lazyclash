@@ -21,3 +21,19 @@ func TestRateAndSizeUseDifferentLabelsAtTheSameBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactBytesIncludesUnitWithinFourCells(t *testing.T) {
+	for _, tc := range []struct {
+		n    int64
+		want string
+	}{
+		{-1, "--"}, {0, "0B"}, {999, "999B"}, {1000, "1K"},
+		{1024, "1K"}, {1536, "1.5K"}, {10 << 20, "10M"},
+		{999<<20 + 511<<10, "999M"}, {999<<20 + 512<<10, "1G"},
+		{1 << 30, "1G"}, {1<<63 - 1, "8E"},
+	} {
+		if got := CompactBytes(tc.n); got != tc.want {
+			t.Errorf("CompactBytes(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}

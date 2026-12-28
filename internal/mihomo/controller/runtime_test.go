@@ -61,6 +61,38 @@ func TestConnectionsSnapshotTotalsAndSingleConnectionClose(t *testing.T) {
 	}
 }
 
+func TestConnectionListWireValues(t *testing.T) {
+	const prefix = `{"uploadTotal":1,"downloadTotal":2,"connections":`
+	for _, text := range []string{"null", "[]"} {
+		snapshot, err := decodeConnections([]byte(prefix + text + "}"))
+		if err != nil || snapshot.Connections == nil || len(snapshot.Connections) != 0 || snapshot.DownloadTotal != 2 {
+			t.Fatalf("%s should yield an empty list and retain totals: %+v, %v", text, snapshot, err)
+		}
+	}
+	// Capacity is only a hint. This list is shorter than one typical row.
+	compact := prefix + `[{"id":"a","upload":0,"download":1,"metadata":{}},{"id":"b","upload":2,"download":0,"metadata":{}}]}`
+	if s, err := decodeConnections([]byte(compact)); err != nil || len(s.Connections) != 2 || s.Connections[1].Upload != 2 {
+		t.Fatalf("compact list: %+v, %v", s, err)
+	}
+
+	escaped := strings.Replace(connectionJSON, `"id"`, `"\u0069d"`, 1)
+	input := []byte(prefix + "[" + escaped + "]}")
+	snapshot, err := decodeConnections(input)
+	if err != nil || len(snapshot.Connections) != 1 {
+		t.Fatalf("escaped key: %+v, %v", snapshot, err)
+	}
+	clear(input)
+	if snapshot.Connections[0].ID != "c088e2c1-b92c-4541-8bee-937c94cbfa12" || snapshot.Connections[0].Metadata.DestinationPort != "443" {
+		t.Fatal("decoded connection retained the input buffer")
+	}
+	// Reusing the first array's storage can cause an incomplete row in
+	// a repeated field to inherit metadata and counters from the first.
+	repeated := prefix + "[" + connectionJSON + `],"connections":[{"id":"second"}]}`
+	if _, err := decodeConnections([]byte(repeated)); err == nil {
+		t.Fatal("repeated field inherited connection details")
+	}
+}
+
 func TestConnectionsRejectInvalidResponsesWithoutEchoingContent(t *testing.T) {
 	valid := `{"uploadTotal":1,"downloadTotal":2,"connections":[` + connectionJSON + `]}`
 	cases := map[string]string{

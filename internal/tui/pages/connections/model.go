@@ -103,15 +103,22 @@ func (s *Model) Source(live *controller.ConnectionSnapshot, observed time.Time) 
 }
 
 func (s *Model) Rows(source Source) Matches {
-	if s.Frame != nil {
+	if s.Frame != nil && s.Frame.Rows != nil && s.Frame.Live == source.Live {
 		return s.Frame.Rows
 	}
-	rows, _ := source.Filter(s.Filter(), s.Order, s.Reversed)
+	rows, err := source.Filter(s.Filter(), s.Order, s.Reversed)
+	if s.Frame != nil {
+		// A non-nil empty slice distinguishes no matches from a cold frame.
+		if rows == nil {
+			rows = Matches{}
+		}
+		s.Frame.Live, s.Frame.Rows, s.Frame.InvalidFilter = source.Live, rows, err != nil
+	}
 	return rows
 }
 
 func (s *Model) FilterInvalid() bool {
-	if s.Frame != nil {
+	if s.Frame != nil && s.Frame.Rows != nil {
 		return s.Frame.InvalidFilter
 	}
 	_, err := s.Filter().Matcher()
@@ -207,9 +214,12 @@ func (s *Model) SelectView(closed bool) {
 	s.Selected, s.SelectedIndex = "", 0
 }
 
-// The frame spans focus repair, help, toolbar and painting. Never carry rows
+// The frame spans input, focus repair, help, toolbar and painting. Never carry rows
 // into the next message, even if a source reuses its slice and timestamp.
 type Frame struct {
+	// Even during one event the service guard can hide a stale sample,
+	// or an action can resume the live view from a paused capture.
+	Live          *controller.ConnectionSnapshot
 	Rows          Matches
 	InvalidFilter bool
 }

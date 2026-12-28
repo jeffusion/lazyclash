@@ -312,7 +312,7 @@ func TestConnectionsToolbarKeepsGeometryWhenCountsGainDigits(t *testing.T) {
 	matches := make(connections.Matches, len(rows))
 	m.connections.Search.SetValue("example")
 	// Isolate toolbar layout from list filtering and sorting.
-	m.connections.Frame = &connections.Frame{}
+	m.connections.Frame = &connections.Frame{Live: m.connectionSnapshot()}
 	for _, language := range []string{i18n.English, i18n.Chinese} {
 		m.locale = i18n.New(language)
 		for _, width := range []int{20, 28, 32, 35, 36, 44, 56, 84, 85, 96, 160} {

@@ -6,10 +6,70 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/tui/pages/connections"
 )
+
+func TestConnectionFrameEndsWithMessageAndRefreshesAcrossBatch(t *testing.T) {
+	m := connectionsModel(t, &fakeBackend{})
+	m, _ = update(m, key("j"))
+	if m.connections.Frame != nil || m.connections.Selected != "second" {
+		t.Fatal("navigation did not finish at the second row with a released frame")
+	}
+	at := time.Now().Add(-2 * time.Second)
+	event := func(id string, when time.Time) app.RuntimeEvent {
+		rows := []controller.Connection{fixtureConnection(id, "example.invalid", 1)}
+		return app.RuntimeEvent{Source: app.RuntimeConnections, Instance: m.runtime.instance,
+			ObservedAt: when, Connections: &controller.ConnectionSnapshot{Connections: rows}}
+	}
+	m, _ = update(m, runtimeResultMsg{generation: m.runtime.generation, events: []app.RuntimeEvent{
+		event("intermediate", at), event("latest", at.Add(time.Second)),
+	}})
+	if m.connections.Frame != nil || m.connections.Selected != "latest" || !hasAction(m.targets, "connection.latest") {
+		t.Fatal("a batched sample reused stale rows")
+	}
+}
+
+func TestConnectionFrameFollowsServiceGuardAndResume(t *testing.T) {
+	m := connectionsModel(t, &fakeBackend{})
+	m.connections.Capture.Pause(m.runtime.snapshot, m.connectionObservedAt())
+	m.connections.Frame = &connections.Frame{}
+	if got := len(m.filteredConnections()); got != 2 {
+		t.Fatalf("paused connections = %d", got)
+	}
+	m.runtime.snapshot.Connections.Connections = m.runtime.snapshot.Connections.Connections[1:]
+	m.connections.Capture.Resume()
+	if rows := m.filteredConnections(); len(rows) != 1 || rows.At(0).ID != "second" {
+		t.Fatal("resuming in the same frame retained the paused sample")
+	}
+	m.snapshotReady = true
+	m.runtime.snapshot.Service.PID, m.snapshot.Service.PID = 10, 11
+	if len(m.filteredConnections()) != 0 {
+		t.Fatal("a service change exposed rows from the previous process")
+	}
+}
+
+func TestHiddenConnectionsKeepHistoryAndReconcileOnEntry(t *testing.T) {
+	m := connectionsModel(t, &fakeBackend{})
+	at := m.runtime.snapshot.ObservedAt
+	m.observeConnections(at)
+	first := m.runtime.snapshot.Connections.Connections[0]
+	m.browsePage("overview")
+	archiveObserve(&m, m.runtime.snapshot.Connections.Connections[1:], at.Add(time.Second))
+	if _, ok := m.connections.Capture.LiveArchive().Find(first); !ok {
+		t.Fatal("hidden page lost the closed lifetime")
+	}
+	if m.connections.Selected != "first" {
+		t.Fatal("background observation moved the hidden selection")
+	}
+	m.browsePage("connections")
+	m.enterContent()
+	if m.connections.Selected != "second" || m.focus != "connection.second" {
+		t.Fatalf("returning selected %q with focus %q", m.connections.Selected, m.focus)
+	}
+}
 
 func TestConnectionsFrameRefreshesInPlaceChanges(t *testing.T) {
 	m := connectionsModel(t, &fakeBackend{})
