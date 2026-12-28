@@ -25,6 +25,8 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 
 `BenchmarkProfileNavigation` 在 5 个和 1,000 个订阅下交替执行 Tab 与 Shift+Tab，另测窗口在 120×32 和 121×32 之间切换。每次计入完整的模型更新，不含终端输出和异步请求。
 
+大文档输入、规则搜索、连接筛选和连续滚动的基准与回归要点见[交互性能验证](performance.md)。
+
 已有与宿主架构匹配的 Mihomo 时，可单独运行控制 API 和配置集成测试。将环境变量指向实际的可执行文件。
 
 ```sh
