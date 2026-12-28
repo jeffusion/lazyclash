@@ -238,18 +238,11 @@ func (a *App) saveTerminalDefaultLocked(ctx context.Context, enabled *bool) erro
 	if enabled == nil {
 		return nil
 	}
-	values, old, err := prefs.Read(a.SettingsDir)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if values.TerminalDefault == *enabled {
-		return nil
-	}
-	values.TerminalDefault = *enabled
-	return prefs.Write(ctx, a.SettingsDir, values, old)
+	return prefs.EditFile(ctx, a.SettingsDir, func(p *prefs.Values) (bool, error) {
+		changed := p.TerminalDefault != *enabled
+		p.TerminalDefault = *enabled
+		return changed, nil
+	})
 }
 
 func (a *App) TerminalDefaultNamespace(ctx context.Context) string {

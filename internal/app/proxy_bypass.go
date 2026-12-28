@@ -75,21 +75,18 @@ func (a *App) SaveBypassRules(ctx context.Context, original, draft proxy.BypassR
 		return err
 	}
 	return a.locked(ctx, func() error {
-		p, raw, err := prefs.Read(a.SettingsDir)
-		if err != nil {
-			return err
-		}
-		if p.BypassRules != next {
+		err := prefs.EditFile(ctx, a.SettingsDir, func(p *prefs.Values) (bool, error) {
+			if p.BypassRules == next {
+				return false, nil
+			}
 			if p.BypassRules != original {
-				return diag.New("bypass.stale", "The saved rules changed. Reopen the editor to load them.")
+				return false, diag.New("bypass.stale", "The saved rules changed. Reopen the editor to load them.")
 			}
 			p.BypassRules = next
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := prefs.Write(ctx, a.SettingsDir, p, raw); err != nil {
-				return err
-			}
+			return true, nil
+		})
+		if err != nil {
+			return err
 		}
 		var terminalErr, desktopErr error
 		if value := next.For(proxy.TerminalBypass); value != original.For(proxy.TerminalBypass) {

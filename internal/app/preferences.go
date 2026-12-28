@@ -84,52 +84,63 @@ func (a *App) SaveEditorPreference(ctx context.Context, command string) error {
 	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.Editor = command; return nil })
 }
 
+// Appearance is independent of the installation. A slow validation or
+// service restart should not block an unrelated display preference.
+func (a *App) saveAppearance(ctx context.Context, change func(*prefs.Values)) error {
+	return prefs.EditFile(ctx, a.SettingsDir, func(p *prefs.Values) (bool, error) {
+		change(p)
+		return true, nil
+	})
+}
+
 // SaveLanguagePreference changes presentation only and preserves other preferences.
 func (a *App) SaveLanguagePreference(ctx context.Context, language string) error {
 	if language != "auto" && language != "en" && language != "zh-Hans" {
 		return diag.New("language.unsupported", "Language must be auto, en or zh-Hans")
 	}
-	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.Language = language; return nil })
+	return a.saveAppearance(ctx, func(p *prefs.Values) { p.Language = language })
 }
 
 func (a *App) SaveThemePreference(ctx context.Context, theme string) error {
 	if !prefs.ValidTheme(theme) {
 		return diag.New("theme.unsupported", "Theme must be Light, Dark or Auto")
 	}
-	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.Theme = theme; return nil })
+	return a.saveAppearance(ctx, func(p *prefs.Values) { p.Theme = theme })
 }
 
 func (a *App) SaveIconStylePreference(ctx context.Context, style string) error {
 	if !prefs.ValidIconStyle(style) {
 		return diag.New("iconStyle.unsupported", "Unknown icon style")
 	}
-	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.IconStyle = style; return nil })
+	return a.saveAppearance(ctx, func(p *prefs.Values) { p.IconStyle = style })
 }
 
 func (a *App) SaveStartPagePreference(ctx context.Context, page string) error {
 	if !slices.Contains(prefs.StartPages(), page) {
 		return diag.New("startPage.unsupported", "Unknown start page")
 	}
-	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.StartPage = page; return nil })
+	return a.saveAppearance(ctx, func(p *prefs.Values) { p.StartPage = page })
 }
 
 // SaveKeyHintsPreference changes presentation without replacing other preferences.
 func (a *App) SaveKeyHintsPreference(ctx context.Context, hidden bool) error {
-	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.HideKeyHints = hidden; return nil })
+	return a.saveAppearance(ctx, func(p *prefs.Values) { p.HideKeyHints = hidden })
 }
 
 func (a *App) SaveScrollbarsPreference(ctx context.Context, hidden bool) error {
-	return prefs.Edit(ctx, a.Home, a.SettingsDir, func(p *prefs.Values) error { p.HideScrollbars = hidden; return nil })
+	return a.saveAppearance(ctx, func(p *prefs.Values) { p.HideScrollbars = hidden })
 }
 
 func (a *App) markHasRunLocked(ctx context.Context) error {
-	p, old, err := prefs.Read(a.SettingsDir)
+	// Most snapshots have nothing to publish. Re-read under settings.lock
+	// only when we may be recording the first successful start.
+	p, _, err := prefs.Read(a.SettingsDir)
 	if err != nil || p.HasRun {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	p.HasRun = true
-	return prefs.Write(ctx, a.SettingsDir, p, old)
+	return prefs.EditFile(ctx, a.SettingsDir, func(latest *prefs.Values) (bool, error) {
+		changed := !latest.HasRun
+		latest.HasRun = true
+		return changed, nil
+	})
 }
