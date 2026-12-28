@@ -90,7 +90,10 @@ func TestProxyLatencySpinnerStopsWithIndividualRequestAndIgnoresOldRun(t *testin
 }
 
 func TestProxyLatencyGroupDistinguishesWaitingAndStopsOnCancel(t *testing.T) {
-	m, _ := proxiesModel(t, 160, 40)
+	m, backend := proxiesModel(t, 160, 40)
+	// Keep requests pending until cancellation. A slow renderer can outlast
+	// the PTY backend's timer and correctly show a completed measurement.
+	m.backend = &proxyNodeDelayFixture{proxiesPTYBackend: backend}
 	defer func() { m.proxies.StopTests() }()
 
 	proxy := m.snapshot.Proxies["HK 01"]
