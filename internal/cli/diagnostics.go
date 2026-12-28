@@ -112,6 +112,9 @@ func printStatus(w io.Writer, locale i18n.Localizer, name string, s app.Snapshot
 				state = locale.Diagnostic(s.TUNError, s.TUNDiagnostic)
 			case s.Service.Active && s.TUNActual != nil && *s.TUNActual:
 				state = tr("dashboard.network.on")
+				if s.TUNIPv4Only {
+					state += " · " + tr("network.tunConfig.ipv4Only")
+				}
 			case s.Service.Active || s.ServiceError != "":
 				state = tr("tun.savedUnconfirmed")
 			}

@@ -43,7 +43,9 @@ root 运行的 lazyclash 本身承担下载、配置和部署管理的 root 信�
 
 ## 网络辅助程序和资源归属
 
-两种托管方式都要求可访问的 [`/dev/net/tun`](https://docs.kernel.org/networking/tuntap.html)、IPv4 和 IPv6、支持 JSON 的 iproute2 和 nftables、conntrack zone 以及 [pidfd](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)。开启时会检查已有 TUN、保留地址、策略规则和路由表，检测到冲突会拒绝接管。已有 nftables 规则使用 conntrack zone 时也会拒绝启用。普通代理不依赖这些网络辅助功能。
+两种托管方式都要求可访问的 [`/dev/net/tun`](https://docs.kernel.org/networking/tuntap.html)、IPv4、支持 JSON 的 iproute2 和 nftables、conntrack zone 以及 [pidfd](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)。仅当全局 IPv6 开启且系统具有可用的 IPv6 路由和源地址时才启用双栈。开启时会检查已有 TUN、所选地址族的保留地址、策略规则和路由表，检测到冲突会拒绝接管。已有 nftables 规则使用 conntrack zone 时也会拒绝启用。普通代理不依赖这些网络辅助功能。
+
+用户和系统实例都在建卡前检测 IPv6。辅助程序只接受预定义的 IPv4 或双栈策略，不接收自定义路由。仅接管 IPv4 时，原有 IPv6 路由保持不变，IPv6 连接可能绕过 TUN。使用该功能前，请确保客户端、已安装的生命周期入口和系统网络辅助程序都支持该模式。已有辅助程序不会自动覆盖，需由管理员在所有实例关闭 TUN 后按上文的预装步骤更新。
 
 | 环境 | 激活方式 | 退出清理 |
 | --- | --- | --- |

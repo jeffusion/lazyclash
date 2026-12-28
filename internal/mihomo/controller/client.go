@@ -19,9 +19,12 @@ import (
 const maxResponseSize = 8 << 20
 
 type Client struct {
-	BaseURL string
-	Secret  string
-	HTTP    *http.Client
+	// ResolveConfig may adapt a full reload to the active network session.
+	// A nil payload selects the managed -f path.
+	ResolveConfig func(context.Context, []byte) ([]byte, error)
+	BaseURL       string
+	Secret        string
+	HTTP          *http.Client
 	// UnixSocket selects a Unix connection for local HTTP requests and streams.
 	UnixSocket   string
 	readSession  *http.Client
@@ -313,10 +316,9 @@ func (c Client) Configuration(ctx context.Context) (Configuration, error) {
 	}, nil
 }
 
-// Reload re-reads the -f path that the managed service was launched with.
-// Updating current before this call keeps live and next-start inputs identical.
+// Reload normally re-reads the managed -f path.
 func (c Client) Reload(ctx context.Context) (replied bool, err error) {
-	return c.applyConfigRequest(ctx, http.MethodPut, "/configs?force=true", []byte("{}"))
+	return c.reload(ctx, nil)
 }
 
 // ApplyPayload changes only the running configuration. This works even when
@@ -324,6 +326,20 @@ func (c Client) Reload(ctx context.Context) (replied bool, err error) {
 func (c Client) ApplyPayload(ctx context.Context, config []byte) (bool, error) {
 	if len(config) == 0 {
 		return true, diag.New("diagnostic.api.request", "cannot construct local controller request")
+	}
+	return c.reload(ctx, config)
+}
+
+func (c Client) reload(ctx context.Context, config []byte) (bool, error) {
+	if c.ResolveConfig != nil {
+		var err error
+		config, err = c.ResolveConfig(ctx, config)
+		if err != nil {
+			return true, err
+		}
+	}
+	if config == nil {
+		return c.applyConfigRequest(ctx, http.MethodPut, "/configs?force=true", []byte("{}"))
 	}
 	payload, err := json.Marshal(map[string]string{"payload": string(config)})
 	if err != nil {

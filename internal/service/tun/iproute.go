@@ -161,7 +161,7 @@ func (t Lifecycle) vacant(ctx context.Context, r mihomo.TUNResources) error {
 	}
 	for _, link := range links {
 		for _, addr := range link.Addresses {
-			if reservedAddress(addr.Local) {
+			if t.reservedAddress(addr.Local) {
 				return fmt.Errorf("TUN conflict: %s uses a managed TUN address range", link.Name)
 			}
 		}
@@ -169,7 +169,7 @@ func (t Lifecycle) vacant(ctx context.Context, r mihomo.TUNResources) error {
 			return fmt.Errorf("TUN conflict: network interface %s already exists; an administrator must stop its owner before enabling TUN", link.Name)
 		}
 	}
-	for _, family := range []string{"-4", "-6"} {
+	for _, family := range t.families() {
 		rules, err := t.rules(ctx, family, r, true)
 		if err != nil {
 			return err

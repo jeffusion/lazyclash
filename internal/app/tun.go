@@ -99,7 +99,7 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 					return fmt.Errorf("running TUN differs from saved policy; restart the service")
 				}
 				if enabled {
-					network, err := a.networkFor(m.ID, "")
+					network, err := a.networkFor(m.ID, "", a.activeTUNIPv4Only(m))
 					if err != nil {
 						return err
 					}
@@ -115,7 +115,13 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 			return nil
 		}
 		change := &tunTransition{Old: m.TUN, New: enabled, Operation: tun.NewOperation()}
-		c, err := a.networkFor(m.ID, change.Operation)
+		only := m.tunIPv4Only
+		if enabled {
+			only = a.detectTUNIPv4Only(ctx, m)
+		} else if status.Active {
+			only = a.activeTUNIPv4Only(m)
+		}
+		c, err := a.networkFor(m.ID, change.Operation, only)
 		if err != nil {
 			return err
 		}
@@ -133,6 +139,7 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 		}
 		nextManifest := m
 		nextManifest.TUN = enabled
+		nextManifest.tunIPv4Only = enabled && only
 		nextConfig, err := a.tunConfig(ctx, &nextManifest, base.raw)
 		if err != nil {
 			return err
@@ -252,17 +259,63 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 }
 
 func (a *App) tunConfig(ctx context.Context, next *manifest, raw []byte) ([]byte, error) {
-	// Refresh ownership of dns.enable and restore inherited DNS and IPv6
-	// values when TUN is disabled. Use only the deployed generation's inputs.
+	// Rebuild dns.enable and the fallback upstreams only from deployed inputs.
 	if built, err := a.buildAppliedRecipe(ctx, *next); err == nil {
 		next.EditNotices = built.notices
 		return built.config, nil
 	}
 	// Losing the original inputs must never prevent disabling host TUN.
-	if next.TUN {
-		return mihomo.WithTUN(raw, true, a.Name)
+	if !next.TUN {
+		return mihomo.WithoutTUN(raw)
 	}
-	return mihomo.WithoutTUN(raw, next.CoreSettings)
+	return mihomo.WithTUN(raw, a.Name, next.tunIPv4Only)
+}
+
+// The first check is made on hot activation. Cold starts, including manager
+// restarts and boot, run the same check again before creating the interface.
+func (a *App) detectTUNIPv4Only(ctx context.Context, m manifest) bool {
+	check := a.tunIPv6Available
+	if check == nil {
+		check = tun.IPv6Available
+	}
+	return m.CoreSettings.IPv6 == "off" || !check(ctx)
+}
+
+func (a *App) readTUNFamily() (ipv4Only, found bool) {
+	if a.tunDeviceFamily != nil {
+		return a.tunDeviceFamily(a.Name)
+	}
+	return tun.DeviceIPv4Only(a.Name)
+}
+
+// Never probe through a live queue. The network may have changed since
+// the generation was written while the service was stopped.
+func (a *App) activeTUNIPv4Only(m manifest) bool {
+	if only, found := a.readTUNFamily(); found {
+		return only
+	}
+	return m.tunIPv4Only
+}
+
+// A restart on a different network can select a different family from the
+// immutable generation. Keep that choice for subsequent reloads, including
+// GEO guard payloads. The common case continues to use Mihomo's -f path.
+func (a *App) resolveTUNConfig(ctx context.Context, m manifest, payload []byte) ([]byte, error) {
+	only := a.activeTUNIPv4Only(m)
+	if only == m.tunIPv4Only {
+		return payload, nil
+	}
+	if payload == nil {
+		current, deployed, err := a.readCurrent(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if current.ID != m.ID || !current.TUN {
+			return nil, generationChanged()
+		}
+		payload = deployed.raw
+	}
+	return mihomo.WithTUNFamily(payload, only)
 }
 
 type tunControl interface {
@@ -291,11 +344,13 @@ func (a *App) tunClient(id, operation string) (tun.Client, error) {
 	return c, nil
 }
 
-func (a *App) networkFor(id, operation string) (tunControl, error) {
+func (a *App) networkFor(id, operation string, ipv4Only bool) (tunControl, error) {
 	if a.tunNetwork != nil {
-		return a.tunNetwork(id, operation)
+		return a.tunNetwork(id, operation, ipv4Only)
 	}
-	return a.tunClient(id, operation)
+	c, err := a.tunClient(id, operation)
+	c.IPv4Only = ipv4Only
+	return c, err
 }
 
 // Authorization runs on the user's terminal, outside the instance lock.
@@ -334,7 +389,11 @@ func (a *App) TUNAuthorization(ctx context.Context, revoke bool, review TUNRevie
 }
 
 func (a *App) checkTUNConflict(ctx context.Context, m manifest) error {
-	c, err := a.networkFor(m.ID, "")
+	only, found := a.readTUNFamily()
+	if !found {
+		only = a.detectTUNIPv4Only(ctx, m)
+	}
+	c, err := a.networkFor(m.ID, "", only)
 	if err != nil {
 		return err
 	}
@@ -406,13 +465,13 @@ func (a *App) ServiceLifecycle(ctx context.Context, action string) error {
 				return err
 			}
 		}
-		c, err := a.networkFor(id, operation)
+		c, err := a.networkFor(id, operation, false)
 		if err != nil {
 			return err
 		}
 		return c.Cleanup(ctx)
 	}
-	m, _, err := a.load()
+	m, deployed, err := a.loadCurrent()
 	if err != nil {
 		return err
 	}
@@ -428,7 +487,13 @@ func (a *App) ServiceLifecycle(ctx context.Context, action string) error {
 	if !m.TUN {
 		return nil
 	}
-	c, err := a.networkFor(m.ID, operation)
+	var only bool
+	if action == "prepare" {
+		only = a.detectTUNIPv4Only(ctx, m)
+	} else {
+		only = a.activeTUNIPv4Only(m)
+	}
+	c, err := a.networkFor(m.ID, operation, only)
 	if err != nil {
 		return err
 	}
@@ -444,6 +509,16 @@ func (a *App) ServiceLifecycle(ctx context.Context, action string) error {
 	}
 	if err := a.waitTUNAPI(ctx, m, status.PID); err != nil {
 		return err
+	}
+	if only != m.tunIPv4Only {
+		// A cold start initially reads the immutable -f generation. Apply the
+		// detected family before the worker can publish any routes.
+		if _, err := a.client(m, status.PID).ApplyPayload(ctx, deployed.raw); err != nil {
+			return err
+		}
+		if err := a.waitTUNAPI(ctx, m, status.PID); err != nil {
+			return err
+		}
 	}
 	return c.Commit(ctx, status.PID)
 }

@@ -175,7 +175,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	effective, err := mihomo.EffectiveListeners(mihomo.BuildOptions{
 		Base: deployed.raw, Controller: active.HTTPControllerAddress(), Secret: secret, MixedPort: active.MixedPort,
 		Listeners: active.ListenerOptions, ProxyUsers: users, AccessRules: &active.AccessRules,
-		TUN: m.TUN, ServiceName: a.Name,
+		TUN: m.TUN, TUNIPv4Only: m.tunIPv4Only, ServiceName: a.Name,
 	})
 	if err != nil {
 		return plan, nil, err

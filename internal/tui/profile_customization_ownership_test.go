@@ -38,7 +38,7 @@ func TestCustomizationDiagnosticsShowSourceAndPolicyWithoutValues(t *testing.T) 
 			t.Fatal("configuration value leaked into diagnostics")
 		}
 		for _, want := range []string{
-			"dns.enable · 订阅覆写 → TUN 强制开启", "ipv6 · 全局覆写 → TUN 强制开启",
+			"dns.enable · 订阅覆写 → TUN 强制开启", "ipv6 · 全局覆写 → 客户端设置",
 			"dns.nameserver · 订阅覆写 → TUN 补充默认值", "dns.default-nameserver · 全局覆写 → TUN 补充默认值",
 			"secret · 全局覆写 → 客户端设置",
 		} {

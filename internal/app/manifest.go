@@ -18,6 +18,7 @@ import (
 type manifest struct {
 	Backend            string                 `json:"backend"`
 	TUN                bool                   `json:"tun"`
+	tunIPv4Only        bool                   // Derived from the verified config, never a preference.
 	LifecycleSHA       string                 `json:"lifecycle_sha256,omitempty"`
 	Build              *buildRecord           `json:"build,omitempty"`
 	EditNotices        int                    `json:"edit_notices,omitempty"`
@@ -234,6 +235,7 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 	m.proxyUsers, m.accessRules = applied.ProxyUsers, applied.AccessRules
 	m.groupOrder = applied.GroupOrder
 	m.Mode, m.CoreSettings = applied.Mode, applied.General
+	m.tunIPv4Only = applied.TUNIPv4Only
 	m.DNSOverride, err = m.DNSOverride.Normalize()
 	if err != nil {
 		return m, deployedConfig{}, err

@@ -25,6 +25,7 @@ type BuildOptions struct {
 	General            GeneralSettings
 	DNSOverride        DNSOverride
 	TUN                bool
+	TUNIPv4Only        bool
 	ServiceName        string
 }
 
@@ -56,7 +57,7 @@ func build(opts BuildOptions, report *ConfigEditView) ([]byte, error) {
 		return nil, err
 	}
 	policy := instancePolicy{
-		general:   opts.General.fields(opts.TUN),
+		general:   opts.General.fields(),
 		dns:       dns,
 		listeners: opts.listenerFields(),
 		tun:       opts.TUN,

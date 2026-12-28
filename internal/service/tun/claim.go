@@ -25,12 +25,14 @@ type tunClaim struct {
 	Zone                          int
 	Filter                        string
 	Ready                         bool
+	IPv4Only                      bool
 	Routes4, Routes6              []json.RawMessage
 }
 
 func (c tunClaim) valid() bool {
 	r, err := mihomo.ManagedTUN(c.Service)
 	return err == nil && c.Resources == r && validID.MatchString(c.Instance) &&
+		(!c.IPv4Only || len(c.Routes6) == 0) &&
 		validInvocation.MatchString(c.Invocation) && c.Zone >= 1024 && c.Zone < 65535 &&
 		c.OwnerUID >= 0 && c.CoreUID > 0 && (c.OwnerUID == 0 || c.CoreUID == c.OwnerUID) &&
 		c.IfIndex >= 0 && c.Alias == "lazyclash:"+c.Instance+":"+c.Invocation &&
@@ -152,5 +154,5 @@ func (t Lifecycle) ownsInstallation(c tunClaim) bool {
 }
 
 func (t Lifecycle) owns(c tunClaim) bool {
-	return t.ownsInstallation(c) && t.invocation == c.Invocation
+	return t.ownsInstallation(c) && t.invocation == c.Invocation && t.ipv4Only == c.IPv4Only
 }

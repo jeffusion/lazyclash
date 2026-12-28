@@ -30,8 +30,10 @@
   "network.tunConfig.runtime": "Current TUN state",
   "network.tunConfig.routeDenied": "Mihomo has opened TUN, but access to its routes was denied.",
   "network.tunConfig.policy": "Start TUN with Mihomo",
-  "network.tunConfig.preset": "gVisor · MTU 1500 · IPv4 and IPv6 · Port 53 DNS",
+  "network.tunConfig.preset": "gVisor · MTU 1500 · Port 53 DNS",
   "network.tunConfig.live": "Mihomo stays running. Existing TUN connections may close.",
   "network.tunConfig.nextStart": "Mihomo is stopped. Changes apply on its next start.",
-  "network.tunConfig.userHelp": "Managed TUN is unavailable here."
+  "network.tunConfig.userHelp": "Managed TUN is unavailable here.",
+  "network.tunConfig.dualStack": "IPv4 and IPv6",
+  "network.tunConfig.ipv4Only": "IPv4 only"
 }

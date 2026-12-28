@@ -71,7 +71,7 @@ func (o Options) Switch(id string) (widget.Switch, bool) {
 			return widget.Switch{}, false
 		}
 		control.On = setting.current == "on"
-		control.Disabled = control.Disabled || (setting.current != "on" && setting.current != "off") || (id == "settings.ipv6" && s.TUN)
+		control.Disabled = control.Disabled || (setting.current != "on" && setting.current != "off")
 	}
 	return control, true
 }

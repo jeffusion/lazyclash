@@ -40,25 +40,27 @@ type App struct {
 	Service                 Services
 	PlatformError           error
 	// Replacements are narrow seams for deterministic business/HTTP tests.
-	Version         func(context.Context, string) (string, error)
-	Validate        func(context.Context, string, string, string) error
-	HTTP            *http.Client
-	controlClient   func(manifest) controller.Client
-	tunNetwork      func(string, string) (tunControl, error)
-	proxyMutations  proxyMutations
-	lastApplied     atomic.Pointer[parsedGeneration]
-	sourceRecheck   atomic.Pointer[sourceRecheck]
-	cancelPollRead  atomic.Pointer[context.CancelFunc]
-	nodeReadUntil   time.Time // Under the instance lock. Carries no data or authority.
-	CheckPorts      func(controller string, mixedPort int) error
-	ProbeProxy      func(context.Context, int) error
-	ProbeUDP        func(int, []int) bool
-	Resolve         func(context.Context, string, download.Config) (release.Info, error)
-	QueryLatest     func(context.Context, mihomo.Channel, download.Config) (string, error)
-	DownloadRelease func(context.Context, string, release.Info, download.Config, func(download.Progress)) error
-	DownloadGeo     func(context.Context, string, string, download.Config, func(download.Progress)) error
-	TestFile        func(context.Context, release.Info, download.Config) error
-	DiskSpace       func(string) (uint64, error)
+	Version          func(context.Context, string) (string, error)
+	Validate         func(context.Context, string, string, string) error
+	HTTP             *http.Client
+	controlClient    func(manifest) controller.Client
+	tunNetwork       func(string, string, bool) (tunControl, error)
+	tunIPv6Available func(context.Context) bool
+	tunDeviceFamily  func(string) (bool, bool)
+	proxyMutations   proxyMutations
+	lastApplied      atomic.Pointer[parsedGeneration]
+	sourceRecheck    atomic.Pointer[sourceRecheck]
+	cancelPollRead   atomic.Pointer[context.CancelFunc]
+	nodeReadUntil    time.Time // Under the instance lock. Carries no data or authority.
+	CheckPorts       func(controller string, mixedPort int) error
+	ProbeProxy       func(context.Context, int) error
+	ProbeUDP         func(int, []int) bool
+	Resolve          func(context.Context, string, download.Config) (release.Info, error)
+	QueryLatest      func(context.Context, mihomo.Channel, download.Config) (string, error)
+	DownloadRelease  func(context.Context, string, release.Info, download.Config, func(download.Progress)) error
+	DownloadGeo      func(context.Context, string, string, download.Config, func(download.Progress)) error
+	TestFile         func(context.Context, release.Info, download.Config) error
+	DiskSpace        func(string) (uint64, error)
 }
 
 func New(home, name string) (*App, error) {

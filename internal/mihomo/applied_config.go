@@ -8,6 +8,7 @@ type AppliedConfig struct {
 	Mode        string
 	General     GeneralSettings
 	TUN         bool
+	TUNIPv4Only bool
 }
 
 // ReadAppliedConfig uses the saved mode and general settings where specified.
@@ -32,11 +33,11 @@ func ReadAppliedConfig(raw []byte, mode string, general GeneralSettings) (Applie
 	if err != nil {
 		return AppliedConfig{}, err
 	}
-	tun, err := configTUN(cfg)
+	tun, ipv4Only, err := configTUN(cfg)
 	if err != nil {
 		return AppliedConfig{}, err
 	}
-	applied := AppliedConfig{ProxyUsers: users, AccessRules: rules, Mode: mode, General: general, TUN: tun}
+	applied := AppliedConfig{ProxyUsers: users, AccessRules: rules, Mode: mode, General: general, TUN: tun, TUNIPv4Only: ipv4Only}
 	// Ordering is a display hint. Only the live controller determines membership.
 	groups, _ := configEntries(cfg, "proxy-groups")
 	for _, item := range groups {

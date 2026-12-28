@@ -30,8 +30,10 @@
   "network.tunConfig.runtime": "TUN 运行状态",
   "network.tunConfig.routeDenied": "内核已打开虚拟网卡，但当前用户无权查询路由。",
   "network.tunConfig.policy": "随 Mihomo 启动",
-  "network.tunConfig.preset": "gVisor · MTU 1500 · 双栈路由 · 端口 53 DNS",
+  "network.tunConfig.preset": "gVisor · MTU 1500 · 端口 53 DNS",
   "network.tunConfig.live": "切换时 Mihomo 继续运行，已有 TUN 连接可能断开。",
   "network.tunConfig.nextStart": "Mihomo 已停止，修改将在下次启动时生效。",
-  "network.tunConfig.userHelp": "当前环境不支持托管 TUN。"
+  "network.tunConfig.userHelp": "当前环境不支持托管 TUN。",
+  "network.tunConfig.dualStack": "双栈路由",
+  "network.tunConfig.ipv4Only": "仅 IPv4"
 }

@@ -19,9 +19,10 @@ import (
 )
 
 type Snapshot struct {
-	TUN       bool
-	TUNActual *bool // Listener and routing observed together. Nil when unknown.
-	TUNError  string
+	TUN         bool
+	TUNIPv4Only bool
+	TUNActual   *bool // Listener and routing observed together. Nil when unknown.
+	TUNError    string
 
 	TUNDiagnostic       error `json:"-"`
 	Installed           bool
@@ -186,7 +187,7 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 		readCtx, stop := snapshotReadContext(ctx, 2*time.Second)
 		query.fetch(readCtx, client)
 		if query.configErr == nil && query.config.TUN {
-			n, err := a.networkFor(query.source.Installation, "")
+			n, err := a.networkFor(query.source.Installation, "", out.TUNIPv4Only)
 			if err == nil {
 				query.routed, err = n.Active(readCtx, query.source.PID)
 			}
@@ -260,6 +261,9 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 			out.ServiceDiagnostic = err
 		}
 	}
+	if m.TUN && out.Service.Active {
+		out.TUNIPv4Only = a.activeTUNIPv4Only(m)
+	}
 	out.ServiceObservedAt = time.Now()
 	out.GeoRestartPending = m.GeoScheduleAtStart.pending(out.Service, m.CoreSettings)
 	if out.Installed && !systemd && a.Service != nil && out.ServiceError == "" {
@@ -275,7 +279,7 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 func (a *App) describeSnapshotLocked(out *Snapshot, m manifest) error {
 	out.Capabilities = a.serviceCapabilities()
 	if out.Installed && out.Capabilities.TUNScope == "uid" {
-		if c, err := a.networkFor(m.ID, ""); err == nil {
+		if c, err := a.networkFor(m.ID, "", out.TUNIPv4Only); err == nil {
 			out.Capabilities.TUNAuthorized = c.Authorized()
 			out.Capabilities.TUNNeedsInstall = !out.Capabilities.TUNAuthorized && tun.NeedsBootstrap()
 		}

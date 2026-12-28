@@ -23,7 +23,7 @@ func (m manifest) validationStamp(global profile.Override) string {
 	if !dns.Enabled {
 		dns = mihomo.DNSOverride{}
 	}
-	raw, _ := json.Marshal([]any{stamp, dns, m.TUN})
+	raw, _ := json.Marshal([]any{stamp, dns, m.TUN, m.TUN && m.tunIPv4Only})
 	return digest(raw)
 }
 

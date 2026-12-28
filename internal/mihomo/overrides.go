@@ -114,11 +114,7 @@ func (p instancePolicy) describe(cfg, global, local map[string]any, report *Conf
 		record(path, "")
 	}
 	for key := range p.general {
-		if key == ipv6Key && p.tun {
-			record(key, EditSourceTUN)
-		} else {
-			record(key, EditSourceSettings)
-		}
+		record(key, EditSourceSettings)
 	}
 	for key := range p.listeners {
 		record(key, EditSourceSettings)

@@ -366,11 +366,21 @@ python3 scripts/shell-tui-e2e.py --binary "$PWD/bin/lazyclash" --mihomo "$MIHOMO
 python3 scripts/configuration-e2e.py --binary "$PWD/bin/lazyclash" --mihomo-bin "$MIHOMO"
 ```
 
+可在专用 Linux VM 中使用 root 和 iproute2 单独验证 IPv6 自动检测。测试在独立的网络命名空间内运行。
+
+```sh
+dir=$(mktemp -d)
+go test -c -o "$dir/tun.test" ./internal/service/tun
+sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Route$' -test.v
+```
+
 用户与 root 实例并存、用户和整机 TUN 及故障恢复使用发行包验收。在宿主执行 `make package VERSION=dev`，解压与 VM 架构匹配的归档。传入宿主上解压出的 lazyclash 和 VM 内已有的 Mihomo，两者均使用绝对路径。此场景需要 VM 内的免密码 sudo 和空闲的测试资源。仅在一次性 VM 中运行。系统会部署受保护的辅助程序和激活模板，重新验收时应使用同一构建的辅助程序。
 
 在没有 `~/.local/bin/lazyclash` 的一次性账号下运行。首次验收应使用未安装系统 lazyclash 和网络辅助程序的干净 VM。脚本使用 `install -Dm 0755` 安装到用户目录，先测试普通用户，检查取消时未部署、确认后系统副本内容和权限正确，且没有遗留安装暂存目录。已有可信入口时走复用授权路径。
 
-用户用例还检查 UID 路由隔离、反复开关时原 PID 与已建立的 CONNECT 隧道、过滤表消失、工作进程被终止、重启和主动撤权。整机用例检查已有规则引用空路由表时拒绝接管、非 root 内核的权限、IPv4 HTTP 转发、DNS 劫持和停止后的资源清理。VM 有全局 IPv6 地址时，也验证 IPv6 HTTP 流量经过 TUN。验证 IPv4-only 启动时，使用没有全局 IPv6 地址的专用 VM。
+用户用例还检查 UID 路由隔离、反复开关时原 PID 与已建立的 CONNECT 隧道、过滤表消失、工作进程被终止、重启和主动撤权。整机用例检查已有规则引用空路由表时拒绝接管、非 root 内核的权限、IPv4 HTTP 转发、DNS 劫持和停止后的资源清理。两种作用域都对照建卡前的 IPv6 路由查询结果核对网卡和策略路由，并检查 IPv4 HTTP、DNS 和 AAAA 应答。整机用例在异常退出后复核检测结果。
+
+请分别在有 IPv6 出口和没有 IPv6 出口的专用 VM 上验证。有出口时检查 IPv6 HTTP 经过 TUN。没有出口时，即使其他接口有局域网 IPv6 地址，TUN 也不应分配 IPv6 地址或安装 IPv6 规则。保持全局 IPv6 与 DNS IPv6 开启，使用同时含 IPv6 和 IPv4 地址的域名验证默认请求能回退到 IPv4。切换网络后重启内核，复查网卡、路由和配置热加载。
 
 ```sh
 ./scripts/service-scopes-e2e.sh "$VM" /absolute/packaged/lazyclash /absolute/vm/mihomo

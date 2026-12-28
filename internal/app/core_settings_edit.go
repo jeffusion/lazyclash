@@ -93,7 +93,7 @@ func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit 
 			return nil, err
 		}
 		m.CoreSettings = next
-		return mihomo.WithGeneralSettings(raw, next, m.TUN)
+		return mihomo.WithGeneralSettings(raw, next)
 	}
 	next := *edit.DNS
 	if !next.Enabled {

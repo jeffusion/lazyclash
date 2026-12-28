@@ -13,9 +13,9 @@ var (
 	subnet6 = netip.MustParsePrefix(mihomo.TUNIPv6)
 )
 
-func reservedAddress(raw string) bool {
+func (t Lifecycle) reservedAddress(raw string) bool {
 	addr, err := netip.ParseAddr(raw)
-	return err == nil && (subnet4.Contains(addr) || subnet6.Contains(addr))
+	return err == nil && (subnet4.Contains(addr) || !t.ipv4Only && subnet6.Contains(addr))
 }
 
 // Keep the exact deletion selector and the ip -j fingerprint together. A crash

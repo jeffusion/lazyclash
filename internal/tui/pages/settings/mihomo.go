@@ -179,9 +179,6 @@ func coreSettingsRows(o Options, tab Tab, width int) []settingsRow {
 		rows = append(rows, o.group("settings.controlAPI"), externalControl)
 	case Network:
 		ipv6 := withTip(toggle("settings.ipv6"), "settings.ipv6.tooltip")
-		if s.TUN {
-			ipv6 = settingsRow{label: ipv6.label, tip: ipv6.tip, control: settingsReadOnly, value: tr("settings.tunIPv6On")}
-		}
 		keepAlive := tr("dashboard.control.off")
 		if p.KeepAlive().Enabled {
 			keepAlive = tr("dashboard.control.on")

@@ -53,27 +53,26 @@ func (d tunDNSDefault) missing(dns map[string]any) bool { return dns[d.key] == n
 // WithTUN applies the application's managed listener policy.
 // Subscription fields never authorize network administration. DNS interception
 // stays inside the TUN; this policy does not change the host resolver settings.
-func WithTUN(raw []byte, enabled bool, serviceName string) ([]byte, error) {
+func WithTUN(raw []byte, serviceName string, ipv4Only bool) ([]byte, error) {
 	cfg, err := decodeConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	if enabled {
-		if err := cfg.enableTUN(serviceName); err != nil {
-			return nil, err
-		}
-	} else {
-		cfg["tun"] = map[string]any{"enable": false}
+	if err := cfg.enableTUN(serviceName, ipv4Only); err != nil {
+		return nil, err
 	}
 	return cfg.encode()
 }
 
-func (cfg configDocument) enableTUN(serviceName string) error {
+func (cfg configDocument) enableTUN(serviceName string, ipv4Only bool) error {
 	r, err := ManagedTUN(serviceName)
 	if err != nil {
 		return err
 	}
-	cfg[ipv6Key] = true
+	// Mihomo defaults an omitted inet6-address to a ULA. An explicit
+	// empty list disables IPv6 on this listener without changing DNS or
+	// IPv6 support for ordinary proxy traffic.
+	inet6 := cfg.tunIPv6Addresses(ipv4Only)
 	cfg["tun"] = map[string]any{
 		"enable":                true,
 		"device":                r.Device,
@@ -83,7 +82,7 @@ func (cfg configDocument) enableTUN(serviceName string) error {
 		"auto-redirect":         false,
 		"auto-detect-interface": true,
 		"inet4-address":         []string{TUNIPv4},
-		"inet6-address":         []string{TUNIPv6},
+		"inet6-address":         inet6,
 		"dns-mode":              "disabled",
 		"dns-hijack":            []string{"any:53", "tcp://any:53"},
 	}
@@ -104,14 +103,35 @@ func (cfg configDocument) enableTUN(serviceName string) error {
 
 // WithoutTUN removes host TUN from an already applied configuration. This
 // also works when the profile source needed to rebuild it is unavailable.
-func WithoutTUN(raw []byte, settings GeneralSettings) ([]byte, error) {
+func WithoutTUN(raw []byte) ([]byte, error) {
 	cfg, err := decodeConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := settings.apply(cfg, settings.fields(false)); err != nil {
+	cfg["tun"] = map[string]any{"enable": false}
+	return cfg.encode()
+}
+
+// An explicit global opt-out takes precedence even on a dual-stack network.
+// Neither this decision nor the TUN listener owns ipv6 or dns.ipv6.
+func (cfg configDocument) tunIPv6Addresses(ipv4Only bool) []string {
+	if ipv4Only || cfg[ipv6Key] == false {
+		return []string{}
+	}
+	return []string{TUNIPv6}
+}
+
+// WithTUNFamily adapts a verified generation to the device created for this
+// run. In particular, leave the rest of a GEO guard payload untouched.
+func WithTUNFamily(raw []byte, ipv4Only bool) ([]byte, error) {
+	cfg, err := decodeConfig(raw)
+	if err != nil {
 		return nil, err
 	}
-	cfg["tun"] = map[string]any{"enable": false}
+	enabled, only, err := configTUN(cfg)
+	if err != nil || !enabled || only == ipv4Only {
+		return raw, err
+	}
+	cfg["tun"].(map[string]any)["inet6-address"] = cfg.tunIPv6Addresses(ipv4Only)
 	return cfg.encode()
 }

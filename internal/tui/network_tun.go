@@ -68,7 +68,15 @@ func (m *Model) networkTUNDocument(width int) (modal.Document, []modal.Action, s
 	d.Blank()
 	d.Value(m.tr("network.tunConfig.policy"), m.tr(map[bool]string{true: "dashboard.control.on", false: "dashboard.control.off"}[m.network.TUN.Enabled]))
 	d.Line(m.tunImpact(s.Service.Active))
-	d.Hint(m.tr("network.tunConfig.preset"))
+	preset := m.tr("network.tunConfig.preset")
+	if s.Service.Active && s.TUNActual != nil && *s.TUNActual && s.TUNError == "" {
+		family := "network.tunConfig.dualStack"
+		if s.TUNIPv4Only {
+			family = "network.tunConfig.ipv4Only"
+		}
+		preset += " · " + m.tr(family)
+	}
+	d.Hint(preset)
 	buttons = []modal.Action{{ID: "ports.cancel", Label: m.tr("ports.cancel")}}
 	if user && s.Capabilities.TUNAuthorized && !s.TUN && !m.network.TUN.Enabled {
 		buttons = append(buttons, modal.Action{ID: "tun.revoke", Label: m.tr("tun.revoke")})

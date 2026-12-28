@@ -51,11 +51,11 @@ dns:
 			return Build(tun)
 		}},
 		{"mode", func() ([]byte, error) { return WithMode(opts.Base, "global") }},
-		{"general", func() ([]byte, error) { return WithGeneralSettings(opts.Base, DefaultGeneralSettings(), false) }},
+		{"general", func() ([]byte, error) { return WithGeneralSettings(opts.Base, DefaultGeneralSettings()) }},
 		{"listeners", func() ([]byte, error) { return EffectiveListeners(opts) }},
-		{"enable TUN", func() ([]byte, error) { return WithTUN(opts.Base, true, "lazyclash-test") }},
-		{"disable TUN", func() ([]byte, error) { return WithTUN(opts.Base, false, "") }},
-		{"without TUN", func() ([]byte, error) { return WithoutTUN(opts.Base, DefaultGeneralSettings()) }},
+		{"enable TUN", func() ([]byte, error) { return WithTUN(opts.Base, "lazyclash-test", false) }},
+		{"IPv4-only TUN", func() ([]byte, error) { return WithTUN(opts.Base, "lazyclash-test", true) }},
+		{"without TUN", func() ([]byte, error) { return WithoutTUN(opts.Base) }},
 		{"validation paths", func() ([]byte, error) {
 			out, _, err := ValidationConfig(opts.Base, "/runtime")
 			return out, err

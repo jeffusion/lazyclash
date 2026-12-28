@@ -81,7 +81,7 @@ func (opts BuildOptions) applyListeners(cfg configDocument, fields map[string]an
 
 	// Listener fields reset unmanaged TUN settings before any explicit grant.
 	if opts.TUN {
-		return cfg.enableTUN(opts.ServiceName)
+		return cfg.enableTUN(opts.ServiceName, opts.TUNIPv4Only)
 	}
 	return nil
 }
@@ -124,16 +124,25 @@ func WithMode(raw []byte, mode string) ([]byte, error) {
 	return cfg.encode()
 }
 
-func configTUN(cfg configDocument) (bool, error) {
+func configTUN(cfg configDocument) (enabled, ipv4Only bool, err error) {
 	tun, ok := cfg["tun"].(map[string]any)
 	if !ok && cfg["tun"] != nil {
-		return false, diag.New("diagnostic.config.tun", "invalid Mihomo TUN configuration")
+		return false, false, diag.New("diagnostic.config.tun", "invalid Mihomo TUN configuration")
 	}
-	enabled, ok := tun["enable"].(bool)
+	enabled, ok = tun["enable"].(bool)
 	if !ok && tun["enable"] != nil {
-		return false, diag.New("diagnostic.config.tunEnable", "invalid Mihomo TUN enable setting")
+		return false, false, diag.New("diagnostic.config.tunEnable", "invalid Mihomo TUN enable setting")
 	}
-	return enabled, nil
+	// A missing inet6-address inherits Mihomo's default IPv6 prefix.
+	// Only an explicit empty sequence selects the IPv4-only listener.
+	if enabled && tun["inet6-address"] != nil {
+		addresses, ok := tun["inet6-address"].([]any)
+		if !ok {
+			return false, false, diag.New("diagnostic.config.tun", "invalid Mihomo TUN configuration")
+		}
+		ipv4Only = len(addresses) == 0
+	}
+	return enabled, ipv4Only, nil
 }
 
 type limitedOutput struct {

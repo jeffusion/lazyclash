@@ -142,6 +142,16 @@ func TestTUNStatusReportsRoutingScopeAndLostSession(t *testing.T) {
 		if err := printStatus(&summary, locale, "lazyclash-test", s); err != nil || !strings.Contains(summary.String(), label+"  "+locale.T("dashboard.network.on")) {
 			t.Fatal("TUN scope missing", summary.String(), err)
 		}
+		only := locale.T("network.tunConfig.ipv4Only")
+		if strings.Contains(summary.String(), only) {
+			t.Fatal("dual-stack TUN reported as IPv4 only")
+		}
+		summary.Reset()
+		s.TUNIPv4Only = true
+		testutil.NoError(t, printStatus(&summary, locale, "lazyclash-test", s))
+		if !strings.Contains(summary.String(), label+"  "+locale.T("dashboard.network.on")+" · "+only) {
+			t.Fatal("IPv4-only TUN status missing", summary.String())
+		}
 		s.TUNActual, s.TUNError = new(false), "missing routing session"
 		if err := diagnose(&doctor, locale, s); err == nil || !strings.Contains(err.Error(), s.TUNError) {
 			t.Fatal("doctor accepted an unverified TUN", doctor.String(), err)

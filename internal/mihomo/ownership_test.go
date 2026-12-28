@@ -38,14 +38,14 @@ func TestBuildOwnershipFollowsTUNWithoutChangingDefaults(t *testing.T) {
 				cfg, err := decodeConfig(raw)
 				testutil.NoError(t, err)
 				dns, _ := cfg["dns"].(map[string]any)
-				wantDNS, owner, ipv6Owner := tc.wantDNS, tc.input, EditSourceSettings
+				wantDNS, owner := tc.wantDNS, tc.input
 				if tun {
-					wantDNS, owner, ipv6Owner = true, EditSourceTUN, EditSourceTUN
+					wantDNS, owner = true, EditSourceTUN
 				}
-				if dns["enable"] != wantDNS || cfg["ipv6"] != tun || cfg["tcp-concurrent"] != false {
+				if dns["enable"] != wantDNS || cfg["ipv6"] != false || cfg["tcp-concurrent"] != false {
 					t.Fatalf("unexpected settings or TUN values with TUN=%v", tun)
 				}
-				if report.Ownership["dns.enable"] != (FieldOwnership{tc.input, owner}) || report.Ownership["ipv6"].Effective != ipv6Owner {
+				if report.Ownership["dns.enable"] != (FieldOwnership{tc.input, owner}) || report.Ownership["ipv6"].Effective != EditSourceSettings {
 					t.Fatalf("incorrect provenance with TUN=%v: %v", tun, report.Ownership)
 				}
 				var want []string

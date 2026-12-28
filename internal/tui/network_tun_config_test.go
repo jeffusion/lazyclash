@@ -34,6 +34,31 @@ func TestChineseTUNSettingsShowScopeWithSharedTitle(t *testing.T) {
 	}
 }
 
+func TestNetworkTUNFamilyIsObservedNotSelectable(t *testing.T) {
+	for _, lang := range []string{i18n.Chinese, i18n.English} {
+		m := ready(hostTUNBackend())
+		defer m.stopRuntime()
+		m.locale = i18n.New(lang)
+		m.page, m.focus = "settings", "network.tunDetails"
+		m.snapshot.TUN, m.snapshot.Service.Active = true, true
+		m.openNetwork("tun")
+		active := true
+		for _, only := range []bool{true, false} {
+			m.snapshot.TUNActual, m.snapshot.TUNIPv4Only = &active, only
+			for _, running := range []bool{true, false} {
+				m.snapshot.Service.Active = running
+				doc, _, _ := m.networkTUNDocument(72)
+				text := ansi.Strip(strings.Join(doc.Lines, "\n"))
+				if strings.Contains(text, m.tr("network.tunConfig.ipv4Only")) != (running && only) ||
+					strings.Contains(text, m.tr("network.tunConfig.dualStack")) != (running && !only) ||
+					hasAction(doc.Targets, "tun.save") {
+					t.Fatalf("unexpected TUN status for running=%t, IPv4 only=%t:\n%s", running, only, text)
+				}
+			}
+		}
+	}
+}
+
 func TestNetworkTUNDetailsDoNotDuplicatePolicySwitch(t *testing.T) {
 	m := ready(hostTUNBackend())
 	defer m.stopRuntime()

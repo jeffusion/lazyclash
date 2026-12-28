@@ -289,9 +289,6 @@ func assertInstanceSettings(t *testing.T, a *App, want mihomo.GeneralSettings) {
 		"geo-auto-update": want.GeoAutoUpdate, "ipv6": want.IPv6, "unified-delay": want.UnifiedDelay, "log-level": want.LogLevel,
 		"tcp-concurrent": want.TCPConcurrent, "disable-keep-alive": want.DisableKeepAlive, "find-process-mode": want.FindProcessMode, "etag-support": want.ETagSupport,
 	} {
-		if key == "ipv6" && m.TUN {
-			selection = "on"
-		}
 		var value any = selection
 		if key != "find-process-mode" && (selection == "on" || selection == "off") {
 			value = selection == "on"
@@ -407,13 +404,13 @@ func TestCoreSettingsValidationAndNoopPreserveGeneration(t *testing.T) {
 	}
 }
 
-func TestTUNTemporarilyOverridesSavedIPv6(t *testing.T) {
+func TestTUNPreservesSavedIPv6(t *testing.T) {
 	a, svc := installedApp(t)
 	attachTUN(t, a, svc)
 	testutil.NoError(t, a.SetTUN(t.Context(), true))
 	testutil.NoError(t, a.SetCoreSetting(t.Context(), "ipv6", "off"))
-	if cfg := appliedConfigFields(t, a); cfg["ipv6"] != true {
-		t.Fatal("active TUN lost required IPv6")
+	if cfg := appliedConfigFields(t, a); cfg["ipv6"] != false {
+		t.Fatal("TUN overrode the global IPv6 setting")
 	}
 	testutil.NoError(t, a.SetTUN(t.Context(), false))
 	if cfg := appliedConfigFields(t, a); cfg["ipv6"] != false {
@@ -440,6 +437,9 @@ func TestTUNCanBeDisabledWithoutPinnedInputs(t *testing.T) {
 			}
 			if err := a.SetTUN(t.Context(), true); err != nil {
 				t.Fatal("enable from deployed config", err)
+			}
+			if appliedConfigFields(t, a)["ipv6"] != false {
+				t.Fatal("TUN must not overwrite IPv6 without a pinned recipe")
 			}
 			if err := a.SetTUN(t.Context(), false); err != nil {
 				t.Fatal("disable from deployed config", err)

@@ -20,6 +20,7 @@ import (
 type Lifecycle struct {
 	Name, InstanceID  string
 	ownerUID, coreUID int
+	ipv4Only          bool
 	grant, invocation string
 	root, namespace   string
 	privileged        func() bool
@@ -29,7 +30,12 @@ type Lifecycle struct {
 	open              func(string, int) (func() error, func(), error)
 }
 
-var families = [...]string{"-4", "-6"}
+func (t Lifecycle) families() []string {
+	if t.ipv4Only {
+		return []string{"-4"}
+	}
+	return []string{"-4", "-6"}
+}
 
 func (t Lifecycle) CheckConflict(ctx context.Context) error {
 	unlock, err := t.lock(ctx)
@@ -101,7 +107,7 @@ func (t Lifecycle) Prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c = tunClaim{Service: t.Name, Instance: t.InstanceID, OwnerUID: t.ownerUID, CoreUID: t.coreUID, Grant: t.grant,
+	c = tunClaim{Service: t.Name, Instance: t.InstanceID, OwnerUID: t.ownerUID, CoreUID: t.coreUID, Grant: t.grant, IPv4Only: t.ipv4Only,
 		Resources: r, Invocation: t.invocation, Alias: "lazyclash:" + t.InstanceID + ":" + t.invocation, Zone: 1024 + int(zone.Int64())}
 	if err := t.save(c, nil); err != nil {
 		return err
@@ -128,11 +134,14 @@ func (t Lifecycle) Prepare(ctx context.Context) error {
 		return err
 	}
 	defer closeDevice()
-	for _, args := range [][]string{
+	setup := [][]string{
 		{"link", "set", "dev", r.Device, "alias", c.Alias, "mtu", strconv.Itoa(mihomo.TUNMTU), "up"},
 		{"-4", "address", "add", mihomo.TUNIPv4, "dev", r.Device, "noprefixroute"},
-		{"-6", "address", "add", mihomo.TUNIPv6, "dev", r.Device, "nodad", "noprefixroute"},
-	} {
+	}
+	if !c.IPv4Only {
+		setup = append(setup, []string{"-6", "address", "add", mihomo.TUNIPv6, "dev", r.Device, "nodad", "noprefixroute"})
+	}
+	for _, args := range setup {
 		if _, err := t.command(ctx, args...); err != nil {
 			return err
 		}
@@ -188,17 +197,18 @@ func (t Lifecycle) attached(ctx context.Context, c tunClaim) error {
 	if link == nil || c.IfIndex == 0 || !slices.Contains(link.Flags, "LOWER_UP") || link.MTU != mihomo.TUNMTU {
 		return errors.New("Mihomo did not attach to the managed TUN device")
 	}
-	for _, addr := range []string{subnet4.Addr().String(), subnet6.Addr().String()} {
-		if !slices.ContainsFunc(link.Addresses, func(a linkAddress) bool { return a.Local == addr }) {
-			return errors.New("managed TUN address changed")
-		}
+	hasAddress := func(addr string) bool {
+		return slices.ContainsFunc(link.Addresses, func(a linkAddress) bool { return a.Local == addr })
+	}
+	if !hasAddress(subnet4.Addr().String()) || hasAddress(subnet6.Addr().String()) == c.IPv4Only {
+		return errors.New("managed TUN address changed")
 	}
 	_, err = t.verifyFilter(ctx, c, false)
 	return err
 }
 
 // Commit requires both listener readiness (checked by the application via its
-// authenticated controller) and a live device queue. Install both routes
+// authenticated controller) and a live device queue. Install all requested routes
 // before allowing any policy lookup into the reserved table.
 func (t Lifecycle) Commit(ctx context.Context) error {
 	return t.routesReady(ctx, true)
@@ -230,12 +240,12 @@ func (t Lifecycle) routesReady(ctx context.Context, publish bool) error {
 		return err
 	}
 	if !c.Ready {
-		for _, family := range families {
+		for _, family := range t.families() {
 			if _, err := t.command(ctx, family, "route", "add", "table", strconv.Itoa(c.Resources.Table), "default", "dev", c.Resources.Device); err != nil {
 				return err
 			}
 		}
-		for _, family := range families {
+		for _, family := range t.families() {
 			for _, rule := range c.policy(family) {
 				if _, err := t.command(ctx, append([]string{family, "rule", "add"}, rule.args...)...); err != nil {
 					return err
@@ -254,7 +264,7 @@ func (t Lifecycle) routesReady(ctx context.Context, publish bool) error {
 }
 
 func (t Lifecycle) inspectPolicy(ctx context.Context, c *tunClaim, complete bool) error {
-	for _, family := range families {
+	for _, family := range t.families() {
 		rules, err := t.rules(ctx, family, c.Resources, complete)
 		if err != nil {
 			return err
@@ -339,7 +349,7 @@ func (t Lifecycle) Cleanup(ctx context.Context) error {
 }
 
 func (t Lifecycle) removeRules(ctx context.Context, c tunClaim) error {
-	for _, family := range families {
+	for _, family := range t.families() {
 		rules, err := t.rules(ctx, family, c.Resources, false)
 		if err != nil {
 			return err
@@ -380,7 +390,7 @@ func (t Lifecycle) Withdraw(ctx context.Context) error {
 	if err := t.removeRules(ctx, c); err != nil {
 		return err
 	}
-	for _, family := range families {
+	for _, family := range t.families() {
 		if family == "-4" && len(c.Routes4) == 0 || family == "-6" && len(c.Routes6) == 0 {
 			continue
 		}

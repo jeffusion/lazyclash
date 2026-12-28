@@ -82,7 +82,9 @@ class DNSFixture(socketserver.DatagramRequestHandler):
         question = query[12:offset + 5]
         self.server.queries += 1
         response = query[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + question
-        response += b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + socket.inet_aton("203.0.113.77")
+        qtype = int.from_bytes(question[-4:-2], "big")
+        address = socket.inet_pton(socket.AF_INET6, "2001:db8::77") if qtype == 28 else socket.inet_aton("203.0.113.77")
+        response += struct.pack("!HHHIH", 0xc00c, qtype, 1, 60, len(address)) + address
         self.wfile.write(response)
 
 
@@ -264,18 +266,22 @@ def check_foreign_rule(instance):
         run([*ip, "delete", *selector])
 
 
-def assert_tun_released(instance):
+def assert_policy_released(instance, family):
     digest = hashlib.sha256(instance.name.encode()).digest()
-    device = "lc" + digest[:6].hex()
     table = 100000 + int.from_bytes(digest[:4], "big") % 1000000
     first = 10000 + (int.from_bytes(digest[4:8], "big") % 1000) * 11
+    rules = json.loads(run(["/usr/sbin/ip", "-j", family, "rule", "show"]).stdout)
+    assert not any(first <= rule.get("priority", -1) <= first + 10 for rule in rules), "Owned TUN rule survived stop"
+    routes = json.loads(run(["/usr/sbin/ip", "-j", family, "route", "show", "table", "all"]).stdout)
+    assert not any(str(route.get("table", "")) == str(table) for route in routes), "Owned TUN route survived stop"
+
+
+def assert_tun_released(instance):
+    device = "lc" + hashlib.sha256(instance.name.encode()).hexdigest()[:12]
     links = json.loads(run(["/usr/sbin/ip", "-j", "link", "show"]).stdout)
     assert not any(link["ifname"] == device for link in links), "Owned TUN interface survived stop"
     for family in ("-4", "-6"):
-        rules = json.loads(run(["/usr/sbin/ip", "-j", family, "rule", "show"]).stdout)
-        assert not any(first <= rule.get("priority", -1) <= first + 10 for rule in rules), "Owned TUN rule survived stop"
-        routes = json.loads(run(["/usr/sbin/ip", "-j", family, "route", "show", "table", "all"]).stdout)
-        assert not any(str(route.get("table", "")) == str(table) for route in routes), "Owned TUN route survived stop"
+        assert_policy_released(instance, family)
     if run(["sudo", "-n", "test", "-d", "/run/lazyclash"], success=None).returncode:
         return
     claim_paths = run(["sudo", "-n", "find", "/run/lazyclash", "-maxdepth", "1", "-name", "netns-*.json", "-type", "f"]).stdout.decode().splitlines()
@@ -380,16 +386,64 @@ def check_chinese_tun_confirmation(instance, terminal_class, work):
         terminal.cleanup()
 
 
-def check_tun_dns(dns):
-    previous = dns.queries
-    question = b"\x09scope-tun\x07invalid\x00\x00\x01\x00\x01"
+def tun_dns_query(qtype):
+    # Repeated checks must reach the fixture even when Mihomo cached an earlier reply.
+    label = uuid.uuid4().hex.encode()
+    question = bytes([len(label)]) + label + b"\x07invalid\x00" + struct.pack("!HH", qtype, 1)
     packet = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + question
     with socket.socket(type=socket.SOCK_DGRAM) as client:
         client.settimeout(10)
         client.sendto(packet, ("203.0.113.53", 53))
         response, _ = client.recvfrom(4096)
-    assert response[:2] == packet[:2] and socket.inet_aton("203.0.113.77") in response
+    assert response[:2] == packet[:2] and response[3] & 0x0f == 0
+    return response
+
+
+def check_tun_dns(dns):
+    previous = dns.queries
+    assert socket.inet_aton("203.0.113.77") in tun_dns_query(1)
     assert dns.queries > previous
+
+
+def has_ipv6_route():
+    # Check before the first managed device is created. No DNS or packet I/O.
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as client:
+            client.connect(("2606:4700:4700::1111", 443))
+            return client.getsockname()[0] not in ("::", "::1")
+    except OSError:
+        return False
+
+
+def check_tun_family(instance, fixture, dns, has_ipv6):
+    status = instance.status()
+    assert status["TUN"] and status["TUNActual"] and status["TUNIPv4Only"] == (not has_ipv6)
+    assert socket.inet_pton(socket.AF_INET6, "2001:db8::77") in tun_dns_query(28)
+    device = "lc" + hashlib.sha256(instance.name.encode()).hexdigest()[:12]
+    addresses = json.loads(run(["/usr/sbin/ip", "-j", "addr", "show", "dev", device]).stdout)[0]["addr_info"]
+    assert any(a["local"] == "198.18.0.1" for a in addresses)
+    assert any(a["local"] == "fdfe:dcba:9876::1" for a in addresses) == has_ipv6
+    if not has_ipv6:
+        assert not any(a["family"] == "inet6" and a["scope"] == "global" for a in addresses)
+        assert_policy_released(instance, "-6")
+    route = ["/usr/sbin/ip", "-j", "route", "get"]
+    assert json.loads(run([*route, "203.0.113.77"]).stdout)[0]["dev"] == device
+    ipv6 = run([*route, "2001:db8::77"], success=None)
+    assert (ipv6.returncode == 0 and json.loads(ipv6.stdout)[0]["dev"] == device) == has_ipv6
+    count = len(fixture.connects)
+    curl = ["curl", "--noproxy", "*", "-fsS", "--max-time", "10"]
+    if not has_ipv6 and ipv6.returncode != 0:
+        # Reproduce a client with a real AAAA record and no IPv6 uplink.
+        # It must reach the direct IPv4 destination without forcing curl -4.
+        port = fixture.server_address[1]
+        result = run([*curl, "--resolve", f"dual.invalid:{port}:[2001:db8::77],127.0.0.1",
+                      f"http://dual.invalid:{port}/"])
+        assert result.stdout == b"lazyclash-scope-fixture\n" and len(fixture.connects) == count
+    result = run([*curl, "http://203.0.113.77/"])
+    assert result.stdout == b"lazyclash-scope-fixture\n" and len(fixture.connects) > count
+    check_tun_dns(dns)
+    family = "dual-stack" if has_ipv6 else "IPv4-only"
+    print(("Host" if instance.root else "User") + f" automatic {family} TUN routes, HTTP and DNS passed", flush=True)
 
 
 def assert_worker_privileges(uid):
@@ -420,7 +474,7 @@ def user_install(work):
         binary.unlink()
 
 
-def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixed):
+def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixed, has_ipv6):
     user.use_case("profile", "add", profile, "--name", "user-fixture")
     profiles = json.loads(user.use_case("profile", "list").stdout)
     user.use_case("profile", "apply", next(p["id"] for p in profiles if p["name"] == "user-fixture"))
@@ -435,7 +489,7 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
         terminal = terminal_class(user.command)
         try:
             terminal.wait("Overview")
-            terminal.wait_absent("Loading state")
+            terminal.wait("Running")
             terminal.resize(columns, rows)
             terminal.settle()
             open_tun_confirmation(terminal, user=True)
@@ -466,7 +520,7 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
     for addr in ("203.0.113.77", "2001:db8::77"):
         for uid in (os.getuid(), 0, 65534):
             route = run(["/usr/sbin/ip", "-j", "route", "get", addr, "uid", uid], success=None)
-            if uid == os.getuid():
+            if uid == os.getuid() and (":" not in addr or has_ipv6):
                 assert route.returncode == 0 and json.loads(route.stdout)[0]["dev"] == dev
             else:
                 assert route.returncode != 0 or json.loads(route.stdout)[0]["dev"] != dev
@@ -529,14 +583,16 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
     assert user.process() == before
     user.cli("core", "restart")
     assert user.status()["TUNActual"] and user.process()[0] != before[0]
+    check_tun_family(user, fixture, dns, has_ipv6)
     user.use_case("tun", "off")
+    assert_tun_released(user)
     terminal = terminal_class(user.command)
     try:
         terminal.wait("Overview")
-        terminal.wait_absent("Loading state")
+        terminal.wait("Running")
         terminal.resize(160, 45)
         terminal.key(b"7")
-        terminal.wait("Proxy Settings")
+        terminal.wait("Start Page")
         terminal.wait("TUN Mode")
         terminal.settle()
         terminal.click_settings_gear("TUN Mode")
@@ -563,7 +619,7 @@ def root_tun_ui_smoke(root, terminal_class, work):
         terminal = terminal_class(root.command)
         try:
             terminal.wait("Overview")
-            terminal.wait_absent("Loading state")
+            terminal.wait("Running")
             terminal.resize(columns, rows)
             terminal.settle()
             terminal.wait("Overview")
@@ -626,8 +682,7 @@ def run_scopes(args, work, binary):
     for server in (fixture, dns):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     address = json.loads(run(["/usr/sbin/ip", "-j", "-4", "addr", "show", "dev", "eth0"]).stdout)[0]["addr_info"][0]["local"]
-    ipv6_links = json.loads(run(["/usr/sbin/ip", "-j", "-6", "addr", "show", "scope", "global"]).stdout)
-    has_ipv6 = any(link.get("addr_info") for link in ipv6_links)
+    has_ipv6 = has_ipv6_route()
     failure = None
     try:
         environment.suspend()
@@ -721,9 +776,9 @@ def run_scopes(args, work, binary):
             print("All packaged root TUI TUN scenarios passed", flush=True)
             return
         profile = work / "fixture.yaml"
-        profile.write_text("dns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://%s:%d]\nproxies:\n  - name: fixture\n    type: http\n    server: %s\n    port: %d\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture]\nrules: [\"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\", \"MATCH,PROXY\"]\n" %
+        profile.write_text("dns:\n  enable: true\n  ipv6: true\n  enhanced-mode: redir-host\n  nameserver: [udp://%s:%d]\nproxies:\n  - name: fixture\n    type: http\n    server: %s\n    port: %d\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture]\nrules: [\"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\", \"MATCH,PROXY\"]\n" %
                            (address, dns.server_address[1], address, fixture.server_address[1]))
-        check_user_tun(user, root, profile, fixture, dns, module.Terminal, work, user_mixed)
+        check_user_tun(user, root, profile, fixture, dns, module.Terminal, work, user_mixed, has_ipv6)
         root.use_case("tun", "on", success=False)
         run(["sudo", "-n", "/usr/sbin/ip", "tuntap", "add", "dev", foreign_tun, "mode", "tun"])
         foreign_owned = True
@@ -766,11 +821,13 @@ def run_scopes(args, work, binary):
         root.use_case("profile", "apply", profile_id)
         reapplied = root.status()
         assert reapplied["TUNActual"], {key:reapplied[key] for key in ("TUN","TUNActual","TUNError","Service","ServiceError","APIError","Mode")}
+        check_tun_family(root, fixture, dns, has_ipv6)
         pid, _, _ = root.process()
         # A killed core must run cleanup before systemd restarts the same unit.
         run(["sudo", "-n", "kill", "-KILL", str(pid)])
         replacement = wait(lambda: int(root.ctl("show", root.name, "--property=MainPID", "--value").stdout) not in (0, pid))
         wait(lambda: root.status()["Service"]["Active"] and root.status()["TUNActual"])
+        check_tun_family(root, fixture, dns, has_ipv6)
         assert replacement
         print("SIGKILL cleanup and automatic TUN restart succeeded", flush=True)
         config_path = root.home / "installation/current/config.yaml"

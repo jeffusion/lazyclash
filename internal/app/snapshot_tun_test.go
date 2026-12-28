@@ -10,7 +10,7 @@ func TestSnapshotTUNRoutingFailureLeavesActualUnknown(t *testing.T) {
 	a, svc := runningApp(t)
 	attachTUN(t, a, svc)
 	failure := errors.New("route query failed")
-	a.tunNetwork = func(_, _ string) (tunControl, error) { return nil, failure }
+	a.tunNetwork = func(_, _ string, _ bool) (tunControl, error) { return nil, failure }
 	serveConfigReadback(a, `{"mode":"rule","tun":{"enable":true}}`)
 	s, err := a.Snapshot(t.Context())
 	if err != nil || s.Mode.Actual != "rule" || s.TUNActual != nil || !errors.Is(s.TUNDiagnostic, failure) || s.TUNError == "" {

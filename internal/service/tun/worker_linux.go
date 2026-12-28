@@ -32,7 +32,7 @@ type worker struct {
 }
 
 func (w *worker) identity(r request) (Lifecycle, error) {
-	t := Lifecycle{Name: r.Service, InstanceID: r.Instance, ownerUID: w.uid, coreUID: w.uid, invocation: NewOperation()}
+	t := Lifecycle{Name: r.Service, InstanceID: r.Instance, ownerUID: w.uid, coreUID: w.uid, invocation: NewOperation(), ipv4Only: r.IPv4Only}
 	if !validName(r.Service) || !validID.MatchString(r.Instance) || !validInvocation.MatchString(r.Operation) || !validKey.MatchString(r.Key) {
 		return t, errors.New("invalid TUN request")
 	}
@@ -130,18 +130,23 @@ func (w *worker) handle(ctx context.Context, r request) (bool, error) {
 			}
 			return false, errors.New("TUN conflict: another installation owns the network session")
 		}
-		t = *w.lease
+		// A fresh preparation can replace an abandoned one. Cleanup always
+		// uses the existing lease, even if the published policy has changed.
+		if r.Verb == "prepare" && w.pidfd < 0 && w.operation != r.Operation {
+			if err := w.release(ctx); err != nil {
+				return false, err
+			}
+		} else {
+			if r.Verb != "release" && r.Verb != "withdraw" && w.lease.ipv4Only != t.ipv4Only {
+				return false, errors.New("TUN address family differs from the network session")
+			}
+			t = *w.lease
+		}
 	}
 	switch r.Verb {
 	case "check":
 		return false, t.CheckConflict(ctx)
 	case "prepare":
-		if w.lease != nil && w.pidfd < 0 && w.operation != r.Operation {
-			if err := w.release(ctx); err != nil {
-				return false, err
-			}
-			t.invocation = NewOperation()
-		}
 		if w.lease == nil {
 			w.lease = &t
 			w.expires = time.Now().Add(45 * time.Second)
@@ -341,6 +346,6 @@ func cleanupUID(ctx context.Context, uid int) error {
 	if c.OwnerUID != uid {
 		return nil
 	}
-	t = Lifecycle{Name: c.Service, InstanceID: c.Instance, ownerUID: c.OwnerUID, coreUID: c.CoreUID, invocation: c.Invocation, grant: c.Grant}
+	t = Lifecycle{Name: c.Service, InstanceID: c.Instance, ownerUID: c.OwnerUID, coreUID: c.CoreUID, invocation: c.Invocation, grant: c.Grant, ipv4Only: c.IPv4Only}
 	return t.Cleanup(ctx)
 }

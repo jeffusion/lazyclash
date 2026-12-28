@@ -76,6 +76,16 @@ func (a *App) registerService(ctx context.Context) error {
 }
 
 func (a *App) client(m manifest, pid int) controller.Client {
+	c := a.controllerClient(m, pid)
+	if m.TUN {
+		c.ResolveConfig = func(ctx context.Context, payload []byte) ([]byte, error) {
+			return a.resolveTUNConfig(ctx, m, payload)
+		}
+	}
+	return c
+}
+
+func (a *App) controllerClient(m manifest, pid int) controller.Client {
 	if a.controlClient != nil {
 		return a.controlClient(m)
 	}

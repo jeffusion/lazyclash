@@ -197,7 +197,7 @@ func TestTUNScopeAndActivationOrder(t *testing.T) {
 			if strings.Contains(guard, "meta skuid 501") != (uid != 0) {
 				t.Fatal("wrong zone selector")
 			}
-			for _, family := range families {
+			for _, family := range []string{"-4", "-6"} {
 				if len(n.routes[family]) != 1 || len(n.rules[family]) < 2 {
 					t.Fatal("incomplete dual stack")
 				}
@@ -339,7 +339,7 @@ func TestTUNVacancyAndIdentity(t *testing.T) {
 }
 
 func TestTUNRejectsExternalPolicyReferences(t *testing.T) {
-	for _, family := range families {
+	for _, family := range []string{"-4", "-6"} {
 		l, n := tunFixture(t, 501)
 		r := n.policy.Resources
 		for _, ref := range []string{
@@ -409,5 +409,50 @@ func TestExpiredAuthorizationCannotRacePreparation(t *testing.T) {
 	l.authorized = func() bool { return false }
 	if err := l.Prepare(t.Context()); err == nil || len(net.mutations) != 0 {
 		t.Fatal("expired grant created network resources", err)
+	}
+}
+
+func TestTUNIPv4OnlyLifecycle(t *testing.T) {
+	for _, uid := range []int{0, 501} {
+		t.Run(strconv.Itoa(uid), func(t *testing.T) {
+			l, n := tunFixture(t, uid)
+			ctx := t.Context()
+			l.ipv4Only = true
+			l.run = func(ctx context.Context, args ...string) ([]byte, error) {
+				if slices.Contains(args, "-6") {
+					t.Fatalf("IPv4-only worker accessed IPv6: %v", args)
+				}
+				return n.run(ctx, args...)
+			}
+			// The IPv6 subnet and reservation are free for other uses.
+			n.links = []tunLink{{Name: "other", Addresses: []linkAddress{{Local: subnet6.Addr().String()}}}}
+			testutil.NoError(t, l.CheckConflict(ctx))
+			n.links = nil
+			testutil.NoError(t, l.Prepare(ctx))
+			testutil.NoError(t, l.Commit(ctx))
+			testutil.NoError(t, l.Verify(ctx))
+			c, _, err := l.claim()
+			testutil.NoError(t, err)
+			if !c.IPv4Only || !c.Ready || len(c.Routes6) != 0 || len(c.Routes4) != 1 ||
+				len(n.rules["-4"]) != len(c.policy("-4")) || len(n.links[0].Addresses) != 1 {
+				t.Fatal("wrong IPv4-only resources")
+			}
+			dual := l
+			dual.ipv4Only = false
+			if dual.Prepare(ctx) == nil || dual.Verify(ctx) == nil {
+				t.Fatal("a different family reused a live lease")
+			}
+			testutil.NoError(t, dual.Cleanup(ctx))
+			testutil.NoError(t, l.Verify(ctx))
+			testutil.NoError(t, l.Withdraw(ctx))
+			if len(n.rules["-4"]) != 0 || len(n.routes) != 0 || !n.table {
+				t.Fatal("withdrawal did not retain only the guarded interface")
+			}
+			testutil.NoError(t, l.Commit(ctx))
+			testutil.NoError(t, l.Cleanup(ctx))
+			if len(n.links) != 0 || n.table || len(n.routes) != 0 || len(n.rules["-4"]) != 0 {
+				t.Fatal("IPv4-only cleanup left network resources")
+			}
+		})
 	}
 }

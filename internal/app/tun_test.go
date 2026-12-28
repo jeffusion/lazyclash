@@ -73,7 +73,7 @@ func attachTUN(t *testing.T, a *App, base *fakeService) *tunService {
 	t.Helper()
 	s := &tunService{fakeService: base, scope: service.System}
 	a.Service = s
-	a.tunNetwork = func(id, op string) (tunControl, error) { return testNetwork{s}, nil }
+	a.tunNetwork = func(id, op string, _ bool) (tunControl, error) { return testNetwork{s}, nil }
 	previous := a.HTTP.Transport
 	a.HTTP = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/configs" {
@@ -240,7 +240,7 @@ func TestTUNInterruptedRecoveryHonorsStop(t *testing.T) {
 	s := attachTUN(t, a, base)
 	m, old, _ := a.load()
 	_, config, _ := a.paths()
-	raw, err := mihomo.WithTUN(read(t, config), true, a.Name)
+	raw, err := mihomo.WithTUN(read(t, config), a.Name, false)
 	testutil.NoError(t, err)
 	m.TUN = true
 	next, err := a.writeGeneration(filepath.Join(a.Home, "installation"), m, raw)
@@ -413,5 +413,131 @@ func TestObservedTUNChecksReviewedIdentityBeforeActivation(t *testing.T) {
 	}
 	if err := a.SetObservedTUN(t.Context(), true, review); err != nil || !s.policy {
 		t.Fatal(err)
+	}
+}
+
+func TestTUNAutomaticFamilyOnActivation(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		ctx := t.Context()
+		a, base := installedApp(t)
+		s := attachTUN(t, a, base)
+		s.active = running
+		upstream, workerOnly := false, false
+		a.tunIPv6Available = func(context.Context) bool { return upstream }
+		a.tunNetwork = func(_, _ string, only bool) (tunControl, error) {
+			workerOnly = only
+			return testNetwork{s}, nil
+		}
+		for _, only := range []bool{true, false} {
+			upstream = !only
+			testutil.NoError(t, a.SetTUN(ctx, true))
+			m, _, err := a.loadCurrent()
+			testutil.NoError(t, err)
+			if !m.TUN || m.tunIPv4Only != only || workerOnly != only || s.policy != running {
+				t.Fatalf("running=%t, expected IPv4 only=%t, config=%t worker=%t policy=%t", running, only, m.tunIPv4Only, workerOnly, s.policy)
+			}
+			if appliedConfigFields(t, a)["ipv6"] != true || m.CoreSettings.IPv6 != "on" {
+				t.Fatal("TUN overwrote global IPv6")
+			}
+			stored, err := json.Marshal(m)
+			testutil.NoError(t, err)
+			if bytes.Contains(stored, []byte("tun_ipv4_only")) {
+				t.Fatal("network observation persisted as a preference")
+			}
+			upstream = only
+			if !running {
+				applyFixtureProfile(t, a, "auto-ipv4")
+				plan, err := a.PrepareRuntimeSettings(ctx, availableSettings(t))
+				testutil.NoError(t, err)
+				applyFixtureSettings(t, ctx, a, plan)
+			}
+			testutil.NoError(t, a.SetTUN(ctx, true))
+			m, _, err = a.loadCurrent()
+			testutil.NoError(t, err)
+			if m.tunIPv4Only != only || workerOnly != only {
+				t.Fatal("an unrelated rebuild or status check changed the family")
+			}
+			testutil.NoError(t, a.SetTUN(ctx, false))
+			if s.active != running || s.policy || appliedConfigFields(t, a)["ipv6"] != true {
+				t.Fatal("TUN shutdown changed the core or did not withdraw the policy")
+			}
+		}
+	}
+}
+
+func TestTUNReloadUsesPreparedDeviceAfterNetworkChange(t *testing.T) {
+	for _, initialIPv6 := range []bool{true, false} {
+		a, base := installedApp(t)
+		attachTUN(t, a, base)
+		ctx := t.Context()
+		a.tunIPv6Available = func(context.Context) bool { return initialIPv6 }
+		testutil.NoError(t, a.SetTUN(ctx, true))
+		m, deployed, err := a.loadCurrent()
+		testutil.NoError(t, err)
+		a.tunIPv6Available = func(context.Context) bool { t.Fatal("probed through a live TUN"); return false }
+		preparedOnly := !m.tunIPv4Only
+		a.tunDeviceFamily = func(string) (bool, bool) { return preparedOnly, true }
+		var requests int
+		a.HTTP.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodPut || r.URL.Path != "/configs" {
+				t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			var body struct{ Payload string }
+			testutil.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			applied, err := mihomo.ReadAppliedConfig([]byte(body.Payload), "", mihomo.GeneralSettings{})
+			testutil.NoError(t, err)
+			if !applied.TUN || applied.TUNIPv4Only != preparedOnly || applied.General.IPv6 != "on" {
+				t.Fatalf("reload did not match the prepared device, original IPv6=%t", initialIPv6)
+			}
+			requests++
+			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Request: r}, nil
+		})
+		client := a.client(m, 0)
+		_, err = client.ApplyPayload(ctx, deployed.raw)
+		testutil.NoError(t, err)
+		_, err = client.Reload(ctx)
+		testutil.NoError(t, err)
+		if requests != 2 {
+			t.Fatalf("sent %d reload requests", requests)
+		}
+		_, after, err := a.loadCurrent()
+		testutil.NoError(t, err)
+		if after.target != deployed.target || !bytes.Equal(after.raw, deployed.raw) {
+			t.Fatal("edited an immutable generation on restart")
+		}
+	}
+}
+
+func TestTUNGlobalIPv6ChangeRestartsAndRollsBack(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		a, base := installedApp(t)
+		s := attachTUN(t, a, base)
+		ctx := t.Context()
+		a.tunIPv6Available = func(context.Context) bool { return true }
+		testutil.NoError(t, a.SetTUN(ctx, true))
+		s.active, s.policy = true, true
+		_, original, err := a.load()
+		testutil.NoError(t, err)
+		injected := errors.New("test restart failed")
+		if fail {
+			s.actionHook = func(ctx context.Context, action string) error {
+				if action == "restart" {
+					s.actionHook = nil
+					return injected
+				}
+				return nil
+			}
+		}
+		err = a.SetCoreSetting(ctx, "ipv6", "off")
+		if fail && !errors.Is(err, injected) || !fail && err != nil {
+			t.Fatalf("restart result: %v", err)
+		}
+		m, target, err := a.load()
+		testutil.NoError(t, err)
+		if !m.TUN || m.tunIPv4Only == fail || (original == target) != fail || !s.active ||
+			len(s.actions) == 0 || s.actions[0] != "restart" {
+			t.Fatalf("inconsistent restart: failure=%t actions=%v", fail, s.actions)
+		}
+		assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 	}
 }
