@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const connectionJSON = `{"id":"c088e2c1-b92c-4541-8bee-937c94cbfa12","metadata":{"network":"tcp","type":"HTTP","sourceIP":"127.0.0.1","sourcePort":"54321","destinationIP":"2001:db8::1","destinationPort":"443","host":"fixture.invalid","dnsMode":"normal","process":"fixture","processPath":"/tmp/fixture"},"upload":10,"download":20,"start":"2026-10-29T08:00:00Z","chains":["DIRECT","PROXY"],"rule":"Match","rulePayload":""}`
+const connectionJSON = `{"id":"c088e2c1-b92c-4541-8bee-937c94cbfa12","metadata":{"network":"tcp","type":"HTTP","sourceIP":"127.0.0.1","sourcePort":"54321","destinationIP":"2001:db8::1","destinationPort":"443","host":"fixture.invalid","sniffHost":"sniffed.invalid","dnsMode":"normal","process":"fixture","processPath":"/tmp/fixture"},"upload":10,"download":20,"start":"2026-10-29T08:00:00Z","chains":["DIRECT","PROXY"],"rule":"Match","rulePayload":""}`
 
 func TestConnectionsSnapshotTotalsAndSingleConnectionClose(t *testing.T) {
 	var closed atomic.Bool
@@ -48,6 +48,9 @@ func TestConnectionsSnapshotTotalsAndSingleConnectionClose(t *testing.T) {
 		t.Fatalf("snapshot=%+v err=%v", snapshot, err)
 	}
 	connection := snapshot.Connections[0]
+	if connection.Metadata.Host != "fixture.invalid" || connection.Metadata.SniffHost != "sniffed.invalid" {
+		t.Fatalf("connection hosts not decoded separately: %+v", connection.Metadata)
+	}
 	if connection.Metadata.DestinationPort != "443" || connection.Metadata.SourcePort != "54321" || connection.Start.IsZero() || connection.Download != 20 || len(connection.Chains) != 2 {
 		t.Fatalf("connection not decoded: %+v", connection)
 	}
