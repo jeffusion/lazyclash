@@ -62,19 +62,19 @@ func (a *App) StreamLogs(ctx context.Context, emit func(controller.LogEntry)) er
 		})
 	}
 	if err := check(); err != nil {
-		return err
+		return diag.New("diagnostic.logs.failure", "%w: %w", ErrLogsNotReady, err)
 	}
 	changed := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		for {
 			select {
 			case <-streamCtx.Done():
 				return
-			case <-ticker.C:
+			// As in StreamRuntime, give foreground actions a chance to take
+			// the instance lock even when verification outlasts the interval.
+			case <-time.After(time.Second):
 				if err := check(); err != nil {
 					if streamCtx.Err() == nil {
 						changed <- err

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/download"
@@ -46,6 +47,9 @@ type App struct {
 	tunNetwork      func(string, string) (tunControl, error)
 	proxyMutations  proxyMutations
 	lastApplied     atomic.Pointer[parsedGeneration]
+	sourceRecheck   atomic.Pointer[sourceRecheck]
+	cancelPollRead  atomic.Pointer[context.CancelFunc]
+	nodeReadUntil   time.Time // Under the instance lock. Carries no data or authority.
 	CheckPorts      func(controller string, mixedPort int) error
 	ProbeProxy      func(context.Context, int) error
 	ProbeUDP        func(int, []int) bool

@@ -31,8 +31,9 @@ type Snapshot struct {
 	HasRun              bool
 	GuideDismissed      bool
 	UnvalidatedProfiles []string
-	ServiceObservedAt   time.Time `json:"-"`
-	ServiceName         string    `json:"-"`
+	LocalVerification   time.Duration `json:"-"` // Slowest local source check, excluding lock and controller waits.
+	ServiceObservedAt   time.Time     `json:"-"`
+	ServiceName         string        `json:"-"`
 	Service             service.Status
 	ServiceError        string
 	ServiceDiagnostic   error `json:"-"`
@@ -78,12 +79,34 @@ type Snapshot struct {
 	ProxyMembersDiagnostic    error `json:"-"`
 }
 
+// A slow periodic poll can let a concurrent read finish both service
+// checks first. This carries no data or authority, only a completion
+// signal. The most recently started read wins if several overlap.
+type sourceRecheck struct{ done chan struct{} }
+
+func (a *App) beginRecheck() *sourceRecheck {
+	r := &sourceRecheck{done: make(chan struct{})}
+	a.sourceRecheck.Store(r)
+	return r
+}
+
+func (a *App) finishRecheck(r *sourceRecheck) {
+	a.sourceRecheck.CompareAndSwap(r, nil)
+	close(r.done)
+}
+
 // Snapshot only holds the instance lock for local checks and publication.
 // Reinspect after all controller reads, including failures. A change of
 // source gets one fresh read. A stopped service needs no further HTTP.
 func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 	var out Snapshot
 	var read *snapshotObservation
+	var recheck *sourceRecheck
+	defer func() {
+		if recheck != nil {
+			a.finishRecheck(recheck)
+		}
+	}()
 	var terminalPublicationError error
 	for attempts := 0; ; attempts++ {
 		var query *snapshotObservation
@@ -91,8 +114,11 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 		phase := snapshotInstance
 		err := a.locked(ctx, func() error {
 			phase = snapshotService
+			previousCost := out.LocalVerification
 			out = Snapshot{}
+			start := time.Now()
 			m, err := a.inspectSnapshotLocked(ctx, &out)
+			out.LocalVerification = max(previousCost, time.Since(start))
 			if err != nil {
 				return err
 			}
@@ -110,6 +136,9 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 				if !read.matches(out.Source, m, revision, revisions) {
 					if attempts >= 2 {
 						return runtimeChanged()
+					}
+					if recheck == nil {
+						recheck = a.beginRecheck()
 					}
 					query = &snapshotObservation{
 						source: out.Source, configSHA: m.SHA, binarySHA: m.BinarySHA,

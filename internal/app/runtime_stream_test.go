@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -346,6 +348,8 @@ func TestStreamRuntimeSlowInspectionLeavesTimeForGeoActions(t *testing.T) {
 			t.Fatalf("first inspection: %+v", event)
 		}
 		synctest.Wait()
+		// The old one-second timer started another 1.5s inspection here.
+		time.Sleep(1200 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 		defer cancel()
 		if _, err := a.GeoInventory(ctx); err != nil {
@@ -353,6 +357,346 @@ func TestStreamRuntimeSlowInspectionLeavesTimeForGeoActions(t *testing.T) {
 		}
 		if event := readRuntimeEvent(t, events); event.Snapshot.State != "stopped" {
 			t.Fatalf("next inspection: %+v", event)
+		}
+	})
+}
+
+func TestStreamRuntimeYieldsToReadAfterWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		prepare     bool
+	}{
+		{"profile", "stopped", false},
+		{"install", "uninstalled", false},
+		{"prepare then install", "uninstalled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, svc := installedApp(t)
+			installation := filepath.Join(a.Home, "installation")
+			staged := filepath.Join(a.Home, "pending")
+			if tc.state == "uninstalled" {
+				testutil.NoError(t, os.Rename(installation, staged))
+			}
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				time.Sleep(1500 * time.Millisecond)
+				return service.Status{State: "inactive"}, ctx.Err()
+			}}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				checks := make(chan runtimeInspection)
+				go a.watchRuntime(ctx, checks, nil)
+				if first := <-checks; first.snapshot.State != tc.state {
+					t.Fatalf("initial inspection: %+v", first.snapshot)
+				}
+				if tc.prepare {
+					// The real TUI can obtain a plan and start installation
+					// within one foreground handoff window.
+					release, err := store.Lock(ctx, a.Home)
+					testutil.NoError(t, err)
+					time.Sleep(2 * time.Second)
+					release()
+					time.Sleep(50 * time.Millisecond)
+				}
+				// Publishing the installation or a profile spans a polling deadline.
+				// The same foreground operation then reads the committed state.
+				unlock, err := store.Lock(ctx, a.Home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Second)
+				if tc.state == "uninstalled" {
+					testutil.NoError(t, os.Rename(staged, installation))
+				}
+				start := time.Now()
+				unlock()
+				synctest.Wait()
+				if _, err := a.Snapshot(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if elapsed := time.Since(start); elapsed != 1500*time.Millisecond {
+					t.Fatalf("foreground read queued behind a periodic inspection for %v", elapsed-1500*time.Millisecond)
+				}
+				// Even if the poll yielded to the read itself, no more
+				// than one final handoff window remains after it.
+				next := <-checks
+				if elapsed := time.Since(start); next.snapshot.State != "stopped" || elapsed < 3*time.Second || elapsed > 3100*time.Millisecond {
+					t.Fatalf("periodic check did not resume: %+v after %v", next.snapshot, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestStreamRuntimePreservesActiveReadback(t *testing.T) {
+	for _, state := range []string{"ready", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			checkActiveReadback(t, state, false, false)
+		})
+	}
+	t.Run("version", func(t *testing.T) {
+		checkActiveReadback(t, "ready", true, false)
+	})
+	t.Run("prepare and commit", func(t *testing.T) {
+		checkActiveReadback(t, "ready", false, true)
+	})
+}
+
+func checkActiveReadback(t *testing.T, initial string, confirmVersion, prepare bool) {
+	t.Setenv("XDG_CURRENT_DESKTOP", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	a, svc := runningApp(t)
+	const cost = 3 * time.Second
+	const query = 1700 * time.Millisecond
+	running := initial == "ready"
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		select {
+		case <-time.After(cost):
+			if !running {
+				return service.Status{State: "inactive"}, nil
+			}
+			return service.Status{State: "active", Active: true, PID: 101}, nil
+		case <-ctx.Done():
+			return service.Status{}, ctx.Err()
+		}
+	}}
+	serveConfigReadback(a, `{"mode":"rule","tun":{"enable":false},"mixed-port":18789}`)
+	previous := a.HTTP.Transport
+	a.HTTP = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/version" {
+			time.Sleep(query)
+		}
+		return previous.RoundTrip(r)
+	})}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		checks := make(chan runtimeInspection, 4)
+		versions := make(chan runtimeVersionCheck)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.watchRuntime(ctx, checks, versions)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		first := <-checks
+		if first.snapshot.State != initial {
+			t.Fatalf("first status: %s", first.snapshot.State)
+		}
+		var confirmed chan error
+		start := time.Now()
+		if confirmVersion {
+			// The first ready heartbeat starts version and snapshot reads
+			// together. The version can return during the first check.
+			confirmed = make(chan error, 1)
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				confirmed <- confirmRuntimeVersion(ctx, versions, first.identity)
+			}()
+		} else {
+			if prepare {
+				// Selecting a node checks membership between two locked
+				// phases. The watcher can have yielded to both by the time
+				// the foreground snapshot starts.
+				release, err := store.Lock(ctx, a.Home)
+				testutil.NoError(t, err)
+				time.Sleep(2 * time.Second)
+				release()
+				time.Sleep(50 * time.Millisecond)
+			}
+			// A listener change or startup spans a polling deadline.
+			unlock, err := store.Lock(ctx, a.Home)
+			testutil.NoError(t, err)
+			time.Sleep(4 * time.Second)
+			running = true
+			start = time.Now()
+			unlock()
+			synctest.Wait()
+		}
+		read, stop := context.WithTimeout(ctx, 8*time.Second)
+		defer stop()
+		s, err := a.Snapshot(read)
+		if err != nil || !s.Service.Active || s.APIError != "" || s.RunningVersion == "" {
+			t.Fatalf("lost active settings after saving: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed != 2*cost+query {
+			t.Fatalf("readback took %v, want both ownership checks and one query", elapsed)
+		}
+		if confirmVersion {
+			testutil.NoError(t, <-confirmed)
+		}
+		next := <-checks
+		if initial == "ready" && next.identity != first.identity || next.snapshot.State != "ready" || time.Since(start) != 3*cost+query {
+			t.Fatal("watcher did not recheck the service immediately after readback")
+		}
+	})
+}
+
+func TestStreamRuntimeBoundedReadbackWait(t *testing.T) {
+	for _, quit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", quit), func(t *testing.T) {
+			a, svc := runningApp(t)
+			const cost = 2500 * time.Millisecond
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				time.Sleep(cost)
+				return service.Status{State: "active", Active: true, PID: 101}, ctx.Err()
+			}}
+			synctest.Test(t, func(t *testing.T) {
+				stalled := make(chan struct{})
+				a.HTTP = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/version" {
+						close(stalled)
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})}
+				ctx, cancel := context.WithCancel(t.Context())
+				checks := make(chan runtimeInspection, 1)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					a.watchRuntime(ctx, checks, nil)
+				}()
+				defer func() {
+					cancel()
+					<-done
+				}()
+				<-checks
+				read, stop := context.WithCancel(t.Context())
+				readDone := make(chan struct{})
+				go func() {
+					defer close(readDone)
+					_, _ = a.Snapshot(read)
+				}()
+				defer func() {
+					stop()
+					<-readDone
+				}()
+				<-stalled
+				synctest.Wait()
+				start := time.Now()
+				if quit {
+					cancel()
+					<-done
+					if !time.Now().Equal(start) {
+						t.Fatal("cancellation waited for the controller")
+					}
+					return
+				}
+				next := <-checks
+				if next.snapshot.State != "ready" || next.snapshot.ObservedAt.Sub(start) != 2*time.Second {
+					t.Fatalf("service poll did not resume during stalled read after %v", next.snapshot.ObservedAt.Sub(start))
+				}
+			})
+		})
+	}
+}
+
+func TestStreamRuntimeInspectionDelayOnlyBacksOffWhileInactive(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status service.Status
+		cost   time.Duration
+		wait   time.Duration
+	}{
+		{"fast", service.Status{State: "inactive"}, 10 * time.Millisecond, time.Second},
+		{"slow", service.Status{State: "inactive"}, 1600 * time.Millisecond, 1600 * time.Millisecond},
+		{"bounded", service.Status{State: "inactive"}, 6 * time.Second, 3 * time.Second},
+		{"starting", service.Status{State: "activating"}, 2 * time.Second, time.Second},
+		{"running", service.Status{State: "active", Active: true, PID: 101}, 2 * time.Second, time.Second},
+		{"failed", service.Status{State: "failed"}, 2 * time.Second, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, svc := installedApp(t)
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				time.Sleep(tc.cost)
+				return tc.status, ctx.Err()
+			}}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				checks := make(chan runtimeInspection)
+				go a.watchRuntime(ctx, checks, nil)
+				first := <-checks
+				next := <-checks
+				elapsed := next.snapshot.ObservedAt.Sub(first.snapshot.ObservedAt)
+				if elapsed != tc.cost+tc.wait {
+					t.Fatalf("between inspection starts: got %v, want %v", elapsed, tc.cost+tc.wait)
+				}
+			})
+		})
+	}
+}
+
+func TestRuntimeVersionCheckRestartsInspectionInterval(t *testing.T) {
+	a, svc := installedApp(t)
+	var inspections atomic.Int32
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		if inspections.Add(1) == 2 {
+			time.Sleep(1500 * time.Millisecond)
+		}
+		return service.Status{State: "active", Active: true, PID: 101}, ctx.Err()
+	}}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		checks, versions := make(chan runtimeInspection, 1), make(chan runtimeVersionCheck)
+		go a.watchRuntime(ctx, checks, versions)
+		first := <-checks
+		testutil.NoError(t, confirmRuntimeVersion(ctx, versions, first.identity))
+		confirmed := <-checks
+		if confirmed.identity != first.identity || confirmed.snapshot.State != "ready" {
+			t.Fatal("version confirmation did not publish its own inspection")
+		}
+		start := time.Now()
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if inspections.Load() != 2 {
+			t.Fatal("periodic inspection competed with the slow version confirmation")
+		}
+		testutil.NoError(t, a.SetGuideDismissed(ctx, true))
+		<-checks
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("first periodic inspection after confirmation took %v", elapsed)
+		}
+	})
+}
+
+func TestRuntimeVersionCheckRejectsReusedPID(t *testing.T) {
+	a, svc := installedApp(t)
+	var started atomic.Uint64
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		return service.Status{State: "active", Active: true, PID: 101, StartTimestampMonotonic: started.Add(1)}, ctx.Err()
+	}}
+	first := a.inspectRuntimeSession(t.Context(), runtimeVersionCheck{}, 0)
+	req := runtimeVersionCheck{expected: first.identity, result: make(chan error, 1)}
+	next := a.inspectRuntimeSession(t.Context(), req, 0)
+	if err := <-req.result; err == nil || next.snapshot.State != "ready" || first.identity == next.identity {
+		t.Fatal("a replaced process supplied the version of the next instance")
+	}
+	prefs, err := a.ReadPreferences(t.Context())
+	if err != nil || prefs.HasRun {
+		t.Fatalf("stale version established first run: hasRun=%v, err=%v", prefs.HasRun, err)
+	}
+}
+
+func TestRuntimeVersionCheckCancellationDoesNotStrandWatcher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		versions := make(chan runtimeVersionCheck)
+		done := make(chan error, 1)
+		go func() { done <- confirmRuntimeVersion(ctx, versions, runtimeIdentity{}) }()
+		req := <-versions
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("version reader did not stop: %v", err)
+		}
+		select {
+		case req.result <- nil:
+		default:
+			t.Fatal("watcher blocked on a canceled reader")
 		}
 	})
 }
@@ -542,6 +886,60 @@ func TestStreamRuntimeRemembersFirstRunOnlyAfterAuthenticatedAPIObservation(t *t
 				t.Fatalf("service active state replaced actual API observation: hasRun=%t want=%t err=%v", after.HasRun, authenticated, err)
 			}
 			cancel()
+		})
+	}
+}
+
+func TestStreamRuntimeExternalControllerRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{{"recheck", false}, {"cancel", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, svc := runningApp(t)
+			const cost = 2100 * time.Millisecond
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				time.Sleep(cost)
+				return service.Status{State: "active", Active: true, PID: 101}, ctx.Err()
+			}}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				checks := make(chan runtimeInspection, 1)
+				stopped := make(chan struct{})
+				go func() { defer close(stopped); a.watchRuntime(ctx, checks, nil) }()
+				defer func() { cancel(); <-stopped }()
+				if initial := (<-checks).snapshot; initial.State != "ready" {
+					t.Fatal(initial.State)
+				}
+				// A separate process uses the same flock without joining our channel queue.
+				release, err := store.LockFile(ctx, a.Home, ".lock")
+				testutil.NoError(t, err)
+				time.Sleep(cost)
+				if tc.cancel {
+					begin := time.Now()
+					cancel()
+					<-stopped
+					release()
+					if time.Since(begin) != 0 {
+						t.Fatal("waited for another command on exit")
+					}
+					return
+				}
+				release()
+				// The foreground operation contacts the controller without the lock
+				// before reacquiring it to verify ownership.
+				time.Sleep(45 * time.Millisecond)
+				start := time.Now()
+				release, err = store.LockFile(ctx, a.Home, ".lock")
+				testutil.NoError(t, err)
+				wait := time.Since(start)
+				time.Sleep(cost)
+				release()
+				next := (<-checks).snapshot
+				if wait != 0 || next.State != "ready" || next.ObservedAt.Before(start.Add(cost)) || next.ObservedAt.After(start.Add(cost+150*time.Millisecond)) {
+					t.Fatalf("foreground waited %v, periodic recheck started after %v (%s)", wait, next.ObservedAt.Sub(start), next.State)
+				}
+			})
 		})
 	}
 }
