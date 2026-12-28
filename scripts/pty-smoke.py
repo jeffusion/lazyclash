@@ -319,7 +319,7 @@ def main():
                 terminal.wait("Mixed Port")
                 terminal.wait(str(args.mixed_port))
             terminal.key(b"\r")
-            terminal.wait_absent("Edit Proxy Ports")
+            terminal.wait_proxy_port_saved(args.mixed_port)
             proxy_applied = dict(initial, mixed_port=args.mixed_port)
             if json.loads(cli("settings", "show")) != proxy_applied:
                 raise AssertionError("Applying proxy ports also changed the controller")
@@ -340,8 +340,8 @@ def main():
                 raise AssertionError("The API access key was not visible in its editor")
             if "Local control socket" in terminal.screen.text() or "control.sock" in terminal.screen.text():
                 raise AssertionError("External control exposed the private management socket")
-            x, y = terminal.screen.require_text("API listening address")
-            terminal.click(x+4, y+2)
+            # The label focuses the address in both stacked and wide layouts.
+            terminal.click_text("API listening address")
             address = "127.0.0.1:%d" % args.controller_port
             replace_input(address)
             terminal.wait(address)
@@ -470,10 +470,11 @@ def main():
             if not args.fixture_port or not 1024 <= args.fixture_port <= 65535:
                 parser.error("--fixture-port must be the dedicated loopback fixture's unprivileged port")
 
-            def cli(*arguments, success=True):
+            def cli(*arguments, failure=None):
                 completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
                                            stderr=subprocess.PIPE, timeout=20)
-                if (completed.returncode == 0) != success:
+                if ((completed.returncode == 0) != (failure is None)
+                        or failure is not None and failure not in completed.stderr):
                     raise AssertionError("Dedicated log test invocation returned unexpected status: " + " ".join(arguments[:2]))
                 return completed.stdout
 
@@ -525,6 +526,9 @@ def main():
             terminal.key(b"\r")
             terminal.wait("Search logs")
             terminal.wait("[TCP]")
+            # The result can already be visible while the search field owns
+            # focus. Wait for its footer to close before toggling hints.
+            terminal.wait("q Quit")
             terminal.key(b"\x14")
             terminal.wait_absent("q Quit")
             terminal.wait("[TCP]")
@@ -537,7 +541,8 @@ def main():
                 raise AssertionError("Display resume invented a GAP log entry")
 
             cli("core", "stop")
-            cli("logs", "--lines", "1", "--duration", "1s", success=False)
+            # A delayed ownership check is not evidence that the core stopped.
+            cli("logs", "--lines", "1", "--duration", "8s", failure=b"Core is stopped")
             terminal.wait("Capture ended")
             stopped = json.loads(cli("status", "--json"))["Service"]
             if stopped["Active"] or stopped["State"] != "inactive":
@@ -585,19 +590,27 @@ def main():
                                 "Connection details did not show the reviewed ID")
             terminal.resize(60, 20)
             terminal.wait("Connection details")
+            terminal.wait("Close this connection")
             terminal.resize(120, 40)
-            terminal.settle()
+            # The narrow inspector also has a close button. Its label can
+            # survive a resize until the wide view redraws at a new position.
+            terminal.wait_until(lambda: detail_id.search(terminal.screen.text()),
+                                "Resized inspector did not show the reviewed ID")
             terminal.click_text("Close this connection")
+            # The button disappears when the request starts. Wait for the
+            # live stream to observe the result before taking the same
+            # instance lock in an independent controller read.
+            terminal.wait_until(lambda: "Connection is no longer active" in terminal.screen.text()
+                                or "Closed · read only" in terminal.screen.text(),
+                                "The reviewed connection did not become inactive", timeout=12)
             terminal.wait_absent("Close this connection")
-            deadline = time.monotonic() + 8
-            while any(item["id"] == args.connection_id for item in (json.loads(cli("connections"))["connections"] or [])):
-                if time.monotonic() >= deadline:
-                    raise AssertionError("The reviewed connection is still present after clicking Close")
-                terminal.read(0.1)
-            # Closing the final fixture connection must retain already counted
-            # bytes; the active list is not a substitute for cumulative totals.
-            closed = json.loads(cli("stats"))
-            if closed["Connections"]["uploadTotal"] <= 0 or closed["Connections"]["downloadTotal"] <= 0:
+            # Check the reviewed ID and the core's cumulative counters in
+            # one independent observation. Collecting a second full set of
+            # metrics would also wait for two unrelated memory samples.
+            closed = json.loads(cli("connections"))
+            if any(item["id"] == args.connection_id for item in (closed["connections"] or [])):
+                raise AssertionError("The reviewed connection is still present after clicking Close")
+            if closed["uploadTotal"] <= 0 or closed["downloadTotal"] <= 0:
                 raise AssertionError("Closing connections lost their cumulative bytes")
 
             terminal.wait("Esc Dismiss")

@@ -69,6 +69,11 @@ TOTAL_FIELDS = ("download", "upload")
 BYTE_VALUE = r"([0-9.]+(?: (?:B|KiB|MiB|GiB|TiB|PiB|EiB)|[BKMGTPE]))"
 
 
+def displayed_bytes(value):
+    number, unit = re.fullmatch(r"([0-9.]+)\s*([BKMGTPE])(?:iB)?", value).groups()
+    return float(number) * 1024 ** "BKMGTPE".index(unit)
+
+
 def tab_label(words, view, count):
     return f'{words["connections.tab_" + view]} {count}'
 
@@ -250,6 +255,17 @@ def table_header_y(terminal, words):
         if words["connections.destination"] in text and words["connections.chain"] in text:
             return y
     return None
+
+
+def wait_for_default_sort(terminal, words, y):
+    # A partial or cleared table also lacks arrows. Require the same header.
+    def reset():
+        return (table_header_y(terminal, words) == y
+                and not any(arrow in "".join(terminal.screen.cells[y]) for arrow in "▲▼"))
+
+    terminal.wait_until(reset, "Column sort did not reset", timeout=4, interval=0.03, read_first=False)
+    terminal.settle()
+    assert reset(), "Column sort changed again after reset"
 
 
 def sort_position(terminal, words):
@@ -466,9 +482,10 @@ def exercise_table_sort(preview, terminal, words, output, args):
     assert y is not None and words["connections.sort"].split("%s")[0] not in terminal.screen.text()
 
     def check_order(label, direction, github_first):
-        terminal.settle()
+        indicator = re.compile(re.escape(label) + r"\s*" + direction)
+        wait_until(terminal, lambda: indicator.search("".join(terminal.screen.cells[y])),
+                   "missing sort indicator: " + label + direction)
         heading = "".join(terminal.screen.cells[y])
-        assert re.search(re.escape(label) + r"\s*" + direction, heading), "missing sort indicator: " + heading
         assert heading.count("▲") + heading.count("▼") == 1, "multiple sorted headers: " + heading
         assert (position(terminal, "api.github.com")[1] < position(terminal, "[2001:db8::42]:443")[1]) == github_first, "wrong row order: " + heading
 
@@ -479,8 +496,7 @@ def exercise_table_sort(preview, terminal, words, output, args):
     check_order(chain, "▼", True)
     preview.capture(terminal, output, "header-chain-descending", args)
     terminal.key(b"\r")
-    terminal.settle()
-    assert not any(arrow in "".join(terminal.screen.cells[y]) for arrow in "▲▼"), "third activation did not clear the column sort"
+    wait_for_default_sort(terminal, words, y)
     assert position(terminal, "api.github.com")[1] < position(terminal, "[2001:db8::42]:443")[1], "third activation did not restore newest first"
     click_header(terminal, words, "chain")
     check_order(chain, "▲", False)
@@ -830,6 +846,7 @@ def exercise(preview, binary, output, language, profile, args):
         assert action_hint in footer and words["dashboard.footer.hideHints"] in footer, "header focus lost its action hint or footer toggle"
         assert words["header.refresh"] not in footer, "close-all header still advertises refresh"
         preview.capture(terminal, output, "focused-close-all", args)
+        before_close = header_totals(terminal, words)[0]
         terminal.click_text(words["connections.close_all"])
         terminal.wait(words["connections.confirm_all_title"])
         preview.capture(terminal, output, "close-all-confirmation", args)
@@ -848,7 +865,10 @@ def exercise(preview, binary, output, language, profile, args):
         wait_until(terminal, lambda: header_totals(terminal, words, required=False) is not None,
             "header totals stayed obscured after closing all connections", timeout=12)
         values = header_totals(terminal, words)[0]
-        assert values["download"].endswith("GiB") and values["upload"].endswith("MiB"), "close-all cleared cumulative traffic"
+        # Longer runs can cross the MiB/GiB boundary while capturing PNGs.
+        for field in TOTAL_FIELDS:
+            assert displayed_bytes(values[field]) >= displayed_bytes(before_close[field]) > 0, \
+                f"close-all cleared cumulative {field}"
         preview.capture(terminal, output, "close-all-empty", args)
 
         # Later closures are recorded; the cleared entry stays gone.
@@ -867,13 +887,16 @@ def exercise(preview, binary, output, language, profile, args):
         click_header(terminal, words, "chain")
         y = table_header_y(terminal, words)
         chain_ascending = re.compile(re.escape(words["connections.chain"]) + r"\s*▲")
-        assert chain_ascending.search("".join(terminal.screen.cells[y])), "archived chains did not sort"
+        wait_until(terminal, lambda: chain_ascending.search("".join(terminal.screen.cells[y])),
+                   "archived chains did not sort")
         click_header(terminal, words, "download_speed")
         assert chain_ascending.search("".join(terminal.screen.cells[y])), "history sorted on an unavailable live speed"
         click_header(terminal, words, "chain")
-        assert "▼" in "".join(terminal.screen.cells[y]), "archived chain sort did not reverse"
+        chain_descending = re.compile(re.escape(words["connections.chain"]) + r"\s*▼")
+        wait_until(terminal, lambda: chain_descending.search("".join(terminal.screen.cells[y])),
+                   "archived chain sort did not reverse")
         click_header(terminal, words, "chain")
-        assert not any(arrow in "".join(terminal.screen.cells[y]) for arrow in "▲▼"), "archived chain sort did not reset"
+        wait_for_default_sort(terminal, words, y)
         for width, height in SIZES:
             resize_terminal(terminal, words, width, height)
             terminal.key(b"\x1b[H")

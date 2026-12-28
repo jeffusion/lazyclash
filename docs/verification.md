@@ -98,6 +98,61 @@ python3 scripts/traffic-pty.py --lang zh-Hans --profile truecolor \
   --scenario steady --scenario waiting --scenario zero --scenario gap --scenario restart
 ```
 
+以上 PTY 脚本验证文字回退。图形路径可先运行以下测试，覆盖终端回复顺序、开关与图表独立回退、绘图区裁剪、缺测、配色和缓存。
+
+```sh
+./scripts/project-go test ./internal/tui/internal/terminal ./internal/tui/internal/graphics \
+  ./internal/tui/pages/overview ./internal/tui -run 'Test(Graphics|Image|SSHStartup|Switch|Traffic|Stroke)'
+```
+
+原生截图需要在支持图形协议的终端（例如 Kitty）中直接运行夹具。下列命令使用内存后端和模拟数据，不访问真实服务。
+
+```sh
+dir=$(mktemp -d)
+./scripts/project-go test -c -o "$dir/tui.test" ./internal/tui
+LAZYCLASH_TRAFFIC_PTY_REPORT="$dir/traffic.json" LAZYCLASH_TRAFFIC_PTY_LANGUAGE=zh-Hans \
+  LAZYCLASH_TRAFFIC_PTY_SCENARIO=steady "$dir/tui.test" -test.run '^TestTrafficPTYFixture$' -test.count=1
+```
+
+在 160×49 下等待约 60 秒，检查曲线和图形开关。缩至 80×24 和 40×16 后按 `Esc`、`Tab`、`End` 定位流量卡，确认图像不盖住坐标、时间标签或读数，放大窗口后没有残影。若能扩至 391×49，在 Kitty 中检查宽图最右侧仍持续更新，曲线经过分块边界时连续。按 `q` 退出。设置 `LAZYCLASH_SWITCH_STYLE=pixel` 复测时，开关应使用像素样式，曲线仍为图像。设置 `NO_COLOR=1` 后两者均回退到文字。
+
+检查代理卡片时，沿用上面编译的夹具。
+
+```sh
+LAZYCLASH_PROXIES_PTY_REPORT="$dir/proxies.json" LAZYCLASH_PROXIES_PTY_LANGUAGE=zh-Hans \
+  "$dir/tui.test" -test.run '^TestProxiesPTYFixture$' -test.count=1
+```
+
+在 120×32 下查看概览的「路由模式」，在 160×40 下按 `2` 查看代理页顶部。图形协议可用且上下有空位时，检查选中胶囊的完整圆角和四周的蓝灰细边。缩至 80×24 检查概览中紧邻路径的分段器保持单行，路径完整可见。在 Termius 等只协商到文字输出的会话中，中文三段在宽屏下应合计 24 格，上下两行不出现装饰字符。切换三种模式、移动键盘焦点和悬停时，标签应始终居中，选中状态与悬停状态彼此独立。用 `NO_COLOR=1` 复测选中和焦点标记。
+
+在 160×40 下按 `2`、`Home`、`Enter` 展开代理组。分别在开启和关闭 Kitty 图形时检查卡片。每排连同排间距共占四行，上下内边距各半行，选中竖条宽半列，两端与卡片齐平。同时支持 OSC 66 宽度和缩放时，两行文字之间和相邻卡片之间各留半行。只支持宽度或未收到有效回复时，文字相邻，卡片之间留一行。切换选中项或图形能力时，文字和点击位置应保持不变。
+
+检查悬停测速和子组箭头，翻页后按 `Home` 返回，再在 120×35 和 120×36 之间切换，确认箭头与第二行对齐，滚动和缩放后没有残影。35 行时，首排选中竖条应延伸到排间空行的上半格，点击该行不应切换节点。
+
+在 100×32 下进入设置，检查禁用开关、主题菜单和高级设置中的输入框。展开下拉框后，菜单外框应与触发器连在一起，选择和取消仍由原来的选项及快捷键处理。切换浅色主题，检查聚焦描边、文本选择和保存按钮。缩小窗口，使输入框、按钮或卡片滚到边缘，确认没有残留的图形盖住标题、弹窗或页脚。
+
+单独运行关于页和安装夹具也不会启动服务。下列命令使用上面创建的临时目录。
+
+```sh
+./scripts/project-go build -o "$dir/lazyclash" .
+"$dir/lazyclash" about
+NO_COLOR=1 "$dir/lazyclash" about
+python3 -B scripts/graphics-pty.py --binary "$dir/lazyclash" --tui-binary "$dir/tui.test"
+
+report="$dir/first-run.json"
+touch "$report.checking"
+LAZYCLASH_INSTALL_PTY_REPORT="$report" LAZYCLASH_INSTALL_PTY_LANGUAGE=zh-Hans \
+  LAZYCLASH_INSTALL_PTY_SCENARIO=phases "$dir/tui.test" -test.run '^TestInstallFlowPTYFixture$' -test.count=1
+```
+
+- `graphics-pty.py` 在隔离的 PTY 中模拟 Kitty、iTerm2、WezTerm 和 Sixel 应答。确认未知终端在 SSH 下分段回复 `e=T,U=1` 并通过基础查询后能显示图形。只有基础查询成功时，Rio 可根据终端版本应答兼容，未知终端保留文字。名称为 Kitty 的终端明确缺少 `U=1` 时应退回已报告的 Sixel。还覆盖仅有功能回复、tmux、无色、缺少同步更新、字符格高度不匹配和终端无应答。
+- 加上 `--tui-binary` 后，会在 160×45 的概览夹具中检查 Kitty 上传的 PNG 尺寸、透明通道和图像占位符，确认只有自动模式发送矢量图标。图标可能先于第一条流量样本显示，因此从启动累计到首张图表所在帧结束。后续按帧比较稀疏更新时的图表上传像素数。打开「添加订阅」弹窗后，模拟字号变化，将字符格从 12×24 像素改为 11×23 像素，窗口改为 145×42 格。检查弹窗背后的压暗图标和关闭后恢复的图标均按新尺寸绘制。模拟 Kitty 图形探测超时后，确认程序只补发一次半圆字形查询，并在缺字时绘制像素开关。实际合成效果需在原生终端检查。
+- 在 80×24 下确认猫咪与 [README](images/logo.svg) 一致，点击猫和日月，检查爱心和昼夜过渡。放大到 160×49 后再点击，检查触发位置。切出窗口后应停止动画写入，切回后只能有一个动画计时器。用 tmux 复测半块字符画，用无色模式复测线条猫。
+- 在 160×49 下对照深浅主题，切换侧栏首项和末项。选中行左端平直，右端与正文相连，上下两处圆角随选中项移动。缩到 120×24 检查圆角和半行底色是否对齐，缩到 120×9 检查侧栏滚动条是否完整。用键盘和鼠标分别切页，确认焦点和点击位置不变。
+- 在 160×49 下按 `a` 打开添加订阅弹窗，确认侧栏圆角、曲线、开关和进度条随背景压暗。进入设置，用鼠标切换「内核配置」页签并快速反向切换，检查选中线、焦点和点击位置。缩到 80×24 后在概览定位流量图，打开抽屉，确认抽屉选区保留右边框，露出的图表保持原来的比例。用 `LAZYCLASH_REDUCE_MOTION=1` 复测即时切换和「关于」页静止状态。
+- 安装夹具在 126×35 下应显示两张卡片。按 Enter 开始模拟下载，进度停在 60% 时截图，检查进度条、速度曲线和剩余留白。按 Esc 取消。重新运行时换用新的报告名。
+- `./scripts/project-go test ./internal/tui/... -run 'Test(Graphic|Icon|GridEdge|Kitty|SSHStartup|About|TrafficImage|Raster|ImageTiles|InstallChart|ScrollbarImage|Animation|PanelPieces|NavigationCorner|Meter|Plot|Spinner|.*Transition|.*Backdrop|.*Motion|MirrorGuide)'` 覆盖图形位置、裁剪、动画快照、采样间断和协议降级。PTY 脚本的文字截图只能验证文字层，图形外观需要原生终端截图。
+
 首装夹具在真实 PTY 中运行 TUI，内核、下载、订阅和服务操作由内存后端模拟。以下命令覆盖首次查询、内核与 GeoData 下载进度、下载中断、导入及首次启动重试。去掉 `--theme light` 可检查深色主题。
 
 用 `--scenario import` 检查从结果卡进入常规订阅页后输入框自动获得焦点，成功后出现订阅卡片。用 `--scenario start` 检查结果卡默认聚焦「启动内核」，无需订阅即可启动，成功后直接显示概览。两种场景均不应出现睡猫动画。
@@ -136,7 +191,9 @@ python3 scripts/input-fields-pty.py --scenario website-address --scenario advanc
 
 `settings-pty.py --ports-only` 检查代理端口的分组和对齐、随机选号、开关悬停、停用后的端口保留、键盘焦点及保存。连续点击随机图标时，输入框、下一行和底部按钮应保持原位。测试仅短暂探测本机端口，使用内存后端。
 
-`settings-pty.py --icons-only` 检查默认基础样式、预览取消与保存、预览和侧栏的两格间距、说明图标前的一格间距、说明图标两格都只显示提示且不触发整行设置、切回基础样式，以及切换图标时不发起字形查询。
+`settings-pty.py --icons-only` 检查默认选择自动且无图形回复时显示基础图标、Nerd Fonts 预览取消与保存、预览和页头的两格间距、侧栏图标位置和菜单名居中、说明图标前的一格间距、说明图标两格都只显示提示且不触发整行设置、切回基础样式，以及切换图标时不发起字形查询。
+
+在支持图形的真实终端里，分别用 `LAZYCLASH_ICONS=auto` 和 `LAZYCLASH_ICONS=basic` 启动同一夹具。在 160×45 下核对七个侧栏图标、概览标题、设置页说明和操作按钮。切换中英文，确认图标固定在第 3 列，菜单名各自居中。英文的 `Logs` 和 `Connections` 在切换图标样式时应保持原位。切换明暗主题，悬停并点击图标，检查焦点、禁用色和点击范围。在 80×24 下打开侧栏、输入搜索词并清除，缩放窗口和字号，检查图标是否重绘、菜单收起后是否残留。基础模式应保留其他图形组件。
 
 截图脚本按伪终端的字符和颜色重绘画面，英文和图标共用 `--font` 指定的字体。下例使用完整的 JetBrainsMono Nerd Font Mono。检查中英文预览里的图标是否清晰，40×16 下补充字体名是否完整显示在同一行。要验证[补充字体](settings.md#图标缺失或显示为方框)的实际效果，请在本地终端打开图标预览。
 

@@ -81,7 +81,10 @@ def assert_core_affordance(terminal, words, scenario, profile, expect_focus=Fals
     else:
         status = "● " + words["dashboard.status.running"]
 
-    body = ["".join(row[x:right]).strip() for row in cells[y + (1 if compact else 2):]]
+    # The plain heading leaves a cell after its chevron. The closing
+    # bracket of the lifecycle button can occupy that last cell below.
+    body_end = right + 1 if profile == "no-color" else right
+    body = ["".join(row[x:body_end]).strip() for row in cells[y + (1 if compact else 2):]]
     assert body and body[0].startswith(status), "missing state below the core heading: " + repr(body[:3])
     clock = r"\b[0-9]{2,}:[0-5][0-9]:[0-5][0-9]\b"
     running = scenario not in ("stopped", "unavailable")
@@ -141,23 +144,64 @@ def inspect_core_management(preview, terminal, output, words, scenario, args, mo
     assert "Enter " + words["navigation.controls.manageCore"] in terminal.screen.text().splitlines()[-1]
 
 
-def tab_controls(terminal, expected, underlined, headings):
+def wait_ip_refresh_hover(terminal, x, y, accent, surface):
+    # A quiet PTY may still show the idle icon from keyboard traversal.
+    terminal.wait_until(lambda: terminal.screen.styles[y][x][:2] == (accent, surface),
+                        "IP refresh icon did not show its hover style",
+                        timeout=4, interval=0.03, read_first=False)
+
+
+def tab_to_next_control(terminal, moved=None):
+    # A quiet PTY can still be displaying the previous focus. Advance one
+    # control per completed redraw, even on a slow machine.
+    before = len(terminal.raw)
+    terminal.send(b"\t")
+    terminal.wait_until(lambda: len(terminal.raw) > before and (moved is None or moved()),
+                        "Tab did not redraw keyboard focus",
+                        timeout=4, interval=0.03)
+
+
+def tab_to_cards(terminal):
+    # Navigation can still show the bottom of the page. Wait for the outline
+    # before reading a title: the service scope alone can look like a compact heading.
+    tab_to_next_control(terminal, lambda: any("┌" in row for row in terminal.screen.cells))
+    terminal.settle()
+
+
+def tab_controls(terminal, expected, modes, headings, profile):
     expected = expected + headings
 
     def has_focus(label):
         if label in headings:
             return heading_focused(terminal, label)
-        if label in underlined:
+        if label in modes:
+            if profile == "no-color":
+                # On a 12-cell segment the marker can be three blanks from the label.
+                pattern = r"[›+] {0,3}" + re.escape(label) + r"(?=\s|$)"
+                return any(re.search(pattern, row) for row in terminal.screen.text().splitlines())
             return any(terminal.screen.styles[y][x][3] == 1 for x, y in text_points(terminal, label))
         return focused(terminal, label)
+
+    def current():
+        return {label for label in expected if has_focus(label)}
+
+    def site_focus():
+        # Offline site menus share a footer and only move the focus marker.
+        return tuple(site for site in DEFAULT_SITES if focused(terminal, site))
 
     seen = set()
     for _ in range(30):
         terminal.settle()
-        seen.update(label for label in expected if has_focus(label))
+        active = current()
+        seen.update(active)
         if seen == set(expected):
             return
-        terminal.key(b"\t")
+        # A clock update can arrive before the Tab redraw. Adjacent mode
+        # buttons share a footer, so also check which control has focus.
+        footer = terminal.screen.cells[-1].copy()
+        sites = site_focus()
+        tab_to_next_control(terminal, lambda: terminal.screen.cells[-1] != footer or current() != active
+                            or site_focus() != sites)
     raise AssertionError("Tab did not reveal controls: " + repr(set(expected) - seen) + "\n" + terminal.screen.text())
 
 
@@ -166,7 +210,7 @@ def focus_control(terminal, label, check=focused):
         terminal.settle()
         if check(terminal, label):
             return
-        terminal.key(b"\t")
+        tab_to_next_control(terminal)
     raise AssertionError("Tab did not focus: " + label + "\n" + terminal.screen.text())
 
 
@@ -316,9 +360,9 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
             for hidden in ("19097", "private-user", "private-password", "private-path", "private-token", "private-fragment"):
                 assert hidden not in terminal.screen.text(), "terminal editor leaked controller details: " + hidden
         for w, h in ((160, 45), (80, 24), (40, 16)):
-            terminal.resize(w, h)
-            terminal.settle()
-            terminal.wait(title)
+            terminal.resize_until(
+                w, h, lambda: text_point(terminal, title) and text_point(terminal, cancel),
+                f"Network dialog did not reflow at {w}x{h}")
             left, top, right, _ = check_network_modal(terminal, title, profile)
             assert "─" in terminal.screen.cells[top+2][left+1:right], "missing proxy dialog divider"
             if h >= 24:
@@ -329,8 +373,12 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
             terminal.wait(title)
             terminal.wait(cancel)
             preview.capture(terminal, output, f"{section}-config-{w}x{h}", args)
-        terminal.resize(160, 45)
-        terminal.settle()
+        # A delayed SIGWINCH can leave the entire 40x16 dialog visible.
+        # Wait for the footer in the expanded area before reading its bounds.
+        old_rows = terminal.screen.rows
+        terminal.resize_until(
+            160, 45, lambda: text_point(terminal, title) and any(y >= old_rows for _, y in text_points(terminal, cancel)),
+            "Network dialog did not return to 160x45")
         if section == "tun" and scenario == "pending":
             terminal.wait(cancel)
             # Host policy is a readout here. The saved policy differs from
@@ -360,14 +408,23 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
         terminal.key(b"\x1b")
         terminal.wait_absent(words[modal_action[section]])
         terminal.settle()
+
+    def resize_bypass(width, height):
+        # A growing terminal can briefly retain both section labels from
+        # the compact layout. Wait for the right-aligned action to move.
+        def ready():
+            save = text_point(terminal, words["profile_settings.save"])
+            return save and save[0] >= width // 2
+
+        terminal.resize_until(width, height, ready, f"Bypass dialog did not reflow at {width}x{height}")
+
     title = words["network.bypassConfig.title"]
     click_point(terminal, terminal.screen.setting_control(title, "❯"))
     terminal.wait(words["bypass.common"])
     terminal.wait(words["bypass.systemSection"])
     terminal.settle()
     assert words["bypass.effective"] not in terminal.screen.text()
-    terminal.resize(80, 24)
-    terminal.settle()
+    resize_bypass(80, 24)
     terminal.wait(words["bypass.terminalSection"])
     terminal.wait(words["bypass.systemSection"])
     preview.capture(terminal, output, "bypass-80x24", args)
@@ -387,8 +444,7 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
     terminal.key(b"\t\r")
     terminal.wait("192.168.0.0/16")
     terminal.settle()
-    terminal.resize(160, 45)
-    terminal.settle()
+    resize_bypass(160, 45)
     for scope in ("terminal", "system"):
         heading = words["bypass." + scope + "Section"]
         terminal.click_text(heading)
@@ -398,14 +454,12 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
         terminal.click_text(heading)
         terminal.wait_absent(words["bypass.effective"])
         terminal.settle()
-    terminal.resize(40, 16)
-    terminal.settle()
+    resize_bypass(40, 16)
     terminal.key(b"\x1b[Z" * 3)
     terminal.key(b"\x1b[A" * 3)
     terminal.wait("corp.example")
     preview.capture(terminal, output, "bypass-40x16", args)
-    terminal.resize(160, 45)
-    terminal.settle()
+    resize_bypass(160, 45)
     terminal.key(b"\x1b")
     terminal.wait_absent(words["bypass.common"])
     terminal.key(b"\r")
@@ -440,6 +494,8 @@ def subscription_usage(terminal, *, overview=True):
 
 
 def assert_card_outline(terminal, profile, complete=True):
+    terminal.wait_until(lambda: any("┌" in row for row in terminal.screen.cells),
+                        "Card outline did not appear", timeout=4, interval=0.03, read_first=False)
     cells = terminal.screen.cells
     corners = [(x, y) for y, row in enumerate(cells) for x, value in enumerate(row) if value == "┌"]
     assert len(corners) == 1, "card focus did not draw exactly one top-left corner"
@@ -471,13 +527,14 @@ def inspect_network_card(terminal, outline, words, scenario):
     assert card_text.count("›") == 1, "network card needs one settings entry"
     title = words["dashboard.overview.network"]
     assert any(title in line and "›" in line for line in card_rows), "configuration must be in the header"
-    assert words["terminal.title"] in card_text, "fixture shell must always remain visible"
+    # When a narrow row needs a short label both names change together.
+    compact = words["dashboard.field.systemProxy"] not in card_text
+    shell = words["dashboard.network.terminalShort" if compact else "terminal.title"]
+    assert shell in card_text, "fixture shell must always remain visible"
     tun = words["dashboard.network.tun" if scenario == "pending" else "dashboard.network.virtualNIC"]
     assert tun in card_text, card_text
-    desktop = words["dashboard.field.systemProxy"]
-    if desktop not in card_text:
-        desktop = words["dashboard.network.desktopShort"]
-    names = (words["terminal.title"], desktop, tun)
+    desktop = words["dashboard.network.desktopShort" if compact else "dashboard.field.systemProxy"]
+    names = (shell, desktop, tun)
     rows = [next(i for i, line in enumerate(card_rows) if name in line) for name in names]
     assert rows[0] < rows[1] < rows[2], card_text
     # Basic mode uses the slider for steady state and the gear for details.
@@ -568,8 +625,7 @@ def inspect_row_cards(preview, terminal, output, width, height, words, profile, 
                 mode_titles = route_mode_titles(preview, terminal, words, x, y, right, bottom)
                 check_segmented_selection(terminal, mode_titles, selected, profile)
                 modes = mode_titles["rule"][1] - y
-                assert modes == 3 and lines[1:3] == ["", ""], lines
-                assert lines[4] == lines[6] == "", lines
+                assert modes == 3 and lines[1] == lines[2] == lines[4] == lines[6] == "", lines
             if scenario in ("running", "pending", "drift", "direct", "stopped"):
                 detail = {
                     "running": "AUTO ▾ → 新加坡 02",
@@ -623,8 +679,7 @@ def inspect_row_cards(preview, terminal, output, width, height, words, profile, 
     assert ip["x"] == right["x"] and ip["y"] == websites["y"], "IP card does not align with the website card"
     (output / ("card-geometry-%dx%d.json" % (width, height))).write_text(json.dumps(dict(zip(names, geometry)), indent=2) + "\n")
     return_navigation(terminal, words)
-    terminal.key(b"\t")
-    terminal.settle()
+    tab_to_cards(terminal)
 
 
 def assert_fixture_ip(terminal, words):
@@ -796,9 +851,11 @@ def exercise_mode_read_error(preview, terminal, output, words, profile, report, 
             assert label.strip() not in screen, screen
         preview.capture(terminal, output, f"mode-read-error-{width}x{height}", args)
     click_point(terminal, titles["direct"][:2])
-    terminal.wait_until(lambda: segment_focused(terminal, titles, "direct", profile),
-                        "failed retry lost the saved segment's focus")
     terminal.wait(diagnostic[:15])
+    # A click preserves logical focus for Enter, but hides keyboard decoration.
+    terminal.wait_until(lambda: words["dashboard.overview.reapplyMode"] in terminal.screen.text().splitlines()[-1],
+                        "failed retry lost the saved segment's action")
+    assert not segment_focused(terminal, titles, "direct", profile), "mouse retry showed keyboard focus"
     terminal.key(b"\r")
     terminal.wait(direct_route)
     terminal.exit()
@@ -1934,10 +1991,19 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             assert words["profiles.refresh_failed"] in screen, "profile card hid its unapplied changes"
 
         if scenario == "running":
+            def resize_overview(width, height):
+                # The clipped old layout can still show the quota without its
+                # expiry. Wait for the footer to reach the new bottom right.
+                quit_hint = words["dashboard.footer.quit"]
+                expected = (width - 2 - cell_width(quit_hint), height - 1)
+                terminal.resize_until(
+                    width, height,
+                    lambda: terminal.screen.find_text(quit_hint, first_row=height - 1) == expected,
+                    f"Overview footer did not reflow at {width}x{height}")
+
             action_positions = None
             for rows in (32, 33):
-                terminal.resize(120, rows)
-                terminal.settle()
+                resize_overview(120, rows)
                 assert subscription_usage(terminal) == expiry
                 positions = (text_point(terminal, words["dashboard.overview.service"]), text_point(terminal, lifecycle))
                 assert all(positions) and (action_positions is None or positions == action_positions), \
@@ -1951,21 +2017,18 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                 else:
                     assert "Mihomo · " + words["settings.userService"] in terminal.screen.text()
                 preview.capture(terminal, output, f"first-pair-120x{rows}", args)
-            terminal.resize(120, 10)
-            terminal.settle()
+            resize_overview(120, 10)
             assert_core_affordance(terminal, words, scenario, profile)
             assert "12.0 KB/s" in terminal.screen.text(), "short sidebar left the overview without rates"
             preview.capture(terminal, output, "short-sidebar-card-uptime", args)
             for width, height in ((93, 24), (94, 24), (80, 27), (80, 28)):
-                terminal.resize(width, height)
-                terminal.settle()
+                resize_overview(width, height)
                 screen = terminal.screen.text()
                 for value in ("2.2 MB/s", "12.0 KB/s", "AUTO ▾ → 新加坡 02"):
                     assert value in screen, f"{width}x{height} lost {value!r}:\n{screen}"
                 assert subscription_usage(terminal) == expiry
                 preview.capture(terminal, output, f"overview-{width}x{height}", args)
-            terminal.resize(160, 45)
-            terminal.settle()
+            resize_overview(160, 45)
 
         # The first observation may already focus a card. Start explicitly from
         # navigation before checking both safe Enter transitions.
@@ -1999,8 +2062,9 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             if scenario == "running" and width in (40, 80):
                 terminal.wait("12.0 KB/s")
                 screen = terminal.screen.text()
+                shell = words["dashboard.network.terminalShort" if width == 40 else "terminal.title"]
                 for text in (words["settings.userService"], words["dashboard.core.stop"],
-                             "日常订阅", words["terminal.title"], words["dashboard.network.virtualNIC"], "2.2 MB/s"):
+                             "日常订阅", shell, words["dashboard.network.virtualNIC"], "2.2 MB/s"):
                     assert text in screen, f"compact overview lost {text!r}:\n{screen}"
                 if width == 80:
                     assert subscription_usage(terminal) == expiry
@@ -2011,8 +2075,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             assert_borderless(terminal)
             preview.capture(terminal, output, "navigation-%dx%d" % (width, height), args)
             # Navigation's next Tab stop is the safe card-browsing surface.
-            terminal.key(b"\t")
-            terminal.settle()
+            tab_to_cards(terminal)
             assert_card_outline(terminal, profile, complete=scenario == "running" or height >= 32)
             preview.capture(terminal, output, "card-focus-%dx%d" % (width, height), args)
             if width >= 120:
@@ -2036,22 +2099,26 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                             assert_fixture_ip(terminal, words)
                             preview.capture(terminal, output, "ipInfo-card-%dx%d" % (width, height), args)
                 return_navigation(terminal, words)
-                terminal.key(b"\t")
-                terminal.settle()
+                tab_to_cards(terminal)
+            # Enter moves focus from the card to its heading. A quiet PTY
+            # before that frame can still contain the old card outline.
+            title = core_heading(terminal, words, scenario)
             terminal.key(b"\r")
+            terminal.wait_until(lambda: heading_focused(terminal, title), "Enter did not focus the core heading",
+                                timeout=4, interval=0.03, read_first=False)
             terminal.settle()
             assert_borderless(terminal)
             assert_core_affordance(terminal, words, scenario, profile, expect_focus=True)
             preview.capture(terminal, output, "control-focus-%dx%d" % (width, height), args)
             if width == 80:
                 inspect_core_management(preview, terminal, output, words, scenario, args, mouse=True)
-            terminal.key(b"\t")
+            tab_to_next_control(terminal, lambda: not heading_focused(terminal, title))
             terminal.settle()
             if scenario != "unavailable":
                 assert focused(terminal, lifecycle), "Tab from Manage did not focus the core switch"
             headings = [core_heading(terminal, words, scenario), words["dashboard.profile.active"],
                         words["dashboard.overview.network"], words["dashboard.overview.route"]]
-            tab_controls(terminal, expected, modes if profile != "no-color" else (), headings)
+            tab_controls(terminal, expected, modes, headings, profile)
             preview.capture(terminal, output, "tab-revealed-%dx%d" % (width, height), args)
             footer = terminal.screen.text().splitlines()[-1]
             if width < 54:
@@ -2072,7 +2139,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                     x = terminal.screen.cells[y].index(refresh, title[0])
                     if terminal.screen.cells[y][x - 2] == "›":
                         break
-                terminal.key(b"\t")
+                tab_to_next_control(terminal)
             else:
                 raise AssertionError("Tab did not focus IP refresh")
             screen = terminal.screen
@@ -2084,6 +2151,8 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             surface = screen.styles[y][stamp_x][1]
             for column, color in ((stamp_x, idle), (x, accent)):
                 mouse_event(terminal, 35, (column, y), "M")
+                if column == x and profile != "no-color":
+                    wait_ip_refresh_hover(terminal, x, y, accent, surface)
                 terminal.settle()
                 assert screen.cells[y][x - 2] == "›", "IP refresh lost its keyboard marker"
                 if profile != "no-color":

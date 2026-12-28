@@ -43,12 +43,15 @@ def settings_page(instance):
         terminal.cleanup()
 
 
-def set_field(terminal, label, value):
+def set_field(terminal, label, value, *, multiline=False):
     terminal.wait(label)
     terminal.settle()
     x, y = terminal.screen.require_text(label)
-    terminal.click(x + 1, y + 2)
+    # Single-line labels focus their editor in both side-by-side and
+    # stacked layouts. The origins textarea has a separate caption.
+    terminal.click(x + 1, y + 2 if multiline else y)
     terminal.key(b"\x05\x15" + value.encode())
+    terminal.wait(value)
 
 
 def saved_settings(instance):
@@ -160,7 +163,7 @@ def configure_controller(terminal, instance, tls_port):
     set_field(terminal, "Certificate file path", "test.crt")
     set_field(terminal, "Private key file path", "test.key")
     terminal.click_text("API CORS Header Configuration")
-    set_field(terminal, "Allowed origins", ORIGIN)
+    set_field(terminal, "Allowed origins", ORIGIN, multiline=True)
     if not initial.get("allow_private_network"):
         terminal.click_text("Allow private network access")
     terminal.click_text("Routing mark and DoH")
@@ -304,6 +307,9 @@ def check_auth(terminal, instance, port, origin):
 
     open_auth()
     terminal.click_text("Remove")
+    # The disclosure moves up when the last account row disappears.
+    terminal.wait("No users configured.")
+    terminal.settle()
     terminal.click_text("Exceptions")
     terminal.wait("Enter a valid account to edit these networks.")
     terminal.wait(NETWORK)

@@ -5,6 +5,7 @@ Uses a loopback subscription fixture and the existing stdlib terminal emulator.
 """
 import argparse
 from contextlib import ExitStack
+from datetime import datetime
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -18,6 +19,18 @@ import time
 import uuid
 
 from e2e_instance import UserInstance
+
+
+def assert_fetch_age(row, updated_at, started):
+    # Validation and editor checks can span a minute on slow machines.
+    # A frame may be drawn anywhere between the action and observation.
+    # Go timestamps may have nanoseconds. Python 3.10 expects microseconds.
+    stamp = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), updated_at)
+    fetched = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    first = max(0, int((started - fetched) // 60))
+    last = max(first, int((time.time() - fetched) // 60))
+    labels = (" just now" if n == 0 else f" {n}m ago" for n in range(first, last + 1))
+    assert row.rstrip().endswith(tuple(labels)), "missing or misplaced fetch age"
 
 
 def wait_until(terminal, predicate, label, timeout=15):
@@ -123,13 +136,18 @@ def profile_title_points(terminal, names):
                 for name in names:
                     if suffix.startswith(name + "  "):
                         points[name] = (x, y)
-    assert set(points) == set(names), "profile titles missing\n" + terminal.screen.text()
     return points
 
 
 def profile_order(terminal, names):
     points = profile_title_points(terminal, names)
+    assert set(points) == set(names), "profile titles missing\n" + terminal.screen.text()
     return sorted(points, key=lambda name: points[name][::-1])
+
+
+def profile_column_visible(terminal, names):
+    points = profile_title_points(terminal, names)
+    return set(points) == set(names) and len({x for x, _ in points.values()}) == 1
 
 
 def mouse_event(terminal, button, point, final="M"):
@@ -155,9 +173,9 @@ def exercise_profile_drag(terminal, names, capture):
     home_x, home_y = points["Home"]
     terminal.click(home_x, home_y)
     terminal.hover(0, 0)
-    terminal.settle()
-    assert terminal.screen.cells[home_y][home_x - 1] == " ", "mouse click left a keyboard marker"
-    terminal.wait_absent("⠿")
+    # Click and hover can arrive in separate frames, with a quiet gap between them.
+    terminal.wait_until(lambda: terminal.screen.cells[home_y][home_x - 1] == " " and "⠿" not in terminal.screen.text(),
+                        "mouse click left a keyboard marker or drag grip", read_first=False)
     rail = home_x - 3
     # The selected stripe follows both half-cell edges in a tall terminal.
     for row, stripe, fill in ((home_y - 1, "▖", "▄"), (home_y + 4, "▘", "▀")):
@@ -202,7 +220,9 @@ def exercise_profile_drag(terminal, names, capture):
     wait_until(terminal, lambda: profile_order(terminal, names) == order, "horizontal order did not update")
 
     terminal.resize(80, 24)
-    terminal.settle()
+    # Resizing the parser clips the old grid before the application redraws.
+    terminal.wait_until(lambda: profile_column_visible(terminal, names),
+                        "profile cards did not reflow into one column", read_first=False)
     points = profile_title_points(terminal, names)
     home_x, home_y = points["Home"]
     rail = home_x - 3
@@ -313,7 +333,9 @@ def exercise_override_editor(terminal, instance, profile_id, capture):
     def save(value):
         before = generations()
         terminal.key(b"\x13")
-        terminal.wait_absent(title)
+        # This save validates a new generation and refreshes the installation.
+        # Escaping an unchanged editor uses the shorter default close timeout.
+        terminal.wait_absent(title, timeout=30)
         wait_override("Configured" if value else "Unset")
         assert generations() - before == {current.resolve()}, "expected one new generation"
         config = (current / "config.yaml").read_text()
@@ -496,6 +518,7 @@ def run_suite(args, parser, preview):
             assert not library().get("profiles"), "editing a URL unexpectedly saved a profile"
             terminal.key(b"\r")
             wait_until(terminal, lambda: revision() == hashlib.sha256(payload[0]).hexdigest(), "automatic subscription was not persisted")
+            first_import = time.time()
             terminal.wait("Takes effect")
             screen = terminal.screen.text()
             x, y = terminal.screen.require_text("Takes effect")
@@ -510,6 +533,7 @@ def run_suite(args, parser, preview):
             update_row = terminal.header_icon(smoke.PROFILE_UPDATE_ICON)
             assert_saved_cards(terminal, 1)
             assert primary_profile()["address"] == address
+            fetched_at = primary_profile()["updated_at"]
             assert_still_stopped(instance, primary_id[0])
             for columns, rows in [(40, 16), (60, 20), (160, 40)]:
                 terminal.resize(columns, rows)
@@ -518,7 +542,7 @@ def run_suite(args, parser, preview):
                 terminal.settle()
                 screen = terminal.screen.text()
                 origin_row = next(line for line in screen.splitlines() if "127.0.0.1" in line)
-                assert origin_row.rstrip().endswith("just now"), "missing source fallback or misplaced fetch age"
+                assert_fetch_age(origin_row, fetched_at, first_import)
                 usage = next(line for line in screen.splitlines() if "3.0 GiB / 10.0 GiB" in line)
                 assert "Used " not in usage and "30%" not in screen, "redundant quota label or percentage"
                 assert usage.rstrip().endswith(future_date) and "Expires" not in usage, "incorrect card expiry: " + usage
@@ -586,13 +610,16 @@ def run_suite(args, parser, preview):
             terminal.wait("›[Cancel]")
             terminal.key(b"\t")
             terminal.wait("›[Save]")
+            save_started = time.time()
             terminal.click_text("[Save]")
             wait_until(terminal, lambda: primary_profile().get("description") == memo, "settings did not save description")
             terminal.wait_absent("Profile settings")
             assert primary_profile()["name_source"] == "provider" and len(requests) == before
             terminal.wait(memo)
             memo_row = next(line for line in terminal.screen.text().splitlines() if memo in line)
-            assert memo_row.rstrip().endswith("just now") and "127.0.0.1" not in memo_row, "description did not replace source, or age moved"
+            assert "127.0.0.1" not in memo_row, "description did not replace source"
+            assert primary_profile()["updated_at"] == fetched_at, "editing the description reset the fetch time"
+            assert_fetch_age(memo_row, fetched_at, save_started)
 
             payload[0] = b"rules: ['MATCH,REJECT']\n"
             provider_name[0] = "pty-updated"
@@ -1006,6 +1033,13 @@ def run_activation_suite(binary, output, preview, args):
             library = json.loads((home / "profiles.json").read_text())
             return next((pid, record) for pid, record in library["profiles"].items() if record["name"] == name)
 
+        def wait_validation_notice():
+            # A status query can outlast a success notification. A click on
+            # its stale close button would open Global override underneath.
+            terminal.hover(0, 0)
+            terminal.wait_until(lambda: terminal.screen.find_text("×") is None,
+                                "validation notification did not leave the profile grid")
+
         def use(name):
             # A notification may cover the right-hand card or contain its name.
             dismiss_notifications(terminal)
@@ -1013,8 +1047,14 @@ def run_activation_suite(binary, output, preview, args):
             wait_profile_menu(terminal)
             assert menu_item_position(terminal, "Use"), "inactive subscription is missing its Use action"
             terminal.key(b"\r")  # Use is the first action for an inactive card.
-            terminal.wait(f"Selected subscription “{name}”")
+            selected = f"Selected subscription “{name}”"
+            terminal.wait(selected)
+            # Checking the installed revision can outlast the success toast.
+            # Let its timer run and observe the completed redraw. Clicking a
+            # stale close icon here can open Global override underneath it.
+            terminal.hover(0, 0)
             assert_still_stopped(instance, saved(name)[0])
+            terminal.wait_absent(selected)
 
         def single_notice(text):
             terminal.wait_until(lambda: text in import_notice_text(terminal.screen),
@@ -1159,6 +1199,7 @@ def run_activation_suite(binary, output, preview, args):
         assert source.requests.count("/Travel.yaml") == 1
         assert_still_stopped(instance, saved("Office")[0])
         preview.capture(terminal, output, "profiles-saved-inactive-120x32", args)
+        wait_validation_notice()
         use("Travel")
         assert source.requests.count("/Travel.yaml") == 1 and saved("Travel")[1]["validated"]
         preview.capture(terminal, output, "profiles-manual-selection-120x32", args)
@@ -1202,6 +1243,7 @@ def run_activation_suite(binary, output, preview, args):
         single_notice("Validated subscription “Builtin”")
         terminal.wait_absent("HTTP 503")
         assert_still_stopped(instance, saved("Travel")[0])
+        wait_validation_notice()
         use("Builtin")
         assert (runtime / "GeoSite.dat").read_bytes() == data
         assert b"lazyclash://" not in (home / "installation/current/config.yaml").read_bytes()

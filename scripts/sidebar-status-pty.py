@@ -130,9 +130,20 @@ def exercise_overview(preview, overview, binary, output, language, profile, args
 
         overview.return_navigation(terminal, words)
         terminal.key(b"6")
+
+        def logs_ready():
+            # SIGWINCH can arrive before the app has drawn the new footer.
+            screen = terminal.screen
+            header = "".join(screen.cells[1 if screen.rows >= 24 else 0])
+            status = "● " + words["dashboard.status.running"]
+            if words["dashboard.page.logs"] not in header:
+                return False
+            if sidebar_visible(screen.columns, screen.rows):
+                return any("".join(row[:20]).strip() == status for row in screen.cells[-3:-1])
+            return status in header
+
         for index, (width, height) in enumerate(SIZES):
-            terminal.resize(width, height)
-            terminal.settle()
+            terminal.resize_until(width, height, logs_ready, "Core status did not move to the resized layout")
             assert_title(terminal, words, "logs")
             assert_status(terminal, words)
             preview.capture(terminal, output, "%02d-logs-%dx%d" % (index, width, height), args)

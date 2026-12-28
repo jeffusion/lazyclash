@@ -480,12 +480,19 @@ def check_request_preferences(preview, terminal, words, output, args):
 
 
 def check_tab_strip(preview, terminal, words, profile, output, args):
-    terminal.resize(200, 46)
-    terminal.settle()
+    def resize_tabs(width, height):
+        # The clipped old screen can still show Access at its previous x.
+        terminal.resize_until(
+            width, height,
+            lambda: any(x == card_bounds(terminal.screen, x)[0] + 2
+                        for key in ("settings.tab.access", "settings.tab.access.compact")
+                        for x, _ in terminal.screen.text_positions(words[key])),
+            "Access tab did not reach the resized card")
+
+    resize_tabs(200, 46)
     click(terminal, position(terminal, words["settings.tab.access"]))
     for width, height in ((200, 46), (189, 46), (157, 40), (40, 24)):
-        terminal.resize(width, height)
-        terminal.settle()
+        resize_tabs(width, height)
         names = [words["settings.tab." + tab] for tab in ("access", "network", "resources")]
         if names[0] not in terminal.screen.text():
             names = [words["settings.tab." + tab + ".compact"] for tab in ("access", "network", "resources")]
@@ -586,8 +593,7 @@ def check_tab_strip(preview, terminal, words, profile, output, args):
         check_tab_hover(preview, terminal, names, starts, left, right, profile, output, args)
         click(terminal, (x, y))
         terminal.settle()
-    terminal.resize(160, 45)
-    terminal.settle()
+    resize_tabs(160, 45)
     click(terminal, position(terminal, words["settings.tab.access"]))
     terminal.wait(words["settings.proxyPorts"])
 
@@ -946,21 +952,43 @@ def check_download_settings(preview, terminal, words, output, args):
     terminal.wait(words["wizard.method.proxy"] + " ❯")
 
 
-def check_icons(preview, terminal, words, output, args):
+def check_icons(preview, terminal, words, profile, output, args):
     key = "settings.iconStyle"
-    basic, nerd = words[key + ".basic"], words[key + ".nerd"]
+    auto, basic, nerd = words[key + ".auto"], words[key + ".basic"], words[key + ".nerd"]
     arrow, settings = "\U000f035d", "\U000f0493"
     # Shortcut, page, inactive sidebar icon, active sidebar and header icon.
     page_icons = (
         (b"2", "proxies", "\U000f059f", "\U000f059f"),
+        (b"4", "connections", "\U000f04e1", "\U000f0bcd"),
         (b"5", "rules", "\U000f09be", "\U000f09bb"),
         (b"6", "logs", "\U000f018d", "\U000f018d"),
     )
-    select_trigger(terminal, basic)
+
+    def wait_navigation(page, icon, *, active=False):
+        title = words["dashboard.page." + page]
+        sidebar_width = 20
+        start = (sidebar_width - preview.cell_width(title) + 1) // 2
+
+        def ready():
+            # The header keeps a fixed gap. The sidebar centers the title
+            # independently of its icon and optional focus/current markers.
+            rows = terminal.screen.cells
+            if active and not any(icon + "  " + title in "".join(row[sidebar_width:]) for row in rows[:3]):
+                return False
+            point = terminal.screen.find_text(title, last_column=sidebar_width)
+            if point is None:
+                return False
+            x, y = point
+            return x == start and rows[y][2] == icon and x >= 5 and not "".join(rows[y][3:x]).strip()
+
+        terminal.wait_until(ready, f"missing or misaligned navigation for {page}", read_first=False)
+
+    select_trigger(terminal, auto)
     assert settings not in terminal.screen.text()
-    preview.capture(terminal, output, "basic-160x45", args)
+    preview.capture(terminal, output, "auto-160x45", args)
     open_setting_select(terminal, words, key)
-    select_option(terminal, basic, checked=True)
+    select_option(terminal, auto, checked=True)
+    select_option(terminal, basic)
     preview.capture(terminal, output, "styles-160x45", args)
     terminal.click_text(select_option(terminal, nerd))
     terminal.wait(words[key + ".preview"])
@@ -979,10 +1007,10 @@ def check_icons(preview, terminal, words, output, args):
     terminal.settle()
     terminal.key(b"\r")  # Cancel is the safe default.
     terminal.wait_absent(words[key + ".preview"])
-    select_trigger(terminal, basic)
+    select_trigger(terminal, auto)
     terminal.key(b"\r")
     select_option(terminal, nerd)
-    terminal.key(b"\x1b[B\r")
+    terminal.key(b"\x1b[B\x1b[B\r")
     terminal.wait(words[key + ".preview"])
     terminal.click_text(words[key + ".confirm"])
     terminal.wait(settings)
@@ -993,11 +1021,11 @@ def check_icons(preview, terminal, words, output, args):
     terminal.wait(words[key])
     preview.capture(terminal, output, "nerd-80x24", args)
     terminal.resize(160, 45)
-    terminal.wait(settings + "  " + words["dashboard.page.settings"])
+    wait_navigation("settings", settings, active=True)
     for _, page, icon, _ in page_icons:
-        terminal.wait(icon + "  " + words["dashboard.page." + page])
-    terminal.wait("\U000f1518  " + words["dashboard.page.profiles"])
-    terminal.wait("\U000f04e1  " + words["dashboard.page.connections"])
+        wait_navigation(page, icon)
+    wait_navigation("overview", "\U000f0a1d")
+    wait_navigation("profiles", "\U000f1518")
     terminal.wait(words[key] + " \U000f02fd")
     terminal.settle()
     preview.capture(terminal, output, "nerd-160x45", args)
@@ -1016,18 +1044,15 @@ def check_icons(preview, terminal, words, output, args):
         terminal.wait_absent(hint)
         assert words["settings.bindAddress"] not in terminal.screen.text(), "help opened the LAN editor"
     terminal.key(b"3")
-    terminal.wait("\U000f1517  " + words["dashboard.page.profiles"])
+    wait_navigation("profiles", "\U000f1517", active=True)
     for shortcut, page, _, active_icon in page_icons:
         terminal.key(shortcut)
-        label = active_icon + "  " + words["dashboard.page." + page]
-        # The same glyph appears in the sidebar and the active page header.
-        terminal.wait_until(lambda: terminal.screen.text().count(label) == 2,
-                            f"missing {page} icon in the sidebar or header")
+        wait_navigation(page, active_icon, active=True)
         preview.capture(terminal, output, page + "-160x45", args)
-    terminal.wait("\U000f09be  " + words["dashboard.page.rules"])
-    terminal.wait("\U000f1518  " + words["dashboard.page.profiles"])
+    wait_navigation("rules", "\U000f09be")
+    wait_navigation("profiles", "\U000f1518")
     terminal.key(b"1")
-    terminal.wait("\U000f056e  " + words["dashboard.page.overview"])
+    wait_navigation("overview", "\U000f056e", active=True)
     for icon, label in (
         ("\U000f035b", "dashboard.overview.service"),
         ("\U000f1518", "dashboard.profile.active"),
@@ -1047,8 +1072,9 @@ def check_icons(preview, terminal, words, output, args):
     terminal.wait_absent(settings)
     dismiss_toasts(terminal)
     select_trigger(terminal, basic)
-    # This fixture forces pixel switches, so no glyph queries should be sent.
-    assert b"\x1b]7771;" not in terminal.raw and b"\x1b_25a1;" not in terminal.raw
+    preview.capture(terminal, output, "basic-160x45", args)
+    # A forced switch style needs no font coverage queries.
+    assert b"\x1b]7771;?" not in terminal.raw and b"\x1b_25a1;" not in terminal.raw
 
 
 def check_switch_interactions(preview, terminal, words, profile, output, args):
@@ -1387,7 +1413,7 @@ def exercise(preview, binary, output, language, profile, args):
             print(f"PASS {language}/{profile}: proxy switches, random port, responsive layout and save", flush=True)
             return
         if args.icons_only:
-            check_icons(preview, terminal, words, output, args)
+            check_icons(preview, terminal, words, profile, output, args)
             terminal.exit()
             calls = json.loads(report.read_text())
             assert calls["icon_saves"] == 2 and calls["icon_style"] == "basic", calls

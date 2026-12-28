@@ -294,12 +294,15 @@ func ports(ctx context.Context, a *app.App, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	plan, err := a.PrepareRuntimeSettingsEdit(ctx, old, proposed)
+	if *preview {
+		return output(a.PrepareRuntimeSettingsEdit(ctx, old, proposed))
+	}
+	plan, result, err := a.SaveRuntimeSettingsEdit(ctx, old, proposed)
 	if err != nil {
 		return err
 	}
-	if *preview {
-		return output(plan, nil)
+	if result != nil {
+		return output(*result, nil)
 	}
 	if plan.RestartRequired && !*restart {
 		return errors.New("changing running ports requires restart acknowledgement")
@@ -325,6 +328,10 @@ func logs(ctx context.Context, a *app.App, args []string) error {
 			cancel()
 		}
 	})
+	// Only a stream that connected can finish with a normal quiet timeout.
+	if errors.Is(err, app.ErrLogsNotReady) {
+		return err
+	}
 	if err != nil && len(entries) != *lines && !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}

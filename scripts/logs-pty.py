@@ -125,20 +125,29 @@ def assert_stream(terminal, report, streams, canceled=0, failures=0):
     assert not re.search(r"\bGAP\b", terminal.screen.text()), "stream lifecycle leaked a synthetic GAP log entry"
 
 
-def assert_continuing(terminal, report, seconds=0.8):
+def assert_continuing(terminal, report):
     before = calls(report)
-    observe(terminal, seconds)
-    after = calls(report)
-    assert after["emitted"] > before["emitted"], "background collection stopped"
+    # The fixture ticks every 400 ms. Wait for an actual delivery even if
+    # the PTY process was briefly descheduled after replacing the stream.
+    wait_until(terminal, lambda: calls(report)["emitted"] > before["emitted"],
+               "background collection stopped", timeout=3)
+    terminal.settle()
     assert_stream(terminal, report, before["streams"], before["canceled"], before["failures"])
 
 
 def wait_long_payload(terminal):
+    def visible():
+        # A resize can leave the previous layout's message column on screen
+        # until SIGWINCH is processed. Check the entry and tail in one frame.
+        entry = terminal.screen.find_text("event-057")
+        if entry is None:
+            return False
+        left, first = entry
+        return "LONG-MESSAGE-END" in "".join(
+            "".join(row[left:]).strip() for row in terminal.screen.cells[first:])
+
     terminal.settle()
-    terminal.wait("event-057")
-    left, _ = position(terminal, "event-057")
-    wait_until(terminal, lambda: "LONG-MESSAGE-END" in "".join(
-        "".join(row[left:]).strip() for row in terminal.screen.cells), "word wrap lost the end of the payload")
+    wait_until(terminal, visible, "word wrap lost the end of the payload")
 
 
 def search(terminal, value):
@@ -148,6 +157,21 @@ def search(terminal, value):
     terminal.paste(value)
     terminal.key(b"\r")
     terminal.settle()
+
+
+def wait_for_case_match(terminal):
+    # Clearing the previous query can briefly reveal event-054 alongside
+    # all other events, before the bracketed paste reaches the editor.
+    def filtered():
+        text = terminal.screen.text()
+        return ("case-needle" in text and "event-054" in text and "Case-Needle" in text
+                and re.search(r"(?<!\d)1 / \d+\s*$", text, re.M))
+
+    wait_until(terminal, filtered, "expected case-needle to match only event-054")
+    # A PTY read can end between the counter and the rows it describes.
+    terminal.settle()
+    assert filtered(), "search lost its matching event or count"
+    assert "ERROR-MARKER" not in terminal.screen.text(), "search retained unrelated messages"
 
 
 def wait_log_action(terminal, label):
@@ -179,6 +203,17 @@ def wait_log_footer(terminal, words, status_key, min_unread=0):
         return int(count.group(1) if count else 0) >= min_unread
 
     wait_until(terminal, matches, "unexpected log status or Latest button: " + status_key)
+
+
+def paused_events(terminal, words):
+    # The header can change to Resume while the PTY is still delivering
+    # the previous rows. Read through the paused footer before comparing.
+    wait_log_action(terminal, words["logs.resume_display"])
+    wait_log_footer(terminal, words, "logs.display_paused")
+    terminal.settle()
+    frozen = event_numbers(terminal)
+    assert frozen, "pause lost the visible snapshot"
+    return frozen
 
 
 def assert_no_connection_notice_in_list(terminal, words):
@@ -282,10 +317,7 @@ def exercise(preview, binary, output, language, profile, args):
         assert calls(report)["streams"] == 1 and calls(report)["canceled"] == 0, calls(report)
         preview.capture(terminal, output, "no-matches-input-isolation", args)
         search(terminal, "case-needle")
-        terminal.wait("event-054")
-        terminal.wait("Case-Needle")
-        assert "ERROR-MARKER" not in terminal.screen.text(), "search retained unrelated messages"
-        assert re.search(r"1 / \d+\s*$", terminal.screen.text(), re.M), "search lost its matched / total count"
+        wait_for_case_match(terminal)
         preview.capture(terminal, output, "case-insensitive-search", args)
         # Match controls share Rules' editor and remain local to the live cache.
         terminal.click_text("Aa")
@@ -411,11 +443,8 @@ def exercise(preview, binary, output, language, profile, args):
         # Pause freezes the visible snapshot, while a large incoming burst
         # still enters the bounded cache. Resume reveals only the newest 200.
         terminal.key(b"f")
-        wait_log_action(terminal, words["logs.resume_display"])
-        terminal.settle()
+        frozen = paused_events(terminal, words)
         assert_log_controls(terminal, words)
-        frozen = event_numbers(terminal)
-        assert frozen, "pause lost the visible snapshot"
         (output / "burst-events").touch()
         wait_until(terminal, lambda: calls(report).get("burst_events") == 230, "paused view stopped the background burst")
         assert_continuing(terminal, report)
@@ -444,8 +473,7 @@ def exercise(preview, binary, output, language, profile, args):
         terminal.key(b"\x1b[F")
         terminal.settle()
         terminal.click_text(words["logs.pause_display"])
-        wait_log_action(terminal, words["logs.resume_display"])
-        frozen = event_numbers(terminal)
+        frozen = paused_events(terminal, words)
         assert_continuing(terminal, report)
         assert event_numbers(terminal) == frozen, "Pause button failed to freeze display"
         terminal.key(b"\x1b[F")
