@@ -29,7 +29,7 @@ func (m *Model) updateTerminalCapabilities(msg tea.Msg) (cmd tea.Cmd) {
 	// Draw locations and surfaces depend on both glyph coverage and the
 	// pixel size, which can change without a resize in terminal cells.
 	// A scheduled scroll will rebuild the canvas with these capabilities.
-	if m.screen != "" && (before != m.capabilities || pixel != m.pixelSwitches) {
+	if m.wheelFrame == nil && m.openingPaint.latest.IsZero() && m.screen != "" && (before != m.capabilities || pixel != m.pixelSwitches) {
 		m.renderLayout()
 	}
 	return cmd

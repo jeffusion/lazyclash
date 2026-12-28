@@ -22,6 +22,13 @@ import (
 )
 
 func (m *Model) resize(v tea.WindowSizeMsg) tea.Cmd {
+	m.rememberProxyLayout(v)
+	if m.proxyScroll != nil && (m.width != v.Width || m.height != v.Height) {
+		// The old row numbers no longer describe this geometry. Wait
+		// for the resized view before accepting a remote node click.
+		m.clearProxyScroll()
+		m.proxyScroll = &proxyScrollViews{}
+	}
 	oldHeight := m.height
 	m.overview.CancelDrag()
 	m.cancelProfileDrag()
@@ -124,6 +131,7 @@ func (m *Model) layout()       { m.renderFrame(true) }
 func (m *Model) renderLayout() { m.renderFrame(false) }
 
 func (m *Model) renderFrame(repairFocus bool) {
+	m.openingPaint.painted()
 	if m.page == "connections" && m.connections.Frame == nil {
 		m.connections.Frame = &connections.Frame{}
 		defer func() { m.connections.Frame = nil }()
@@ -423,6 +431,9 @@ func (k canvasKey) render() string {
 }
 
 func (m Model) View() tea.View {
+	if m.outputPace.TrackScroll() && m.capabilities.Remote() {
+		m.outputPace.OpeningGrid((m.page == "overview" || m.page == "proxies") && !m.quitting)
+	}
 	if m.setupLanguageFrame != nil {
 		return *m.setupLanguageFrame
 	}
@@ -441,6 +452,9 @@ func (m Model) View() tea.View {
 		content = key.render()
 	}
 	view := tea.NewView(content)
+	if m.proxyScroll != nil && !m.quitting {
+		m.outputPace.TagScroll(&view, m.proxyScroll.last)
+	}
 	if base == m.screen {
 		view.Images = m.appendGraphics(view.Images, key.light, noticeY)
 	}

@@ -30,10 +30,22 @@ func (m *Model) submitProxyMember(group controller.Group, node string) tea.Cmd {
 		return nil
 	}
 	backend, selection := m.backend, m.snapshot.ProxySelection(group.Name, node)
+	readback := make(chan struct{})
 	cmd := m.begin(m.tr("model.switching_node"), m.tr("model.node_selected"), func(ctx context.Context) error {
-		return backend.SelectObserved(ctx, selection)
-	}, notificationOperation{Key: notificationKey("node.select", group.Name+"\x00"+node), Context: layout.Clean(group.Name) + " / " + layout.Clean(node)})
+		if err := backend.SelectObserved(ctx, selection); err != nil {
+			return err
+		}
+		close(readback)
+		return nil
+	}, notificationOperation{
+		Key:          notificationKey("node.select", group.Name+"\x00"+node),
+		Context:      layout.Clean(group.Name) + " / " + layout.Clean(node),
+		nodeReadback: readback,
+	})
 	m.proxies.PendingGroup, m.proxies.PendingNode = group.Name, node
+	if h := m.proxyScroll; h != nil {
+		h.selectedGroup, h.selectedNode = group.Name, node
+	}
 	return cmd
 }
 
@@ -57,6 +69,14 @@ func (m *Model) proxyActivate(id string) tea.Cmd {
 		return m.openProviders(providers.Proxies)
 	}
 	cmd := frame.Activate(id)
+	// The temporary retry prompt can outlive its frame. Clear it as
+	// soon as the hit is accepted. A manual acknowledgement still
+	// needs its own close button on a terminal without reports.
+	if proxies.IsGroupFocus(id) && (m.proxyScroll == nil || m.proxyScroll.noticeID == 0) {
+		if i := m.scrollNoticeIndex(); i >= 0 {
+			m.dismissNotificationID(m.notification.Items[i].ID)
+		}
+	}
 	return tea.Batch(m.applyProxyFrame(frame), cmd)
 }
 

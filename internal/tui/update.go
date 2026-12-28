@@ -72,17 +72,98 @@ func (m *Model) dispatch(msg tea.Msg) tea.Cmd {
 		}
 		return m.controlMotion.next(tick.at)
 	}
+	switch v := msg.(type) {
+	case *openingTick:
+		images, cmd := m.finishOpening(v)
+		if images == nil {
+			return cmd
+		}
+		msg = *images
+	case tea.ImageSupportMsg:
+		if cmd, held := m.holdOpening(&v); held {
+			return cmd
+		}
+	case uv.KittyGraphicsEvent, uv.CellSizeEvent, uv.PixelSizeEvent, tea.TerminalVersionMsg:
+		// Bubble Tea supplies the negotiated size in ImageSupportMsg.
+		if m.openingPaint.tick != nil && m.page == "overview" && m.inputLayer() == layerPage {
+			return nil
+		}
+	}
+	if tick, ok := msg.(*wheelFrame); ok {
+		return m.finishWheel(tick)
+	}
+	if id, ok := msg.(terminal.ScrollRefreshMsg); ok {
+		if h := m.proxyScroll; h != nil && h.last == uint64(id) && m.wheelFrame == nil && !m.quitting {
+			retry := h.retryFrame == h.last
+			m.rememberProxyScroll()
+			if retry {
+				h.retryFrame = h.last
+			}
+		}
+		return nil
+	}
+	if h := m.proxyScroll; h != nil && m.wheelFrame == nil && m.outputPace.ScrollDisplayed(h.last) {
+		m.clearProxyScroll()
+	}
+	prior := m.outputPace.TrackInput(msg)
+	if motion, ok := msg.(tea.MouseMotionMsg); ok && m.wheelFrame != nil && m.queueWheelHover(motion) {
+		return nil
+	}
+	if k, ok := msg.(tea.MouseClickMsg); ok && k.Button == tea.MouseLeft && !prior &&
+		m.proxyScroll != nil && !m.proxyScrollClick(k) {
+		m.flushWheel()
+		return m.proxyScrollMiss(k)
+	}
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok && m.trackMemberScroll() {
+		if wait := m.wheelDelay(false); (wait > 0 || m.wheelFrame != nil) && m.menu.StepWheel(wheel) {
+			paint := m.holdProxyFrame(wait)
+			m.wheelFrame.moved = false
+			return paint
+		}
+	}
+	paint := m.scheduleWheel(msg)
+	if m.proxyClick != nil {
+		if !prior {
+			m.proxyClick = nil
+		} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			press, allowed := m.proxyResizeClick(click)
+			if !allowed {
+				return paint
+			}
+			msg = press
+		}
+	}
+
 	// Navigation and the ensuing paint share one list, including on early
 	// returns. A later event may reuse the same backing array and timestamp.
 	if m.page == "connections" {
 		m.connections.Frame = &connections.Frame{}
 	}
 	previous, page, form, layer, hover := m.painted, m.page, m.form, m.inputLayer(), m.hover
+	var beforeInput *proxyClickView
+	if m.proxyScroll != nil || m.trackProxyScroll() {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg:
+			beforeInput = m.proxyClickLayout()
+		case resultMsg, coreStatusMsg, profileCheckDone, wizardMsg, customizationResult, networkMsg:
+			// A background snapshot can exchange the members at two
+			// indexes without moving a single hit region. A recovery
+			// can also replace an empty, unverified grid.
+			if m.proxyScroll != nil || len(m.snapshot.Groups) != 0 || m.listsStale() {
+				beforeInput = m.proxyClickLayout()
+			}
+		}
+	}
+	focus := m.focus
 	cmd := m.update(msg)
+	m.finishProxyInput(beforeInput, beforeInput != nil && m.focus != focus && m.proxyScrollStep(msg))
 	m.connections.Frame = nil
 	sameLayer := m.page == page && m.form == form && m.inputLayer() == layer
 	if feedback := m.syncControlMotion(msg, previous, sameLayer, m.hover != hover); feedback != nil {
 		cmd = tea.Batch(cmd, feedback)
+	}
+	if paint != nil {
+		cmd = tea.Batch(cmd, paint)
 	}
 	return cmd
 }
@@ -292,8 +373,11 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			cmd = m.observeCoreState(v.Snapshot.State)
 		}
 	case runtimeResultMsg:
+		metrics := m.proxyMetricsOnly(v)
 		cmd = m.acceptRuntime(v)
-
+		if metrics && m.sidebarRatesUnchanged() {
+			return tea.Batch(cmd, m.syncNotificationTimers(time.Now()))
+		}
 	case overview.IPResult:
 		m.overview.AcceptIP(v)
 	case overview.WebsiteTestResult:
@@ -389,7 +473,14 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		if !m.busy {
 			return nil
 		}
+		previousFrame := m.spinner.View()
 		m.spinner, cmd = m.spinner.Update(v)
+		if cmd == nil {
+			return nil
+		}
+		if m.advanceSelectionNotice(previousFrame) {
+			return tea.Batch(cmd, m.syncNotificationTimers(time.Now()))
+		}
 	case profiles.PathMatchesMsg:
 		if m.pathForm() {
 			m.paths.Accept(v)
@@ -510,7 +601,20 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	}
 	cmd = tea.Batch(cmd, m.loadWorkspaceLocalDiff())
 	m.prepareArrival()
-	m.layout()
+	pending := m.wheelFrame != nil
+	var held bool
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok && m.page == "overview" {
+		var paint tea.Cmd
+		paint, held = m.holdOverviewWheel(wheel)
+		cmd = tea.Batch(cmd, paint)
+	}
+	if !held && !m.deferProxyLayout() {
+		m.layout()
+		if _, wheel := msg.(tea.MouseWheelMsg); m.routeMembers == nil && m.proxyScroll != nil && (wheel || pending || m.proxyScroll.last == 0) {
+			// Notices, a service change, or a resize can interrupt a batch.
+			m.rememberProxyScroll()
+		}
+	}
 	if focusRequest != "" && focusRequest == m.tooltipFocus() {
 		cmd = tea.Batch(cmd, m.tooltip.delayFocus(focusRequest))
 	}

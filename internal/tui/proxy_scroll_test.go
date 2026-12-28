@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/nelvko/lazyclash/internal/tui/internal/notice"
 )
@@ -50,6 +52,66 @@ func TestProxyWheelScrollsPastFocusAndBack(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestProxyWheelTracksStationaryPointer(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {120, 32}, {200, 45}} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			m := proxyHoverModel(t, 300)
+			m.width, m.height = size[0], size[1]
+			m.colorProfile, m.noColor = colorprofile.TrueColor, false
+			m.layout()
+			focus, selected := m.focus, m.snapshot.Groups[0].Now
+			g := m.viewport()
+			card := findTarget(t, m, "node.0.4")
+			action := findTarget(t, m, "proxies.delay.0.4")
+			for _, point := range []tea.MouseMotionMsg{
+				{X: card.X + 2, Y: card.Y},
+				{X: action.X, Y: action.Y},
+				{X: g.X + 2, Y: g.Y},
+			} {
+				m, _ = update(m, point)
+				for _, button := range []tea.MouseButton{tea.MouseWheelDown, tea.MouseWheelDown, tea.MouseWheelUp} {
+					m, _ = update(m, tea.MouseWheelMsg{X: point.X, Y: point.Y, Button: button})
+					hover, screen := m.hover, m.screen
+					m, _ = update(m, point)
+					if m.hover != hover || m.screen != screen {
+						t.Fatalf("pointer at (%d,%d) changed hover from %q to %q without moving", point.X, point.Y, hover, m.hover)
+					}
+					if m.focus != focus || m.snapshot.Groups[0].Now != selected || m.proxies.PendingNode != "" {
+						t.Fatal("scrolling changed keyboard focus or selected a node")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestProxyClickAfterDeferredWheel(t *testing.T) {
+	m := proxyHoverModel(t, 300)
+	m.width, m.height = 120, 32
+	m.layout()
+	card := findTarget(t, m, "node.0.3")
+	x, y := card.X+3, card.Y
+	m, _ = update(m, tea.MouseMotionMsg{X: x, Y: y})
+	wheel := tea.MouseWheelMsg{X: x, Y: y, Button: tea.MouseWheelDown}
+	if m.hover != card.ID || m.scheduleBodyWheel(wheel, time.Millisecond) == nil {
+		t.Fatal("expected a hovered card and a pending wheel frame")
+	}
+	m, _ = update(m, wheel)
+	pending := m.wheelFrame
+	if pending == nil || m.hover != "node.0.6" || m.proxies.PendingNode != "" {
+		t.Fatalf("expected the next card under the pointer, got %q", m.hover)
+	}
+	m, cmd := update(m, tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	if cmd == nil || m.wheelFrame != nil || m.focus != "node.0.6" || m.proxies.PendingNode != m.snapshot.Groups[0].All[6] {
+		t.Fatal("click did not address the newly hovered card")
+	}
+	screen := m.screen
+	m, _ = update(m, pending)
+	if m.screen != screen || m.focus != "node.0.6" {
+		t.Fatal("late wheel frame replaced the click feedback")
 	}
 }
 

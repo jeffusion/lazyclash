@@ -204,5 +204,8 @@ func (m *Model) renderMenu(base string, contentBottom int) string {
 	m.menu.Icons = m.icons()
 	m.menu.HideScrollbars = m.hideScrollbars
 	base = m.menu.Render(base, m.width, m.height, contentBottom, m.monochrome() || m.effectiveTheme() == prefs.ThemeLight, m.decorations)
+	if m.routeMembers != nil && m.capabilities.Remote() && m.outputPace.TrackScroll() {
+		base = m.trackMemberChoices(base)
+	}
 	return base
 }

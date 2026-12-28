@@ -212,21 +212,67 @@ func waitRuntime(ctx context.Context, generation uint64, updates <-chan app.Runt
 	}
 }
 
-// A steady log stream only changes the hidden log buffer. Handshakes, errors,
-// mixed batches and pending lifecycle work still use normal reconciliation.
-func (m *Model) backgroundLogBatch(msg runtimeResultMsg) bool {
+func (m *Model) steadyRuntimeBatch(msg runtimeResultMsg) bool {
 	r := &m.runtime
-	if m.page == "logs" || !r.active || !r.received || r.pending || r.refreshNeeded ||
-		r.snapshot.State != "ready" || !m.logs.Feed().Live || m.quitting || m.ctrlQuit.waiting ||
-		m.ctx.Err() != nil || r.generation != msg.generation || len(msg.events) == 0 {
+	return r.active && r.received && !r.pending && !r.refreshNeeded && r.snapshot.State == "ready" &&
+		!m.quitting && !m.ctrlQuit.waiting && m.ctx.Err() == nil && r.generation == msg.generation && len(msg.events) > 0
+}
+
+// A steady log stream changes only the hidden log buffer.
+func (m *Model) backgroundLogBatch(msg runtimeResultMsg) bool {
+	if m.page == "logs" || !m.steadyRuntimeBatch(msg) || !m.logs.Feed().Live {
 		return false
 	}
 	for _, e := range msg.events {
-		if e.Source != app.RuntimeLogs || e.Instance != r.instance || e.Connected || e.Err != nil || e.Log == nil {
+		if e.Source != app.RuntimeLogs || e.Instance != m.runtime.instance || e.Connected || e.Err != nil || e.Log == nil {
 			return false
 		}
 	}
 	return true
+}
+
+// The proxy list exposes only the formatted sidebar rates from these
+// streams. Status, errors, handshakes and pending UI changes still need a
+// full reconciliation. Never delay a new progress message or its first draw.
+func (m *Model) proxyMetricsOnly(msg runtimeResultMsg) bool {
+	if m.page != "proxies" || !m.steadyRuntimeBatch(msg) || m.profileRefreshPending || m.keyHints.pending ||
+		m.inputLayer() != layerPage || m.tooltip.open != "" || m.wheelFrame != nil || m.proxies.Editing ||
+		m.connections.Detail != nil || m.connections.Confirming || m.canvas == nil || !m.proxyFrame().Ready() {
+		return false
+	}
+	n := &m.notification
+	if m.busy && (n.operation.nodeReadback == nil || len(n.Items) != 1 || len(n.Overlays) != 1) {
+		return false
+	}
+	for _, event := range msg.events {
+		if event.Instance != m.runtime.instance || event.Err != nil || event.Connected {
+			return false
+		}
+		switch event.Source {
+		case app.RuntimeTraffic, app.RuntimeMemory, app.RuntimeConnections:
+		case app.RuntimeLogs:
+			if !m.logs.Feed().Live || event.Log == nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return n.source == m.notificationSource()
+}
+
+// Compare with the last paint, not the live value before this batch.
+// A memory update can be the first one after traffic goes stale.
+func (m *Model) sidebarRatesUnchanged() bool {
+	r := &m.runtime
+	if m.sidebar.rates == [2]string{} {
+		return true
+	}
+	up, down := sidebarRates(dashboardOptions{
+		Snapshot: m.snapshot, StateUnavailable: !m.snapshotReady || m.snapshotStale,
+		Runtime: r.snapshot, RuntimeReceived: r.received, TrafficHistory: r.history.Points(), Now: time.Now(),
+	})
+	return m.sidebar.rates == [2]string{up, down}
 }
 
 func (m *Model) acceptRuntime(msg runtimeResultMsg) tea.Cmd {
@@ -244,6 +290,14 @@ func (m *Model) acceptRuntime(msg runtimeResultMsg) tea.Cmd {
 		refresh = m.refreshCoreStatus()
 	}
 	return tea.Batch(waitRuntime(m.runtime.ctx, m.runtime.generation, m.runtime.updates), refresh, m.logs.RecoveryExpiry(previousRecovery))
+}
+
+func (m *Model) hasCompleteRuntimeSnapshot() bool {
+	s := &m.snapshot
+	return m.snapshotReady && !m.listsStale() && s.Service.Active && s.Source.Installation != "" &&
+		s.Source.PID > 0 && s.Source.Generation != "" && s.RunningVersion != "" &&
+		s.ServiceError == "" && s.APIError == "" && s.ProxyMembersDiagnostic == nil &&
+		s.Mode.Error == "" && s.TUNError == ""
 }
 
 // Returns true only for a service transition that needs a full settings/profile
@@ -296,8 +350,24 @@ func (m *Model) acceptRuntimeEvent(event app.RuntimeEvent) bool {
 		instanceChanged := changed && m.runtime.instance != 0
 		idle := current.State == "stopped" || current.State == "uninstalled"
 		invalidate := false
+		transition := instanceChanged || previous.State != current.State
 		if current.State == "ready" {
 			invalidate = m.observeListSource(event, at)
+			// A full read after starting the service can reach the UI
+			// before the watcher leaves its stopped state. Treat that
+			// confirmation like the first heartbeat of a fresh session.
+			// List source and service changes still require a refresh.
+			confirmedStart := previous.State == "stopped" && !previous.ObservedAt.IsZero() &&
+				m.snapshot.ServiceObservedAt.After(previous.ObservedAt)
+			if (previous.State == "" || confirmedStart) && m.hasCompleteRuntimeSnapshot() {
+				transition = false
+			}
+		} else if instanceChanged && !idle {
+			// Losing proof of ownership also drops the live rows. Even
+			// if the same process returns, a heartbeat cannot rebuild
+			// that directory. Keep a failed full read retryable.
+			m.proxyFrame().RememberDirectory()
+			m.invalidateRuntimeLists()
 		} else if instanceChanged || idle && previous.State != current.State {
 			m.discardRuntimeLists()
 		}
@@ -354,7 +424,7 @@ func (m *Model) acceptRuntimeEvent(event app.RuntimeEvent) bool {
 			previousService = previous.Service
 		}
 		previousService.StartedAt, currentService.StartedAt = time.Time{}, time.Time{}
-		return instanceChanged || invalidate || previous.State != current.State || previousService != currentService
+		return transition || invalidate || previousService != currentService
 	case app.RuntimeVersion:
 		if event.Err == nil {
 			s.RunningVersion = event.Snapshot.RunningVersion

@@ -297,6 +297,9 @@ func (m *Model) notificationAction(action string) bool {
 				return true
 			}
 			if prefix == "notification.close." || prefix == "notification.panel.dismiss." {
+				if h := m.proxyScroll; h != nil && id != 0 && h.noticeID == id && h.awaitingRetry() {
+					m.proxyScroll = nil
+				}
 				m.dismissNotificationID(id)
 			} else if m.hasNotificationControl(action) {
 				m.openNotifications(id)

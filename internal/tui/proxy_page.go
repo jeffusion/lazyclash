@@ -156,8 +156,30 @@ func (m *Model) updateProxyWheel(event tea.MouseWheelMsg) bool {
 	m.mouse(event)
 	g := m.viewport()
 	m.scroll = min(m.scroll, max(0, m.total-g.Height))
-	if m.scroll != scroll || m.hover != hover || m.sidebar.viewport.YOffset() != sidebarOffset || m.tooltip.open != openTip {
-		m.renderLayout()
+	if m.wheelFrame == nil && (m.scroll != scroll || m.hover != hover || m.sidebar.viewport.YOffset() != sidebarOffset || m.tooltip.open != openTip) {
+		m.renderWheel()
 	}
 	return true
+}
+
+// Wheel reports include the stationary pointer. Re-evaluate it at the new
+// scroll offset without moving keyboard focus or opening a tooltip.
+func (m *Model) scrollProxies(point tea.Mouse, delta int) {
+	g := m.viewport()
+	next := min(max(0, m.scroll+delta), max(0, m.total-g.Height))
+	if next == m.scroll {
+		return
+	}
+	m.dismissScrollNotice()
+	if m.proxyScroll == nil && m.trackProxyScroll() {
+		m.proxyScroll = &proxyScrollViews{initial: m.proxyClickLayout()}
+	}
+	m.scroll = next
+	if point.X >= g.X && point.X < g.X+g.Width && point.Y >= g.Y && point.Y < g.Y+g.Height {
+		frame := m.proxyFrame()
+		if m.wheelFrame != nil {
+			frame.WheelGrid = &m.wheelFrame.grid
+		}
+		m.hover = frame.HoverAt(point.X-g.X, point.Y-g.Y)
+	}
 }

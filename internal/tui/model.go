@@ -121,7 +121,13 @@ type Model struct {
 	hoverRows        []layout.Region
 	screen           string
 	canvas           *preparedCanvas
+	outputPace       *terminal.OutputPace
+	proxyDirectory   *proxyClickDirectory
+	proxyClick       *proxyClickView
+	proxyScroll      *proxyScrollViews
 	pictures         *terminal.PictureKeys
+	wheelFrame       *wheelFrame
+	openingPaint     openingPaint
 	colorProfile     colorprofile.Profile
 	noColor          bool
 	capabilities     terminal.Capabilities
@@ -160,6 +166,7 @@ func New(ctx context.Context, backend Backend, websites websiteStore, languages 
 	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
 	opCtx, cancel := context.WithCancel(ctx)
 	m := Model{ctx: ctx, backend: backend, websites: websites, busy: true, id: 1, cancel: cancel, opCtx: opCtx, job: "refresh", input: input, spinner: spin, width: 80, height: 24, wizard: core.New(), downloads: downloads.New(), proxies: proxies.New()}
+	m.outputPace = &terminal.OutputPace{}
 	m.pictures = &terminal.PictureKeys{}
 	m.probeSpinner = spinner.New(spinner.WithSpinner(spinner.MiniDot))
 	if len(languages) > 0 {
