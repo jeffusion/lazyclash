@@ -1,14 +1,22 @@
 package about
 
 import (
+	"image"
+	"image/color"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nelvko/lazyclash/internal/tui/internal/graphics"
 	"github.com/nelvko/lazyclash/internal/tui/internal/sleepcat"
+	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
+	"github.com/nelvko/lazyclash/internal/tui/widget"
 	"github.com/nelvko/lazyclash/internal/version"
 )
 
@@ -41,7 +49,7 @@ func (m *Model) render() {
 		return
 	}
 	pixels := m.pixels()
-	if !pixels {
+	if !pixels || m.capabilities.ReducedMotion() {
 		m.scene.Transition = 0
 	}
 	p := m.palette()
@@ -91,24 +99,34 @@ func (m *Model) render() {
 		}
 	}
 	footer.Append(m.keys(p, style))
-	if m.height >= 26 {
+	if m.height >= 26 || pixels && m.capabilities.CanRenderImages() && m.height >= 18 {
 		footer.Blank()
 	}
 
 	space := m.height - len(footer.Lines)
 	var body layout.Block
+	illustrated := false
 	if pixels {
 		o := &m.scene
 		// Leave room above the water for the stacked logo and face at 80 × 24.
-		water := min(space/5, max(2, space-18), max(0, space-14))
+		water := waterRows(space)
 		o.Width, o.Height = m.width, space-water
 		o.Indexed = m.profile == colorprofile.ANSI256
-		body.Lines = append(sleepcat.Render(*o), sleepcat.Lake(*o, water)...)
-		cat, sky := sleepcat.Regions(*o)
+		var cat, sky layout.Region
+		body, cat, sky, illustrated = m.artwork(*o, space)
+		if !illustrated {
+			body.Lines = append(sleepcat.Render(*o), sleepcat.Lake(*o, water)...)
+			cat, sky = sleepcat.Regions(*o)
+		}
 		cat.ID, sky.ID = petID, skyID
 		body.Targets = []layout.Region{cat, sky}
 	} else if space > 0 {
 		body = m.lineCat(space)
+	}
+	if !illustrated {
+		m.animation = terminal.Animation{}
+		m.illustration = sleepcat.Illustration{}
+		m.halfStep = false
 	}
 	body.Append(footer)
 	canvas := layout.Center(body, m.width, m.height)
@@ -117,6 +135,35 @@ func (m *Model) render() {
 	if colored {
 		m.screen = theme.Adapt(m.screen, m.profile, false)
 	}
+}
+
+func waterRows(height int) int {
+	return min(height/5, max(2, height-18), max(0, height-14))
+}
+
+func (m *Model) artwork(o sleepcat.Options, space int) (layout.Block, layout.Region, layout.Region, bool) {
+	var body layout.Block
+	if !m.capabilities.CanRenderAt(0, space, m.height) {
+		return body, layout.Region{}, layout.Region{}, false
+	}
+	cell := m.capabilities.CellSize()
+	size := graphics.Fit(image.Pt(m.width, space), cell)
+	water := waterRows(size.Y)
+	o.Width, o.Height, o.Quiet = size.X, size.Y-water, m.capabilities.Remote()
+	img, pet, orb := m.illustration.Draw(o, water, cell, m.halfStep)
+	if img == nil {
+		return body, layout.Region{}, layout.Region{}, false
+	}
+	m.animation.Snapshot(img, cell)
+	// Match layout.Center's offsets so clicking the cat still works when
+	// a large window leaves space around the illustration.
+	m.animation.Origin = image.Pt((m.width-size.X)/2, (space-size.Y)/2)
+	blank := strings.Repeat(" ", size.X)
+	body.Lines = make([]string, size.Y)
+	for i := range body.Lines {
+		body.Lines[i] = blank
+	}
+	return body, pet, orb, true
 }
 
 func (m *Model) keys(p palette, style func(string, string, string) string) layout.Block {
@@ -162,6 +209,8 @@ func (m *Model) keys(p palette, style func(string, string, string) string) layou
 		face := style(k, p.accent, p.key)
 		if c.id == m.focus {
 			face = style(k, p.bg, p.accent)
+		} else if c.id == m.hover {
+			face = style(k, p.bg, p.ink)
 		}
 		if !compact {
 			face += style(" "+labels[i], p.ink, p.bg)
@@ -194,4 +243,24 @@ func (m *Model) lineCat(height int) layout.Block {
 		"   (___/___)____)_/   ",
 	}
 	return layout.Block{Lines: lines, Targets: []layout.Region{{ID: skyID, X: 16, W: 6, H: 2}, {ID: petID, X: 3, Y: 2, W: 18, H: 3}}}
+}
+
+func (m *Model) keyImages(images []tea.Image) []tea.Image {
+	if !m.animation.Active() {
+		return images
+	}
+	p := m.palette()
+	resolve := func(token string) color.Color { return m.profile.Convert(lipgloss.Color(token)) }
+	// The two artwork hit boxes come before the footer controls.
+	for _, r := range m.targets[min(2, len(m.targets)):] {
+		if r.H != 1 || r.W < 3 || r.ID == m.focus || !m.capabilities.CanRenderAt(r.Y, 1, m.height) {
+			continue
+		}
+		fill := p.key
+		if r.ID == m.hover {
+			fill = p.ink
+		}
+		images = widget.AppendButtonCorners(images, r.X, r.Y, 3, m.capabilities.CellSize(), resolve(p.bg), resolve(fill))
+	}
+	return images
 }

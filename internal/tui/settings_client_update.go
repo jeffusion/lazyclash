@@ -84,7 +84,7 @@ func (m *Model) acceptClientUpdate(msg clientUpdateResult) {
 	key := "failed"
 	switch msg.result.Status {
 	case selfupdate.Newer:
-		m.about.SetUpdateStatus("")
+		m.about.SetReleaseNotes(true, "")
 		s.current, s.latest, s.focus = msg.current, msg.result, clientClose
 		s.scroll, s.copyRequested = 0, false
 		s.title, s.detail = "", ""
@@ -180,10 +180,14 @@ func (m *Model) clientUpdateAction(id string) tea.Cmd {
 			return nil
 		}
 		m.form, m.hover = "", ""
+		status := ""
 		if s.upgraded {
-			m.about.SetUpdateStatus(m.tr("client_update.done"))
+			status = m.tr("client_update.done")
 		}
 		s.latest = selfupdate.Result{}
+		if m.about != nil {
+			return m.about.SetReleaseNotes(false, status)
+		}
 	case clientCopyLink:
 		s.focus, s.copyRequested = id, true
 		if s.latest.Command != "" {
