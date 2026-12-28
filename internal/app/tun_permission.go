@@ -369,7 +369,7 @@ func (a *App) confirmPermission(ctx context.Context, m manifest, generation stri
 		if err != nil {
 			return err
 		}
-		active, err := c.Active(ctx, status.PID)
+		active, err := c.Active(ctx, status.PID, cfg.TUNConfig)
 		if err != nil || !active {
 			return errors.Join(err, errors.New("cannot confirm the native TUN listener"))
 		}

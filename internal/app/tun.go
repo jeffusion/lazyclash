@@ -112,7 +112,7 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 					if err != nil {
 						return err
 					}
-					active, err := network.Active(ctx, status.PID)
+					active, err := network.Active(ctx, status.PID, cfg.TUNConfig)
 					if err != nil {
 						return err
 					}
@@ -362,7 +362,7 @@ type tunControl interface {
 	Unlock()
 	Prepare(context.Context) error
 	Commit(context.Context, int, mihomo.TUNConfig) error
-	Active(context.Context, int) (bool, error)
+	Active(context.Context, int, mihomo.TUNConfig) (bool, error)
 	Withdraw(context.Context) error
 	Release(context.Context) error
 	Cleanup(context.Context, string) error

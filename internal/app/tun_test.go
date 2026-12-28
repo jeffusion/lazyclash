@@ -64,7 +64,9 @@ func (n testNetwork) Commit(context.Context, int, mihomo.TUNConfig) error {
 	return nil
 }
 
-func (n testNetwork) Active(context.Context, int) (bool, error) { return n.policy, nil }
+func (n testNetwork) Active(context.Context, int, mihomo.TUNConfig) (bool, error) {
+	return n.policy, nil
+}
 func (n testNetwork) Withdraw(context.Context) error {
 	if err := n.event("withdraw"); err != nil {
 		return err

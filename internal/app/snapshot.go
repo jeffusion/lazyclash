@@ -210,7 +210,7 @@ func (a *App) snapshot(ctx context.Context, previous *ConfigSource) (Snapshot, e
 		if query.configErr == nil && query.config.TUN {
 			n, err := a.networkFor(query.source.Installation, "", out.TUNIPv4Only)
 			if err == nil {
-				query.routed, err = n.Active(readCtx, query.source.PID)
+				query.routed, err = n.Active(readCtx, query.source.PID, query.config.TUNConfig)
 			}
 			query.routingErr = err
 		}

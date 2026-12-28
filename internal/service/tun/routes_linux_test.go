@@ -182,3 +182,31 @@ func TestNativeLinkSnapshotProtectsExistingInterfaces(t *testing.T) {
 	}
 	t.Skip("namespace has no interfaces")
 }
+
+func TestActiveObservationRequiresMatchingListenerAndPolicy(t *testing.T) {
+	cfg := mihomo.TUNConfig{Device: "Actual0", AutoRoute: true, AutoRedirect: true, Table: 32123, Rule: 9100, Inet6Address: []string{"fd00::1/126"}}
+	record := resources(cfg)
+	record.Index, record.NativeName = 5, true
+	testutil.NoError(t, record.matchListener(cfg))
+	for _, change := range []func(*mihomo.TUNConfig){
+		func(c *mihomo.TUNConfig) { c.Device = "Another" },
+		func(c *mihomo.TUNConfig) { c.Table++ },
+		func(c *mihomo.TUNConfig) { c.Rule++ },
+		func(c *mihomo.TUNConfig) { c.AutoRedirect = false },
+		func(c *mihomo.TUNConfig) { c.Inet6Address = nil },
+	} {
+		next := cfg
+		change(&next)
+		if record.matchListener(next) == nil {
+			t.Errorf("accepted a different live routing configuration %+v", next)
+		}
+	}
+	r := routing{rules: []routeEntry{{data: make([]byte, 32)}}}
+	want := r.fingerprint()
+	testutil.NoError(t, r.verifyFingerprint(want))
+	// The original route could still work after a new rule bypassed it.
+	r.rules = append(r.rules, routeEntry{data: make([]byte, 32)})
+	if r.verifyFingerprint(want) == nil {
+		t.Fatal("unexpected extra policy rule was reported healthy")
+	}
+}

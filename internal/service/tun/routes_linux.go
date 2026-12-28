@@ -226,6 +226,18 @@ func (o Owner) previousFor(next Resources) (*Resources, error) {
 
 // sing-tun removes a whole window of priorities on reconfiguration. If
 // another VPN added a rule there, do not ask Mihomo to replace the listener.
+// The controller supplies routing options and the resolved device name.
+// Only the committed observation has an ifindex and knows whether the
+// device name was originally omitted from YAML.
+func (p Resources) matchListener(cfg mihomo.TUNConfig) error {
+	actual := resources(cfg)
+	actual.Index, actual.NativeName = p.Index, p.NativeName
+	if actual != p {
+		return diag.New("diagnostic.tun.routeChanged", "Mihomo's active TUN device or routing settings differ from the managed configuration.")
+	}
+	return nil
+}
+
 func (o Owner) checkRuleOwnership() error {
 	if o.Phase != Active || o.RulesDigest == "" {
 		return nil
@@ -234,7 +246,13 @@ func (o Owner) checkRuleOwnership() error {
 	if err != nil {
 		return err
 	}
-	if len(state.rules) > 0 && state.fingerprint() != o.RulesDigest {
+	return state.verifyFingerprint(o.RulesDigest)
+}
+
+// An empty set can be safely withdrawn. Reporting it as active still
+// requires verify to find every expected family and lookup.
+func (r routing) verifyFingerprint(digest string) error {
+	if digest != "" && len(r.rules) > 0 && r.fingerprint() != digest {
 		return diag.New("diagnostic.tun.policyConflict", "The active TUN policy rules have changed. Check for another VPN before switching TUN.")
 	}
 	return nil
@@ -296,7 +314,7 @@ func (p Resources) verifyLink(cfg *mihomo.TUNConfig) (int, error) {
 	}
 	if cfg != nil {
 		if cfg.MTU != 0 && cfg.MTU != link.MTU {
-			return 0, errors.New("the active TUN MTU differs from the request")
+			return 0, diag.New("diagnostic.tun.mtuChanged", "The TUN interface MTU differs from the value reported by Mihomo.")
 		}
 		addresses, err := link.Addrs()
 		if err != nil {
@@ -305,7 +323,7 @@ func (p Resources) verifyLink(cfg *mihomo.TUNConfig) (int, error) {
 		for _, addr := range slices.Concat(cfg.Inet4Address, cfg.Inet6Address) {
 			prefix, err := netip.ParsePrefix(addr)
 			if err != nil || !slices.ContainsFunc(addresses, func(a net.Addr) bool { return a.String() == prefix.String() }) {
-				return 0, errors.New("the active TUN addresses differ from the request")
+				return 0, diag.New("diagnostic.tun.addrChanged", "The TUN interface is missing an address reported by Mihomo.")
 			}
 		}
 	}

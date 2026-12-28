@@ -186,7 +186,7 @@ func (c *Client) Commit(ctx context.Context, pid int, cfg mihomo.TUNConfig) erro
 	return c.publish(o)
 }
 
-func (c *Client) Active(ctx context.Context, pid int) (bool, error) {
+func (c *Client) Active(ctx context.Context, pid int, cfg mihomo.TUNConfig) (bool, error) {
 	o, err := Current()
 	if err != nil {
 		return false, err
@@ -203,7 +203,10 @@ func (c *Client) Active(ctx context.Context, pid int) (bool, error) {
 	if err := VerifyProcess(pid, c.CoreUID, true); err != nil {
 		return false, err
 	}
-	if _, err := o.verifyLink(nil); err != nil {
+	if err := o.Resources.matchListener(cfg); err != nil {
+		return false, err
+	}
+	if _, err := o.verifyLink(&cfg); err != nil {
 		return false, err
 	}
 	state, err := o.inspectRoutes()
@@ -211,6 +214,9 @@ func (c *Client) Active(ctx context.Context, pid int) (bool, error) {
 		return false, err
 	}
 	if err := state.verify(o.Resources); err != nil {
+		return false, err
+	}
+	if err := state.verifyFingerprint(o.RulesDigest); err != nil {
 		return false, err
 	}
 	if err := ctx.Err(); err != nil {
