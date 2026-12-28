@@ -9,6 +9,7 @@ import (
 )
 
 type Stat struct {
+	Comm       string
 	State      byte
 	ParentPID  int
 	SessionID  int
@@ -61,7 +62,7 @@ func parseStat(raw string) (Stat, error) {
 	if err != nil {
 		return Stat{}, err
 	}
-	return Stat{State: fields[0][0], ParentPID: parent, SessionID: session, TTY: tty, StartTicks: startTime}, nil
+	return Stat{Comm: raw[start+1 : end], State: fields[0][0], ParentPID: parent, SessionID: session, TTY: tty, StartTicks: startTime}, nil
 }
 
 func BootID() (string, error) {

@@ -12,7 +12,7 @@ func TestReadStatFieldsAfterProcessName(t *testing.T) {
 	// The process name includes both whitespace and several parentheses.
 	raw := "420 (process (worker) ) name) S 52 420 17 -123 " + strings.Repeat("0 ", 14) + "1234567890 0 0\n"
 	got, err := parseStat(raw)
-	want := Stat{State: 'S', ParentPID: 52, SessionID: 17, TTY: -123, StartTicks: 1234567890}
+	want := Stat{Comm: "process (worker) ) name", State: 'S', ParentPID: 52, SessionID: 17, TTY: -123, StartTicks: 1234567890}
 	if err != nil || got != want {
 		t.Fatalf("parseStat = %+v, %v, want %+v", got, err, want)
 	}
