@@ -511,10 +511,10 @@ func TestProxiesCardKeepsItsReferenceActionIndependent(t *testing.T) {
 	}
 
 	nameRow, metaRow := ansi.Strip(card.Lines[1]), ansi.Strip(card.Lines[2])
-	if !strings.HasPrefix(nameRow, "▌›AUTO") || !strings.HasSuffix(nameRow, " "+widget.IconTest+"  ") {
+	if !strings.HasPrefix(nameRow, "▌›AUTO  URLTest") || !strings.HasSuffix(nameRow, " "+widget.IconTest+"  ") {
 		t.Fatalf("name and delay lost their left and right alignment: %q", nameRow)
 	}
-	if !strings.HasPrefix(metaRow, "▌ URLTest · "+summary) || !strings.HasSuffix(metaRow, " "+proxies.IconEnterGroup+"  ") {
+	if !strings.HasPrefix(metaRow, "▌ "+summary) || !strings.HasSuffix(metaRow, " "+proxies.IconEnterGroup+"  ") {
 		t.Fatalf("reference summary should use the space up to the arrow: %q", metaRow)
 	}
 
@@ -554,13 +554,18 @@ func TestProxiesCardKeepsItsReferenceActionIndependent(t *testing.T) {
 func TestProxiesReferenceArrowKeepsItsCellWhenFocusedOrHovered(t *testing.T) {
 	for _, test := range []struct {
 		name, current, focus, hover, color string
+		pointerFocus                       bool
 	}{
-		{name: "ordinary", current: "HK 01", color: theme.Muted},
-		{name: "selected", current: "AUTO", color: theme.Muted},
+		{name: "ordinary", current: "HK 01", color: theme.ProxyReferenceArrow},
+		{name: "selected", current: "AUTO", color: theme.ProxyReferenceArrow},
+		{name: "mouse selection", current: "AUTO", focus: "node.0.0", pointerFocus: true, color: theme.ProxyReferenceArrow},
 		{name: "hovered card", current: "HK 01", hover: "node.0.0", color: theme.Muted},
 		{name: "focused card", current: "HK 01", focus: "node.0.0", color: theme.Foreground},
 		{name: "focused selected card", current: "AUTO", focus: "node.0.0", color: theme.Foreground},
-		{name: "focused delay", current: "HK 01", focus: "proxies.delay.0.0", color: theme.Muted},
+		{name: "focused delay", current: "HK 01", focus: "proxies.delay.0.0", color: theme.Foreground},
+		{name: "focused reference", current: "AUTO", focus: "proxies.reference.0.0", color: theme.Foreground},
+		{name: "hovered focused card", current: "AUTO", focus: "node.0.0", hover: "node.0.0", color: theme.Foreground},
+		{name: "hovered focused arrow", current: "AUTO", focus: "node.0.0", hover: "proxies.reference.0.0", color: theme.Accent},
 		{name: "hovered reference", current: "HK 01", hover: "proxies.reference.0.0", color: theme.Accent},
 		{name: "hovered selected reference", current: "AUTO", hover: "proxies.reference.0.0", color: theme.Accent},
 		{name: "hovered delay", current: "AUTO", hover: "proxies.delay.0.0", color: theme.Muted},
@@ -568,12 +573,20 @@ func TestProxiesReferenceArrowKeepsItsCellWhenFocusedOrHovered(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			m, _ := proxiesModel(t, 160, 40)
 			m.snapshot.Groups[0].Now, m.focus, m.hover = test.current, test.focus, test.hover
+			if test.pointerFocus {
+				m.pagePointer = widget.PointerFocus(test.focus)
+			}
+			keyboard := test.focus != "" && !test.pointerFocus
 			const width = 50
 			const right = width - 2
 			for _, status := range []string{"idle", "testing", "result"} {
 				t.Run(status, func(t *testing.T) {
-					expected := widget.IconTest
+					expected := " "
 					switch status {
+					case "idle":
+						if keyboard || test.hover != "" {
+							expected = widget.IconTest
+						}
 					case "testing":
 						setProxyTestPending(t, &m, "PROXY", "AUTO", app.ProxyDelayRunning)
 						t.Cleanup(m.proxies.StopTests)
@@ -594,10 +607,10 @@ func TestProxiesReferenceArrowKeepsItsCellWhenFocusedOrHovered(t *testing.T) {
 					}
 					expectThemeColor(t, "reference arrow color", arrow.Style.Fg, test.color)
 					focusCell := screen.CellAt(1, 1)
-					if got := focusCell.Content == widget.IconFocus; got != (test.focus != "") {
+					if got := focusCell.Content == widget.IconFocus; got != keyboard {
 						t.Fatalf("keyboard focus marker did not stay at the left edge: focus=%q marked=%t", test.focus, got)
 					}
-					if test.focus != "" {
+					if keyboard {
 						expectThemeColor(t, "focus marker color", focusCell.Style.Fg, theme.Focus)
 					}
 				})
@@ -1098,9 +1111,9 @@ func TestProxiesReferenceSummaryShowsFinalNode(t *testing.T) {
 	if line := title(); !strings.Contains(line, "PROXY → AUTO → HK 02") {
 		t.Fatalf("hover lost part of the route: %q", line)
 	}
-	card := ansi.Strip(strings.Join(m.proxyFrame().Node(3, 0, 60).Lines, "\n"))
-	if !strings.Contains(card, "Selector · HK 02") {
-		t.Fatalf("reference card lost its group type or selected leaf: %q", card)
+	card := m.proxyFrame().Node(3, 0, 60)
+	if !strings.HasPrefix(ansi.Strip(card.Lines[1]), "▌ PROXY  Selector") || !strings.HasPrefix(ansi.Strip(card.Lines[2]), "▌ HK 02") {
+		t.Fatalf("reference card lost its group type or selected leaf: %q", card.Lines)
 	}
 }
 

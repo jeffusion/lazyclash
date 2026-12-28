@@ -186,32 +186,28 @@ func (m *Frame) GroupSummary(g controller.Group) (summary string, isMember bool)
 	return path.Names[len(path.Names)-1], true
 }
 
-func (m *Frame) NodeMeta(group, node string) (metadata, currentMember string) {
+func (m *Frame) nodeMeta(group, node string) (groupType, detail string, isMember bool) {
 	if g, ok := m.Reference(group, node); ok {
-		prefix := m.GroupTypeLabel(g.Type) + " · "
-		summary, isMember := m.GroupSummary(g)
-		if isMember {
-			return prefix, summary
-		}
-		return prefix + summary, ""
+		detail, isMember = m.GroupSummary(g)
+		return m.GroupTypeLabel(g.Type), detail, isMember
 	}
 	member, ok := m.member(group, node)
 	if !ok {
 		if _, overriding := m.Snapshot.ProxyMembers[group][node]; !overriding {
 			switch node {
 			case "DIRECT":
-				return "Direct", ""
+				return "", "Direct", false
 			case "REJECT", "REJECT-DROP":
-				return "Reject", ""
+				return "", "Reject", false
 			}
 		}
-		return m.tr("proxies.unknown_type"), ""
+		return "", m.tr("proxies.unknown_type"), false
 	}
-	meta := member.Proxy.Type
+	detail = member.Proxy.Type
 	if member.Proxy.UDP {
-		meta += " · UDP"
+		detail += " · UDP"
 	}
-	return meta, ""
+	return "", detail, false
 }
 func (m *Frame) GroupInMode(name string) bool {
 	return (m.Snapshot.Mode.Actual == "global") == (name == "GLOBAL")

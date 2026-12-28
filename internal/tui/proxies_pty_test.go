@@ -22,6 +22,13 @@ func TestProxiesPTYFixture(t *testing.T) {
 	report := ptyReportPath(t, "PROXIES")
 	b := newProxiesPTYBackend()
 	b.varyDelays = os.Getenv("LAZYCLASH_PROXIES_PTY_RETEST") == "1"
+	switch mode := os.Getenv("LAZYCLASH_PROXIES_PTY_SYNC_DELAY"); mode {
+	case "1":
+		b.delayReport = report
+	case "groups", "nodes":
+		b.probeReport = report
+		b.nodeProbes = mode == "nodes"
+	}
 	if name := os.Getenv("LAZYCLASH_PROXIES_PTY_LONG_NODE"); name != "" {
 		group := &b.snapshot.Groups[0]
 		group.All = append(group.All, name)
@@ -55,6 +62,8 @@ type proxiesPTYBackend struct {
 	maxTests                                        int
 	varyDelays                                      bool
 	selection                                       app.ProxySelection
+	delayReport, probeReport                        string
+	nodeProbes                                      bool
 	delayRequests                                   map[string]int
 	modeWrites                                      []string
 }
@@ -190,8 +199,10 @@ func (b *proxiesPTYBackend) NewProxyDelaySession(ctx context.Context) *app.Proxy
 func (b *proxiesPTYBackend) TestProxyDelay(ctx context.Context, group, node string) (controller.ProxyDelay, error) {
 	b.mu.Lock()
 	b.tests++
+	request := b.tests
 	attempt := 1
-	if b.varyDelays {
+	capture := b.delayReport != "" && group == "PROXY"
+	if b.varyDelays || capture || b.probeReport != "" {
 		if b.delayRequests == nil {
 			b.delayRequests = make(map[string]int)
 		}
@@ -199,6 +210,7 @@ func (b *proxiesPTYBackend) TestProxyDelay(ctx context.Context, group, node stri
 		b.delayRequests[key]++
 		attempt = b.delayRequests[key]
 	}
+	started := len(b.delayRequests)
 	b.activeTests++
 	if b.activeTests > b.maxTests {
 		b.maxTests = b.activeTests
@@ -209,16 +221,49 @@ func (b *proxiesPTYBackend) TestProxyDelay(ctx context.Context, group, node stri
 		b.activeTests--
 		b.mu.Unlock()
 	}()
-	select {
-	case <-ctx.Done():
-		b.mu.Lock()
-		b.canceled++
-		b.mu.Unlock()
-		// Deliberately return a late successful value to verify that canceled
-		// generations cannot publish their results into the current view.
-		time.Sleep(80 * time.Millisecond)
-		return controller.ProxyDelay{State: "success", Delay: 777, Time: time.Now(), URL: "https://www.gstatic.com/generate_204"}, nil
-	case <-time.After(900 * time.Millisecond):
+	if b.probeReport != "" {
+		// Keep each probe running until the driver observes its spinner.
+		// Group tests release a round together, individual tests by request.
+		if err := os.WriteFile(fmt.Sprintf("%s.probe.%d", b.probeReport, request), nil, 0600); err != nil {
+			return controller.ProxyDelay{}, err
+		}
+		release := fmt.Sprintf("%s.%s.%d", b.probeReport, group, attempt)
+		if b.nodeProbes {
+			release = fmt.Sprintf("%s.node.%d", b.probeReport, request)
+		}
+		if err := waitForPTYCapture(ctx, release); err != nil {
+			return controller.ProxyDelay{}, err
+		}
+	} else if capture && attempt <= 2 {
+		// The canceled group must still own its seven execution slots when
+		// the driver retries it. Release each round after its frame is observed.
+		stage := ".running"
+		if attempt == 1 {
+			stage = ".queued"
+			if started == 7 {
+				if err := os.WriteFile(b.delayReport+".probing", nil, 0600); err != nil {
+					return controller.ProxyDelay{}, err
+				}
+			}
+		}
+		if err := waitForPTYCapture(ctx, b.delayReport+stage); err != nil {
+			return controller.ProxyDelay{}, err
+		}
+		if attempt == 1 {
+			return lateProxyDelay(), nil
+		}
+	} else {
+		select {
+		case <-ctx.Done():
+			b.mu.Lock()
+			b.canceled++
+			b.mu.Unlock()
+			// Deliberately return a late successful value to verify that canceled
+			// generations cannot publish their results into the current view.
+			time.Sleep(80 * time.Millisecond)
+			return lateProxyDelay(), nil
+		case <-time.After(900 * time.Millisecond):
+		}
 	}
 	delay := map[string]int{"HK 01": 45, "HK 02": 38, "JP 01": 79, "JP 02": 92, "US 01": 211, "DIRECT": 23}[node]
 	state := "success"
@@ -232,10 +277,14 @@ func (b *proxiesPTYBackend) TestProxyDelay(ctx context.Context, group, node stri
 	} else if delay == 0 {
 		state = "failed"
 	}
-	if state == "success" {
+	if b.varyDelays && state == "success" {
 		delay += attempt - 1
 	}
 	return controller.ProxyDelay{State: state, Delay: delay, Time: time.Now(), URL: "https://www.gstatic.com/generate_204"}, nil
+}
+
+func lateProxyDelay() controller.ProxyDelay {
+	return controller.ProxyDelay{State: "success", Delay: 777, Time: time.Now(), URL: "https://www.gstatic.com/generate_204"}
 }
 
 func (b *proxiesPTYBackend) StreamRuntime(ctx context.Context, emit func(app.RuntimeEvent)) error {

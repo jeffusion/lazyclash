@@ -141,7 +141,11 @@ func TestProxyLatencyGroupDistinguishesWaitingAndStopsOnCancel(t *testing.T) {
 		t.Fatal("cancel did not stop group measurements")
 	}
 	m, cmd = update(m, oldTick)
-	if cmd != nil || visibleProxyReading(t, m, queuedID) != widget.IconTest {
+	if cmd != nil || visibleProxyReading(t, m, queuedID) != "" {
 		t.Fatal("formerly active nodes still animated after group cancellation")
+	}
+	m, _ = update(m, tea.MouseMotionMsg{X: queuedHit.X, Y: queuedHit.Y})
+	if visibleProxyReading(t, m, queuedID) != widget.IconTest {
+		t.Fatal("hover did not restore the test icon after group cancellation")
 	}
 }

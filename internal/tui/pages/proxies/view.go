@@ -168,9 +168,12 @@ func (m *Frame) LayoutBody(width int) BodyLayout {
 
 func (m *Frame) groupRows(gi, width int, grid Grid, indices []int, firstRow, endRow int) layout.Block {
 	b := layout.Block{}
+	indent := theme.Render(strings.Repeat(" ", grid.Indent), theme.Foreground, theme.Background, false)
+	gap := theme.Render(strings.Repeat(" ", ColumnGap), theme.Foreground, theme.Background, false)
+	paintGap := m.paintRowGap(grid)
 	for row := firstRow; row < endRow; row++ {
 		first := row * grid.Columns
-		if row > firstRow {
+		if row > firstRow && !paintGap {
 			for range grid.RowGap {
 				b.Blank()
 			}
@@ -182,20 +185,23 @@ func (m *Frame) groupRows(gi, width int, grid Grid, indices []int, firstRow, end
 				aboveRows += grid.headerGap()
 			}
 		}
-		var cells []layout.Block
+		cells := make([]layout.Block, 0, grid.Columns)
+		extendBottom := paintGap && first+grid.Columns < len(indices)
 		for c := 0; c < grid.Columns && first+c < len(indices); c++ {
-			cells = append(cells, m.Node(gi, indices[first+c], grid.CardWidth))
+			cells = append(cells, m.node(gi, indices[first+c], grid.CardWidth, extendBottom))
 		}
 		rowY := len(b.Lines)
+		parts := make([]string, 1, 2*len(cells))
+		parts[0] = indent
 		for y := range cells[0].Lines {
-			line := theme.Render(strings.Repeat(" ", grid.Indent), theme.Foreground, theme.Background, false)
+			parts = parts[:1]
 			for c, cell := range cells {
 				if c > 0 {
-					line += theme.Render(strings.Repeat(" ", ColumnGap), theme.Foreground, theme.Background, false)
+					parts = append(parts, gap)
 				}
-				line += cell.Lines[y]
+				parts = append(parts, cell.Lines[y])
 			}
-			b.Lines = append(b.Lines, layout.Crop(line, width))
+			b.Lines = append(b.Lines, layout.Crop(strings.Join(parts, ""), width))
 		}
 		for c, cell := range cells {
 			for _, hit := range cell.Targets {

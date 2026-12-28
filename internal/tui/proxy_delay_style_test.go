@@ -82,7 +82,7 @@ func TestProxiesDelayInteractionStylePreservesStateAndGeometry(t *testing.T) {
 					}
 					const width = 50
 					wantX := width - 2 - ansi.StringWidth(label)
-					for _, interaction := range []string{"none", "card-hover", "delay-hover", "delay-focus"} {
+					for _, interaction := range []string{"none", "card-hover", "delay-hover", "card-focus", "delay-focus", "mouse-selection"} {
 						t.Run(interaction, func(t *testing.T) {
 							current := m
 							switch interaction {
@@ -90,8 +90,13 @@ func TestProxiesDelayInteractionStylePreservesStateAndGeometry(t *testing.T) {
 								current.hover = "node.0.1"
 							case "delay-hover":
 								current.hover = "proxies.delay.0.1"
+							case "card-focus":
+								current.focus = "node.0.1"
 							case "delay-focus":
 								current.focus = "proxies.delay.0.1"
+							case "mouse-selection":
+								current.focus = "node.0.1"
+								current.pagePointer = widget.PointerFocus(current.focus)
 							}
 							card := current.proxyFrame().Node(0, 1, width)
 							var slot layout.Region
@@ -131,13 +136,19 @@ func TestProxiesDelayInteractionStylePreservesStateAndGeometry(t *testing.T) {
 								t.Fatalf("Shadowsocks protocol label: got %+v, want style %+v", first, wantMeta)
 							}
 							plain := ansi.Strip(line)
-							if ansi.StringWidth(plain) != width || ansi.Cut(plain, wantX-1, width) != " "+label+"  " {
+							visible := label
+							if state.name == "untested" && (interaction == "none" || interaction == "mouse-selection") {
+								visible = strings.Repeat(" ", ansi.StringWidth(label))
+							}
+							if ansi.StringWidth(plain) != width || ansi.Cut(plain, wantX-1, width) != " "+visible+"  " {
 								t.Fatalf("delay styling changed card geometry or outside padding: %q", line)
 							}
 							valueRow := uv.NewScreenBuffer(width, 1)
 							uv.NewStyledString(line).Draw(valueRow, valueRow.Bounds())
 							value := valueRow.CellAt(wantX, 0)
-							expectThemeColor(t, "delay foreground", value.Style.Fg, delayColor)
+							if visible == label {
+								expectThemeColor(t, "delay foreground", value.Style.Fg, delayColor)
+							}
 							expectThemeColor(t, "delay background", value.Style.Bg, surface)
 							if bold := value.Style.Attrs&uv.AttrBold != 0; bold != (interaction == "delay-hover" && !state.icon) {
 								t.Fatalf("wrong emphasis for %s under %s", state.name, interaction)
@@ -145,10 +156,11 @@ func TestProxiesDelayInteractionStylePreservesStateAndGeometry(t *testing.T) {
 							expectThemeColor(t, "delay padding", valueRow.CellAt(width-1, 0).Style.Bg, surface)
 							expectThemeColor(t, "outside delay button", valueRow.CellAt(slot.X-1, 0).Style.Bg, surface)
 							focusCell := valueRow.CellAt(1, 0)
-							if (focusCell.Content == widget.IconFocus) != (interaction == "delay-focus") {
+							keyboard := interaction == "card-focus" || interaction == "delay-focus"
+							if (focusCell.Content == widget.IconFocus) != keyboard {
 								t.Fatalf("delay interaction %s painted the wrong focus marker: %q", interaction, focusCell.Content)
 							}
-							if interaction == "delay-focus" {
+							if keyboard {
 								expectThemeColor(t, "delay focus marker", focusCell.Style.Fg, theme.Focus)
 							}
 						})

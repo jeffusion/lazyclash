@@ -95,12 +95,17 @@ func (l BodyLayout) visibleRows(part BodyPart, start, end, inset int) (int, int)
 
 func (m *Frame) PaintBody(body BodyLayout, start, end int) layout.Block {
 	out := layout.Block{Lines: make([]string, end-start)}
+	paintStart := start
+	if m.paintRowGap(body.Grid) {
+		// A viewport can start on the bottom edge of an otherwise hidden row.
+		paintStart--
+	}
 	for _, part := range body.Parts {
 		if len(part.Members) == 0 {
 			out.CopyVisible(part.Block, part.Y, start)
 			continue
 		}
-		first, last := body.visibleRows(part, start, end, 0)
+		first, last := body.visibleRows(part, paintStart, end, 0)
 		if first < last {
 			block := m.groupRows(part.Group, body.Width, body.Grid, part.Members, first, last)
 			out.CopyVisible(block, part.Y+first*body.Grid.stride(), start)
@@ -194,4 +199,61 @@ func (m *Frame) Window() frame.Body {
 	bodyStart := start + len(pinned.Lines)
 	return frame.Body{Block: m.PaintBody(body, bodyStart, end), Pinned: pinned, Start: bodyStart,
 		Total: body.Total, RangeLabel: m.BodyRangeLabel(body, bodyStart, end)}
+}
+
+// HoverAt resolves a point relative to the viewport at the current scroll
+// offset. A pinned group heading takes precedence over the grid behind it.
+func (m Frame) HoverAt(x, y int) string {
+	m.Shape.Decorations = nil
+	// The next input that can change the directory flushes this batch.
+	body := m.WheelGrid
+	if body == nil {
+		body = &BodyLayout{}
+	}
+	if body.Width == 0 {
+		*body = m.LayoutBody(m.BodyWidth)
+	}
+	height, _ := m.viewport()
+	pinned := body.PinnedHeader(m.Scroll, height)
+	if y < len(pinned.Lines) {
+		return targetAt(pinned.Targets, x, y)
+	}
+	return m.bodyTargetAt(*body, x, y+m.Scroll)
+}
+
+func targetAt(targets []layout.Region, x, y int) string {
+	for _, hit := range targets {
+		if hit.Contains(x, y) {
+			return hit.ID
+		}
+	}
+	return ""
+}
+
+// Hit test just the card under the pointer. A wheel event needs its current
+// action regions even if painting the new viewport has been deferred.
+func (m *Frame) bodyTargetAt(body BodyLayout, x, y int) string {
+	grid := body.Grid
+	for i := range body.Parts {
+		part := &body.Parts[i]
+		if len(part.Members) == 0 {
+			if y >= part.Y && y < part.Y+len(part.Block.Lines) {
+				return targetAt(part.Block.Targets, x, y-part.Y)
+			}
+			continue
+		}
+		row, end := body.visibleRows(*part, y, y+1, 0)
+		if row >= end {
+			continue
+		}
+		col := (x - grid.Indent) / (grid.CardWidth + ColumnGap)
+		pos := row*grid.Columns + col
+		if x < grid.Indent || col >= grid.Columns || pos >= len(part.Members) {
+			return ""
+		}
+		left, top := grid.memberPosition(part, pos)
+		node := m.layoutNode(part.Group, part.Members[pos], grid.CardWidth, grid.CardPadding)
+		return targetAt(node.targets(grid.CardWidth), x-left, y-top)
+	}
+	return ""
 }

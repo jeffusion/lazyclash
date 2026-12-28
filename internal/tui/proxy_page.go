@@ -25,12 +25,12 @@ func (m *Model) proxyFrameFor(o dashboardOptions) *proxies.Frame {
 		selector = m.menu.Anchor().ID
 	}
 	return &proxies.Frame{
-		Icons: m.icons(),
+		Icons: m.icons(), ScaledText: m.capabilities.ScaledText(),
 		Model: &m.proxies, Context: m.ctx, Snapshot: m.snapshot, Locale: m.locale,
 		DelayBackend: backend, CoreState: state, CoreEmpty: empty, CoreIdle: m.coreListIdle(), HasCoreEmpty: hasEmpty,
 		Page: m.page, PointerFocus: m.pagePointer, Focus: m.focus, Hover: m.hover, Scroll: m.scroll, Visible: m.targets,
 		Width: m.width, Height: m.height, WideWidth: frame.SidebarMinWidth, BodyWidth: g.Width, BodyTop: g.Y, BodyHeight: g.Height,
-		Shape: m.controlShape(), Theme: m.effectiveTheme(), Dim: m.dashboardDimmed(), Plain: m.lowColor(), Monochrome: m.monochrome(),
+		Shape: m.controlShape(), Theme: m.effectiveTheme(), Dim: m.dimPageControls(), Plain: m.lowColor(), Monochrome: m.monochrome(),
 		Spinner: m.probeSpinner.View(), OpenSelect: selector,
 		SnapshotReady: m.snapshotReady, SnapshotStale: m.listsStale(), Busy: m.busy, Quitting: m.quitting,
 		SidebarOpen: m.sidebarOpen, MenuOpen: m.menu.IsOpen(),

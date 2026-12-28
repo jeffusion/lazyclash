@@ -83,18 +83,23 @@ func TestProxyReferenceCardUsesAPITypeInBothLanguages(t *testing.T) {
 			if kind == "LoadBalance" || kind == "Relay" {
 				summary = tc.distributed
 			}
-			line := m.proxyFrame().Node(0, 0, 50).Lines[m.proxyFrame().CardPadding()+1]
-			if !strings.Contains(ansi.Strip(line), kind+" · "+summary) {
-				t.Fatalf("%s reference card missing %q or its summary: %q", tc.language, kind, ansi.Strip(line))
+			card := m.proxyFrame().Node(0, 0, 50)
+			lines := card.Lines[1:3]
+			if !strings.HasPrefix(ansi.Strip(lines[0]), "▌ AUTO  "+kind) || !strings.HasPrefix(ansi.Strip(lines[1]), "▌ "+summary) {
+				t.Fatalf("%s reference card missing %q or its summary: %q", tc.language, kind, lines)
 			}
-			screen := uv.NewScreenBuffer(50, 1)
-			uv.NewStyledString(line).Draw(screen, screen.Bounds())
+			screen := uv.NewScreenBuffer(50, 2)
+			uv.NewStyledString(strings.Join(lines, "\n")).Draw(screen, screen.Bounds())
 			memberColor := theme.Foreground // The fixture selects this reference card in its parent.
 			if summary == tc.distributed {
 				memberColor = theme.ProxyNodeEmphasizedMeta
 			}
-			expectThemeColor(t, "group type", screen.CellAt(proxies.NodeInset, 0).Style.Fg, theme.ProxyNodeEmphasizedMeta)
-			expectThemeColor(t, "group summary", screen.CellAt(proxies.NodeInset+ansi.StringWidth(kind+" · "), 0).Style.Fg, memberColor)
+			kindCell := screen.CellAt(proxies.NodeInset+len("AUTO  "), 0)
+			if screen.CellAt(proxies.NodeInset, 0).Style.Attrs&uv.AttrBold == 0 || kindCell.Style.Attrs&uv.AttrBold != 0 {
+				t.Fatal("only the group name should be bold")
+			}
+			expectThemeColor(t, "group type", kindCell.Style.Fg, theme.ProxyNodeEmphasizedMeta)
+			expectThemeColor(t, "group summary", screen.CellAt(proxies.NodeInset, 1).Style.Fg, memberColor)
 		}
 	}
 }
@@ -115,7 +120,50 @@ func TestProxyReferenceCardEmphasizesOnlyMemberNames(t *testing.T) {
 		screen := uv.NewScreenBuffer(42, 1)
 		uv.NewStyledString(line).Draw(screen, screen.Bounds())
 		expectThemeColor(t, tc.summary, screen.CellAt(x, 0).Style.Fg, tc.color)
-		expectThemeColor(t, "separator", screen.CellAt(x-2, 0).Style.Fg, theme.Muted)
+		if x != proxies.NodeInset {
+			t.Fatalf("summary %q starts at %d, want group name inset %d", tc.summary, x, proxies.NodeInset)
+		}
+	}
+}
+
+func TestProxyReferenceTitleKeepsTypeAndNameTooltipSeparate(t *testing.T) {
+	m, _ := proxiesModel(t, 80, 24)
+	const name = "香港专线自动选择"
+	m.snapshot.Groups[0].All[0], m.snapshot.Groups[0].Now = name, name
+	m.snapshot.Groups[1].Name = name
+	group := m.snapshot.Proxies["AUTO"]
+	group.Name = name
+	m.snapshot.Proxies[name] = group
+	prepareProxyTestDirectory(&m)
+	for _, tc := range []struct {
+		width        int
+		name, suffix string
+	}{
+		{19, "香港专线自…", ""},
+		{20, "香…", "  URLTest"},
+		{29, "香港专线自动…", "  URLTest"},
+		{40, name, "  URLTest"},
+	} {
+		width := tc.width
+		f := m.proxyFrame()
+		card := f.Node(0, 0, width)
+		plain := ansi.Strip(card.Lines[0])
+		if strings.TrimRight(plain, " ") != "▌ "+tc.name+tc.suffix || ansi.StringWidth(plain) != width {
+			t.Fatalf("unexpected title at %d cells: %q", width, plain)
+		}
+		tip := card.Targets[0].Tooltip
+		if tc.name == name {
+			if tip.Text != "" {
+				t.Fatalf("full name gained a tooltip: %+v", tip)
+			}
+		} else if tip.Text != name || tip.TextAnchor.Min.X != proxies.NodeInset || tip.TextAnchor.Dx() != ansi.StringWidth(tc.name) {
+			t.Fatalf("tooltip should cover only the truncated name at %d cells: %+v", width, tip)
+		}
+		f.Hover = "proxies.reference.0.0"
+		hover := f.Node(0, 0, width)
+		if got := ansi.Strip(hover.Lines[0]); !strings.HasSuffix(got, widget.IconTest+"  ") || ansi.Cut(got, 0, width-5) != ansi.Cut(plain, 0, width-5) {
+			t.Fatalf("hover shifted the title or hid the lightning bolt: %q -> %q", plain, got)
+		}
 	}
 }
 

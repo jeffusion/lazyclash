@@ -105,6 +105,8 @@ func TestProxyGridFitsItsCardEdgesToTerminalSizeAndColors(t *testing.T) {
 		{160, 16, colorprofile.TrueColor, false, 2, 0},
 		{160, 17, colorprofile.TrueColor, false, 2, 1},
 		{160, 35, colorprofile.TrueColor, false, 2, 1},
+		{160, 35, colorprofile.ANSI256, false, 2, 1},
+		{160, 35, colorprofile.ANSI, false, 2, 1},
 		{160, 36, colorprofile.TrueColor, false, 4, 0},
 		{160, 40, colorprofile.ANSI256, false, 4, 0},
 		{160, 40, colorprofile.ANSI, false, 2, 2},
@@ -129,15 +131,23 @@ func TestProxyGridFitsItsCardEdgesToTerminalSizeAndColors(t *testing.T) {
 			if got, want := len(body.Lines), rows*stride-tc.gap; got != want {
 				t.Fatalf("%d rows of cards occupy %d lines, want %d", rows, got, want)
 			}
+			halfGap := tc.gap == 1 && !tc.noColor && tc.profile >= colorprofile.ANSI256
 			for y, line := range body.Lines {
 				plain := ansi.Strip(line)
 				position := y % stride
-				if tc.cardRows == 4 && position == 0 && !strings.Contains(plain, "▄") ||
-					tc.cardRows == 4 && position == 3 && !strings.Contains(plain, "▀") ||
-					tc.cardRows == 2 && strings.ContainsAny(plain, "▄▀▗▝") {
+				switch {
+				case tc.cardRows == 4 && position == 0:
+					if !strings.Contains(plain, "▄") {
+						t.Fatalf("missing half-row top edge at row %d: %q", y, plain)
+					}
+				case tc.cardRows == 4 && position == 3, halfGap && position == tc.cardRows:
+					if !strings.Contains(plain, "▀") {
+						t.Fatalf("missing half-row bottom edge at row %d: %q", y, plain)
+					}
+				case strings.ContainsAny(plain, "▄▀▗▝▘"):
 					t.Fatalf("unexpected card edge at row %d: %q", y, plain)
 				}
-				if blank := strings.TrimSpace(plain) == ""; blank != (position >= tc.cardRows) {
+				if blank := strings.TrimSpace(plain) == ""; blank != (position >= tc.cardRows && !halfGap) {
 					t.Fatalf("unexpected grid spacing at row %d: %q", y, plain)
 				}
 				if position >= tc.cardRows {
@@ -152,7 +162,7 @@ func TestProxyGridFitsItsCardEdgesToTerminalSizeAndColors(t *testing.T) {
 	}
 }
 
-func TestProxyCardsCenterBothTextRowsAndAlignTheSelectedRail(t *testing.T) {
+func TestProxyCardsAlignHalfColumnRail(t *testing.T) {
 	for _, tc := range []struct {
 		name, surface, meta string
 		selected, hover     bool
@@ -200,11 +210,11 @@ func TestProxyCardsCenterBothTextRowsAndAlignTheSelectedRail(t *testing.T) {
 			for y, glyph := range []string{"▗", "▌", "▌", "▝"} {
 				fg, background := theme.Accent, theme.Background
 				if glyph == "▌" {
-					fg, background = theme.Background, theme.Accent // the accent fills the right half of the cell
+					fg, background = background, fg
 				}
 				got := screen.CellAt(0, y)
 				if got.Content != glyph || !got.Style.Equal(&uv.Style{Fg: lipgloss.Color(fg), Bg: lipgloss.Color(background)}) {
-					t.Fatalf("half-cell rail differs on row %d: %+v", y, got)
+					t.Fatalf("text rail differs on row %d: %+v", y, got)
 				}
 			}
 		})
@@ -213,11 +223,12 @@ func TestProxyCardsCenterBothTextRowsAndAlignTheSelectedRail(t *testing.T) {
 
 func TestProxyNetworkDialogClearsCardEdgesWithoutReflow(t *testing.T) {
 	m, _ := proxiesModel(t, 160, 40)
+	m.updateTerminalCapabilities(tea.EnvMsg{"TERM=xterm-256color"})
 	width := dashboardBodyWidth(m.dashboardOptions())
 	grid := m.proxyFrame().Grid(width)
 	total := m.total
 	before := m.proxyFrame().Node(0, 0, grid.CardWidth)
-	if len(before.Lines) != 4 || !strings.Contains(m.screen, "▄") || !strings.Contains(m.screen, "▗") {
+	if len(before.Lines) != 4 || !strings.Contains(m.screen, "▗") || !strings.Contains(m.screen, "▝") {
 		t.Fatal("rich grid fixture lost its visible card edges")
 	}
 
@@ -236,7 +247,7 @@ func TestProxyNetworkDialogClearsCardEdgesWithoutReflow(t *testing.T) {
 		}
 	}
 	m, _ = update(m, special(tea.KeyEscape))
-	if m.downloads.Open || !strings.Contains(m.screen, "▄") || !strings.Contains(m.screen, "▗") || m.total != total {
+	if m.downloads.Open || !strings.Contains(m.screen, "▗") || !strings.Contains(m.screen, "▝") || m.total != total {
 		t.Fatal("closing network settings did not restore the card edges in place")
 	}
 }
