@@ -50,14 +50,14 @@ initial = ready()
 assert initial['Service']['LingerKnown'] and initial['Service']['Linger']
 assert initial['Desired']['running'] and initial['Capabilities']['scope'] == 'user'
 capabilities = initial['Capabilities']
-assert capabilities['tun']['supported'] and capabilities['tun_scope'] == 'uid'
+assert capabilities['tun']['supported'] and capabilities['tun_scope'] == 'host'
 assert capabilities['tun_live_switch'] and not capabilities['tun_authorized']
 lp('tun', 'on', '--scope', 'host', '--confirm-host', success=False)
-lp('tun', 'on', '--scope', 'uid', '--confirm-uid', success=False)
+lp('tun', 'on', '--scope', 'host', success=False)
 refused = ready()
 assert not refused['TUN'] and not refused['TUNActual']
 assert refused['Service']['PID'] == initial['Service']['PID']
-print('User TUN requires an explicit UID grant and cannot adopt host scope')
+print('Host TUN requires an explicit grant and refuses unapproved activation without disturbing the proxy')
 
 # Observe an already-running service from a controlling terminal; an actual
 # terminal hangup must not kill the process in systemd's service cgroup.

@@ -1,4 +1,4 @@
-"""Exercise the pre-ready probe without signaling a real process."""
+"""Exercise built-in acceptance checks without changing a real launch or grant."""
 import importlib.util
 import os
 from pathlib import Path
@@ -10,6 +10,73 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("builtin_e2e", Path(__file__).with_name("builtin-e2e.py"))
 builtin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builtin)
+
+
+class GrantTests(unittest.TestCase):
+    def test_reopen_uses_current_off_switch_after_overview_refresh(self):
+        clicks = []
+        def wait_for(title, **kwargs):
+            if len(clicks) == 1:
+                raise AssertionError("first click missed after redraw")
+            self.assertIn(title, ("Authorize TUN", "sudo"))
+        screen = SimpleNamespace(
+            text=lambda: "Enter Review enabling TUN",
+            setting_control=lambda *_: (10, 14 + len(clicks)))
+        terminal = SimpleNamespace(screen=screen, closed=False, settle=lambda: None,
+                                   click=lambda x, y: clicks.append((x, y)), wait=wait_for)
+        builtin.scopes.open_tun_confirmation(terminal, user=True)
+        self.assertEqual(clicks, [(10, 14), (10, 15)])
+
+    def test_grant_waits_for_verified_network_and_current_permission(self):
+        observations = [
+            {"Service": {"Active": active}, "TUN": desired, "TUNActual": actual,
+             "Capabilities": {"tun_authorized": authorized}}
+            for active, desired, actual, authorized in (
+                (False, True, True, True), (True, False, True, True),
+                (True, True, None, True), (True, True, False, True),
+                (True, True, True, False), (True, True, True, True),
+            )
+        ]
+        instance = SimpleNamespace(status=lambda: observations.pop(0))
+        terminal = SimpleNamespace(wait_until=lambda *a, **kw: None,
+                                   wait=lambda *a, **kw: None, wait_absent=lambda *a, **kw: None)
+        with patch.object(Path, "exists", side_effect=[False] + [True] * len(observations)), \
+                patch.object(builtin.scopes.time, "sleep"):
+            builtin.scopes.wait_tun_grant(instance, terminal)
+        self.assertFalse(observations)
+
+
+class CandidateCapabilityTests(unittest.TestCase):
+    def test_only_the_approved_new_inode_may_lose_its_capability(self):
+        original = SimpleNamespace(st_dev=5, st_ino=1)
+        receipt = SimpleNamespace(read_bytes=lambda: b'{"sha256":"approved"}')
+        for uid, links, ino, digest, capability, valid in (
+                (0, 1, 1, "approved", b"admin", False),
+                (1, 1, 2, "approved", b"admin", False),
+                (0, 2, 2, "approved", b"admin", False),
+                (0, 1, 2, "other", b"admin", False),
+                (0, 1, 2, "approved", b"extra", False),
+                (0, 1, 2, "approved", b"admin", True)):
+            candidate = SimpleNamespace(st_dev=5, st_ino=ino, st_uid=uid, st_nlink=links)
+            fd = os.open(os.devnull, os.O_RDONLY)
+            with self.subTest(candidate=candidate, digest=digest, capability=capability), \
+                    patch.object(os, "open", return_value=fd), \
+                    patch.object(os, "fstat", return_value=candidate), \
+                    patch.object(os, "getxattr", create=True, return_value=capability), \
+                    patch.object(os, "removexattr", create=True) as remove:
+                args = ("fixture", receipt, original, digest, b"admin")
+                if valid:
+                    self.assertTrue(builtin.withdraw_test_capability(*args))
+                    remove.assert_called_once_with(fd, "security.capability")
+                elif ino == 1:
+                    self.assertFalse(builtin.withdraw_test_capability(*args))
+                else:
+                    with self.assertRaises(AssertionError):
+                        builtin.withdraw_test_capability(*args)
+                if not valid:
+                    remove.assert_not_called()
+            with self.assertRaises(OSError):
+                os.fstat(fd)
 
 
 class ActivatingCoreTests(unittest.TestCase):
@@ -32,15 +99,14 @@ class ActivatingCoreTests(unittest.TestCase):
         with patch.object(os, "pidfd_open", create=True, side_effect=ProcessLookupError):
             self.assertFalse(self.probe())
 
-    def test_missing_claim_is_still_an_error_and_resumes_the_process(self):
+    def test_pre_ready_core_is_signaled_before_a_claim_exists(self):
         fd = os.open(os.devnull, os.O_RDONLY)
         with patch.object(os, "pidfd_open", create=True, return_value=fd), \
                 patch.object(Path, "readlink", return_value=Path("/test/mihomo")), \
                 patch.object(Path, "glob", return_value=[]), \
                 patch.object(signal, "pidfd_send_signal", create=True) as send:
-            with self.assertRaises(AssertionError):
-                self.probe()
-            self.assertEqual([c.args[1] for c in send.call_args_list], [signal.SIGSTOP, signal.SIGCONT])
+            self.assertTrue(self.probe())
+            self.assertEqual([c.args[1] for c in send.call_args_list], [signal.SIGSTOP, signal.SIGKILL, signal.SIGCONT])
 
 
 class BuiltinGenerationTests(unittest.TestCase):

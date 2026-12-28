@@ -494,21 +494,26 @@ class Terminal:
         # inspecting old input frames, especially with notifications present.
         self.wait(os.fsdecode(source)[-16:])
         self.settle()
-        # The local source shortcut focuses the path input. Follow real Tab
-        # navigation so the viewport reveals the focused installation action.
-        for _ in range(16):
+        # A nonempty path adds a clear-input button before Install.
+        # Wait for the specific next control. A partial redraw or a tooltip
+        # must not queue another Tab that overshoots the install action.
+        install = re.compile(r"›\s*(?:\[\s*)?Install from file(?:\s*\])?(?=\s{2,}|$)", re.MULTILINE)
+        self.key(b"\t")
+        self.wait_until(lambda: install.search(self.screen.text()) or
+                        re.search(r"›\s*[x×]\s*\]", self.screen.text()) or
+                        "Clear input" in self.screen.text(),
+                        "Local path did not advance to the next control", timeout=20)
+        if not install.search(self.screen.text()):
             self.key(b"\t")
-            self.settle()
-            if re.search(r"›\s*(?:\[\s*)?Install from file(?:\s*\])?(?=\s{2,}|$)", self.screen.text(), re.MULTILINE):
-                return
-        raise AssertionError("Local installation action is not keyboard accessible\n" + self.screen.text())
+        self.wait_until(lambda: install.search(self.screen.text()),
+                        "Local installation action is not keyboard accessible", timeout=20)
 
     def exit(self, key=b"q"):
         self.send(key)
         self.wait_exit()
 
-    def wait_exit(self, expected=0):
-        end = time.monotonic() + 15
+    def wait_exit(self, expected=0, *, timeout=15):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             self.read()
             got, status = os.waitpid(self.pid, os.WNOHANG)
@@ -518,7 +523,7 @@ class Terminal:
                 if code != expected:
                     raise AssertionError(f"TUI exited with {code}, expected {expected}")
                 return
-        raise AssertionError("TUI failed to exit and clean up within 15 seconds")
+        raise AssertionError(f"PTY command failed to exit and clean up within {timeout} seconds")
 
     def cleanup(self):
         # The PTY child created its own session. Also reap any of its children

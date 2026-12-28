@@ -60,6 +60,7 @@ while IFS=$'\t' read -r package source_dir; do
 done < "$host_stage/packages"
 COPYFILE_DISABLE=1 tar -cf - -C "$host_stage" src | orb -m "$vm" tar -xf - -C "$linux_stage"
 
+failed=()
 index=0
 while IFS=$'\t' read -r package source_dir <&3; do
   index=$((index + 1))
@@ -70,8 +71,14 @@ while IFS=$'\t' read -r package source_dir <&3; do
     orb -m "$vm" sh -c 'umask 077; cat > "$1"; chmod 700 "$1"' sh "$linux_stage/$index.test" < "$testbin"
     printf 'Run in Linux VM: %s\n' "$package"
     # Allow the full TUI layout matrix to finish on the dedicated Linux VM.
-    orb -m "$vm" -w "$linux_stage/src/$package" env LAZYCLASH_TEST_SHELL_BINARY="$shell_binary" \
-      "$linux_stage/$index.test" -test.v -test.timeout=15m </dev/null
+    if ! orb -m "$vm" -w "$linux_stage/src/$package" env LAZYCLASH_TEST_SHELL_BINARY="$shell_binary" \
+      "$linux_stage/$index.test" -test.v -test.timeout="${LAZYCLASH_VM_TEST_TIMEOUT:-15m}" </dev/null; then
+      failed+=("$package")
+    fi
   fi
 done 3< "$host_stage/packages"
+if ((${#failed[@]})); then
+  printf 'Failed Linux test packages: %s\n' "${failed[*]}" >&2
+  exit 1
+fi
 printf 'Actual Linux test execution passed (%s, %s).\n' "$vm" "$goarch"

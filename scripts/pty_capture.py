@@ -77,10 +77,10 @@ def png(screen, path, font_path, cjk_path, size):
             if 0x2800 <= ord(text[0]) <= 0x28FF:
                 dots = ord(text[0]) - 0x2800
                 radius = max(1, cell_w // 10)
-                for bit, (column, row) in enumerate(((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))):
+                for bit, (column, dot_row) in enumerate(((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))):
                     if dots & (1 << bit):
                         center_x = left + round(cell_w * (column + 1) / 3)
-                        center_y = top + round(cell_h * (row + 1) / 5)
+                        center_y = top + round(cell_h * (dot_row + 1) / 5)
                         draw.ellipse((center_x - radius, center_y - radius, center_x + radius, center_y + radius), fill=fg)
             elif text in "│─┌┐└┘├┤┬┴┼":
                 center_x, center_y = left + cell_w // 2, top + cell_h // 2

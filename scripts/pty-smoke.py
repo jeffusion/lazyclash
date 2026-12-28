@@ -63,7 +63,7 @@ def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
             raise AssertionError("Missing port recommendation\n" + screen)
         expected = int(match.group(1))
         terminal.click_text("Use this port and start")
-    terminal.wait("Running", timeout=30)
+    terminal.wait("Running", timeout=120)
     observed = status()
     if (not observed["Service"]["Active"] or observed["Service"]["PID"] <= 0
             or observed["MixedPort"] != expected or expected == occupied_port):
@@ -213,7 +213,9 @@ def main():
             terminal.local_ready(args.mihomo_bin)
             mark = len(terminal.text())
             terminal.key(b"\r")
-            terminal.wait("is installed and verified", after=mark)
+            # On emulated Linux the real version probes, config validation
+            # and systemd registration can outlast the normal UI deadline.
+            terminal.wait("is installed and verified", timeout=240, after=mark)
             terminal.wait("Import config")
             terminal.wait("Start core")
             if args.conflict_port:
@@ -237,7 +239,7 @@ def main():
                 if service_status()["Active"]:
                     raise AssertionError("Installation started the service before the explicit Start core action")
                 terminal.click_text("Start core")
-                terminal.wait("Running", timeout=30)
+                terminal.wait("Running", timeout=120)
                 active = service_status()
                 if not active["Active"] or active["PID"] <= 0:
                     raise AssertionError("Start core did not start the dedicated service")

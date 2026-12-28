@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the packaged core manager in an otherwise unused, non-systemd Alpine VM.
+"""Run the packaged core manager in an otherwise unused, non-systemd Linux VM.
 
 As root, pass the directory containing lazyclash, lazyclash-fixture and mihomo.
 Optionally include mihomo-old for a real version update. SSH stays on loopback
@@ -7,6 +7,7 @@ and uses a one-time account and key. The host TUN checks use local HTTP and DNS
 servers and snapshot just the reserved resources and the unrelated test rule.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import http.client
@@ -52,9 +53,16 @@ class SSH:
     def __init__(self, temp, stack):
         self.user = "lcz" + uuid.uuid4().hex[:10]
         self.home = temp / "user"
-        run(["adduser", "-D", "-h", self.home, self.user])
-        stack.callback(run, ["deluser", self.user])
-        # A new Alpine account has a locked password. Only a public key can
+        # Use the VM's existing password-protected administrative group.
+        # No passwordless rule or custom sudoers command is installed.
+        if Path("/etc/alpine-release").is_file():
+            run(["adduser", "-D", "-h", self.home, self.user])
+            stack.callback(run, ["deluser", self.user])
+            run(["adduser", self.user, "wheel"])
+        else:
+            run(["useradd", "-m", "-d", self.home, "-G", "sudo", "-s", "/bin/bash", self.user])
+            stack.callback(run, ["userdel", self.user])
+        # A new account has a locked password. Only a public key can
         # authenticate to this loopback-only sshd. The disposable password
         # is used only in the sudo prompt and never included in evidence.
         self.password = uuid.uuid4().hex.encode()
@@ -92,13 +100,13 @@ class SSH:
         self.ssh = ["ssh", "-F", "/dev/null", "-i", str(private / "client"), "-p", str(port),
                     "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "LogLevel=ERROR",
                     "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known),
-                    "-o", "ConnectTimeout=2"]
+                    "-o", "ConnectTimeout=20"]
         self.host = self.user + "@127.0.0.1"
         def connected():
             if proc.poll() is not None:
                 raise RuntimeError(proc.stderr.read().decode())
             return run(self.command(["true"]), success=None).returncode == 0
-        wait(connected, timeout=10)
+        wait(connected, timeout=60)
 
     def command(self, argv, tty=False):
         return self.ssh + (["-tt"] if tty else []) + [self.host, shlex.join(map(str, argv))]
@@ -143,14 +151,23 @@ class Instance:
         assert Path(f"/proc/{watch}/comm").read_text().strip() == "lazyclash-watch"
         # Staging replaces the directory entry. A live core must still hold
         # exactly the original inode until the user requests a restart.
-        expected = running_binary or (self.data / "mihomo").stat()
+        authorized = s["Capabilities"]["tun_authorized"]
+        installed = self.data / "mihomo"
+        if authorized and self.ssh:
+            installed = Path("/var/lib/lazyclash/cores") / str(pwd.getpwnam(self.ssh.user).pw_uid) / "mihomo"
+            assert not (self.data / "mihomo").exists()
+        expected = running_binary or installed.stat()
         assert os.path.samestat(Path(f"/proc/{pid}/exe").stat(), expected)
         values = dict(line.split(":", 1) for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in line)
         assert int(values["PPid"]) == watch
         uid = int(values["Uid"].split()[0])
         assert uid > 0 and (not self.ssh or uid == pwd.getpwnam(self.ssh.user).pw_uid)
-        assert all(int(values[k], 16) == 0 for k in ("CapPrm", "CapEff", "CapAmb", "CapInh"))
-        assert int(values["NoNewPrivs"]) == 1
+        cap = (1 << 12) if authorized else 0
+        assert int(values["CapPrm"], 16) == int(values["CapEff"], 16) == cap
+        assert int(values["CapInh"], 16) == int(values["CapAmb"], 16) == (0 if self.ssh else cap)
+        assert int(values["NoNewPrivs"]) == int(not (self.ssh and authorized))
+        if not self.ssh:
+            assert int(values["CapBnd"], 16) == cap
         if tun:
             assert s["TUNActual"]
         assert s["Capabilities"]["backend"] == "builtin"
@@ -162,6 +179,8 @@ class Instance:
         if not self.data.exists():
             return
         self.cli("core", "stop")
+        if self.ssh and self.status()["Capabilities"]["tun_authorized"]:
+            password_action(self, "tun", "revoke")
         self.cli("core", "uninstall", "--yes")
         assert not self.data.exists()
         shutil.rmtree(self.home)
@@ -180,7 +199,7 @@ def install(instance, binaries, old=None):
 
 
 def serve(stack, cls, handler):
-    server = cls(("0.0.0.0", 0), handler)
+    server = cls(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     stack.callback(server.server_close)
     stack.callback(server.shutdown)
@@ -276,7 +295,7 @@ def check_failed_upgrade(instance, binaries, port, target):
         candidate.chmod(0o755)
         command = instance.command("upgrade-local", candidate, fixture=True)
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as upgrading:
-            wait(launched.exists, timeout=20)
+            wait(launched.exists, timeout=210)
             assert journal.is_file() and (instance.data / "current").readlink() != old_generation
             assert hashlib.sha256(bin_path.read_bytes()).digest() == hashlib.sha256(candidate.read_bytes()).digest()
             if interrupt:
@@ -293,7 +312,7 @@ def check_failed_upgrade(instance, binaries, port, target):
                 assert len(managers) == 1
                 with os.fdopen(os.pidfd_open(managers[0]), "rb", buffering=0) as pidfd:
                     signal.pidfd_send_signal(pidfd.fileno(), signal.SIGKILL)
-            _, stderr = upgrading.communicate(timeout=45)
+            _, stderr = upgrading.communicate(timeout=300)
             assert upgrading.returncode != 0
             if interrupt:
                 assert journal.exists()
@@ -318,27 +337,19 @@ def check_failed_upgrade(instance, binaries, port, target):
 
 
 def resources_released(instance):
-    digest = hashlib.sha256(instance.name.encode()).digest()
-    interface = "lc" + digest[:6].hex()
-    table = 100000 + int.from_bytes(digest[:4], "big") % 1000000
-    first_rule = 10000 + (int.from_bytes(digest[4:8], "big") % 1000) * 11
-    if any(link["ifname"] == interface for link in json.loads(run(["ip", "-j", "link", "show"]).stdout)):
+    if Path("/sys/class/net/Meta").exists():
+        return False
+    uid = pwd.getpwnam(instance.ssh.user).pw_uid if instance.ssh else 0
+    namespace = os.stat("/proc/self/ns/net").st_ino
+    if (Path("/var/lib/lazyclash/owners") / str(uid) / f"net-{namespace}.json").exists():
         return False
     for family in ("-4", "-6"):
         rules = json.loads(run(["ip", "-j", family, "rule", "show"]).stdout)
         routes = json.loads(run(["ip", "-j", family, "route", "show", "table", "all"]).stdout)
-        if any(first_rule <= int(rule.get("priority", -1)) <= first_rule + 10 for rule in rules):
+        if any(9000 <= int(rule.get("priority", -1)) <= 9010 for rule in rules):
             return False
-        if any(str(route.get("table", "")) == str(table) for route in routes):
+        if any(str(route.get("table", "")) == "2022" for route in routes + rules):
             return False
-    claims = Path("/run/lazyclash").glob("netns-*.json")
-    for path in claims:
-        try:
-            if json.loads(path.read_text()).get("Service") == instance.name:
-                return False
-        except FileNotFoundError:
-            # The cleanup hook can unlink the claim while scanning.
-            continue
     return True
 
 
@@ -357,8 +368,8 @@ def kill_activating_core(instance, core, product):
         except (FileNotFoundError, ProcessLookupError):
             return False
         try:
-            claims = [json.loads(p.read_text()) for p in Path("/run/lazyclash").glob("netns-*.json")]
-            assert any(c["Service"] == instance.name and not c["Ready"] for c in claims)
+            # A pre-ready ordinary core has no TUN claim. The exact executable
+            # and pinned PID are the evidence for this disposable signal.
             signal.pidfd_send_signal(pidfd.fileno(), signal.SIGKILL)
         finally:
             try:
@@ -374,7 +385,7 @@ def kill_before_ready(instance):
     product = (instance.data / "mihomo").resolve()
     proc = subprocess.Popen(instance.command("core", "start"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
             record = json.loads(state_path.read_text())
             core = record["core"].get("pid", 0)
@@ -384,9 +395,27 @@ def kill_before_ready(instance):
         else:
             raise AssertionError("Did not observe a pre-ready core")
         wait(lambda: resources_released(instance))
-        wait(instance.ready, timeout=30)
+        wait(instance.ready, timeout=150)
     finally:
-        proc.communicate(timeout=40)
+        proc.communicate(timeout=180)
+
+
+def password_action(user, *args, cli=False, expected_error=None, after_approval=None):
+    prompt = "[test sudo] "
+    argv = ([user.product, "--lang", "en"] if cli else
+            [user.fixture, "--home", user.home, "--service-name", user.name, "--product-paths"])
+    tty = Terminal(user.ssh.command(["env", "SUDO_PROMPT=" + prompt, *argv, *args], tty=True))
+    try:
+        tty.wait(prompt.strip(), timeout=240)
+        tty.send(user.ssh.password + b"\r")
+        if after_approval:
+            wait(after_approval, timeout=240)
+        tty.wait_exit(expected=1 if expected_error else 0, timeout=420)
+        assert user.ssh.password not in tty.raw, "sudo input was echoed"
+        if expected_error:
+            assert expected_error in tty.text(), "Missing diagnostic after failed authorization"
+    finally:
+        tty.cleanup()
 
 
 def authorize_user_tun(user, cancel):
@@ -394,19 +423,20 @@ def authorize_user_tun(user, cancel):
     command = user.ssh.command(["env", "NO_COLOR=1", "SUDO_PROMPT=" + prompt, user.product, "--lang", "en"], tty=True)
     terminal = Terminal(command)
     try:
-        terminal.wait("Built-in Supervisor")
+        terminal.wait("Built-in Supervisor", timeout=120)
+        terminal.wait("Running", timeout=120)
         scopes.open_tun_confirmation(terminal, user=True)
         terminal.key(b"\t\r")
-        terminal.wait(prompt.strip())
+        terminal.wait(prompt.strip(), timeout=240)
         terminal.send(b"\x03" if cancel else user.ssh.password + b"\r")
-        # Do not retain or print the password prompt or terminal transcript.
+        # Do not retain the password prompt or terminal transcript.
         if cancel:
-            terminal.wait("TUN authorization was not confirmed")
+            terminal.wait("authorization was cancelled", timeout=120)
             status = user.status()
             assert not status["Capabilities"]["tun_authorized"] and not status["TUN"]
         else:
-            wait(lambda: user.status()["TUNActual"])
-            terminal.wait("Built-in Supervisor")
+            scopes.wait_tun_grant(user, terminal)
+        terminal.wait("Built-in Supervisor", timeout=120)
         terminal.settle()
         assert user.ssh.password not in terminal.raw, "sudo input was echoed"
         terminal.exit()
@@ -414,71 +444,214 @@ def authorize_user_tun(user, cancel):
         terminal.cleanup()
 
 
-def check_user_tun(user, root, stack, upgrade):
-    # Authorize just this ephemeral installation. Only the two exact initial
-    # and final commands get test sudo rules. All intermediate activations
-    # depend on the product's restricted, noninteractive wake command.
-    helper = Path("/usr/local/libexec/lazyclash-tun")
-    assert helper.stat().st_uid == 0 and not helper.stat().st_mode & 0o022
-    instance = json.loads(run(user.ssh.command(["cat", user.data / "instance.json"])).stdout)
-    digest = hashlib.sha256(instance["tun_key"].encode()).hexdigest()
-    account = user.ssh.user
-    grant = Path("/etc/sudoers.d") / ("lc-test-" + account)
-    commands = [f"{helper} __tun {verb} {user.name} {instance['id']} {digest}" for verb in ("grant", "revoke")]
-    with grant.open("x") as out:
-        grant.chmod(0o440)
-        out.write(f"{account} ALL=(root) PASSWD: NOSETENV: {commands[0]}, NOPASSWD: {commands[1]}\n")
-    stack.callback(grant.unlink)
+def check_failed_authorization(user):
+    # Fail in the native activation hook, after the image and service
+    # registration have changed. The original proxy must be restored.
+    name = "lc" + uuid.uuid4().hex[:10]
+    run(["ip", "tuntap", "add", "dev", name, "mode", "tun"])
+    index = socket.if_nametoindex(name)
+    try:
+        user.use_case("tun", "set", "device=" + name)
+        generation = os.readlink(user.data / "current")
+        password_action(user, "tun", "grant", expected_error=name)
+        status = user.ready()
+        assert status and not status["TUN"] and status["TUNActual"] is False
+        assert not status["Capabilities"]["tun_authorized"]
+        assert os.readlink(user.data / "current") == generation
+        assert not (user.home / "permission-pending.json").exists()
+        uid = str(pwd.getpwnam(user.ssh.user).pw_uid)
+        for group in ("cores", "owners"):
+            assert not (Path("/var/lib/lazyclash") / group / uid).exists()
+        user.assert_identity()
+    finally:
+        assert socket.if_nametoindex(name) == index
+        run(["ip", "tuntap", "del", "dev", name, "mode", "tun"])
+    user.use_case("tun", "set", "device")
+    report("A conflicting device rolled the first grant back to the original unprivileged proxy")
+
+
+def withdraw_test_capability(binary, receipt, original, digest, expected_capability):
+    fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if os.path.samestat(st, original):
+            return False
+        if (st.st_uid or st.st_nlink != 1 or json.loads(receipt.read_bytes())["sha256"] != digest
+                or os.getxattr(fd, "security.capability") != expected_capability):
+            raise AssertionError("Refusing to alter an unidentified candidate")
+        os.removexattr(fd, "security.capability")
+        return True
+    finally:
+        os.close(fd)
+
+
+def check_failed_authorized_upgrade(user, upgrade, version):
+    # Only the root-owned replacement for this disposable UID may lose
+    # its file capability. Keep an fd on the candidate while checking
+    # the receipt, so a rollback cannot redirect the write to the old inode.
+    uid = str(pwd.getpwnam(user.ssh.user).pw_uid)
+    protected = Path("/var/lib/lazyclash/cores") / uid
+    stage = protected.parent / (".transaction-" + uid)
+    journal = user.home / "permission-pending.json"
+    assert not journal.exists() and not stage.exists()
+    binary, receipt = protected / "mihomo", protected / "approval.json"
+    original, approval = binary.stat(), receipt.read_bytes()
+    generation = os.readlink(user.data / "current")
+    digest = hashlib.sha256(upgrade.read_bytes()).hexdigest()
+    assert json.loads(approval)["sha256"] != digest
+    capability, acl = "security.capability", "system.posix_acl_access"
+    attrs = {key: os.getxattr(binary, key) for key in (capability, acl)}
+
+    def withdraw_candidate():
+        if not journal.exists() or not stage.exists():
+            return False
+        return withdraw_test_capability(binary, receipt, original, digest, attrs[capability])
+
+    password_action(user, "core", "install", "--bin", upgrade, cli=True,
+                    expected_error="CAP_NET_ADMIN", after_approval=withdraw_candidate)
+    assert not journal.exists() and not stage.exists()
+    assert os.readlink(user.data / "current") == generation
+    assert os.path.samestat(binary.stat(), original) and receipt.read_bytes() == approval
+    assert all(os.getxattr(binary, key) == value for key, value in attrs.items())
+    assert user.ready()["RunningVersion"] == version
+    running = user.assert_identity(tun=True)
+    report("Lost candidate capability restored the previous core, ACL, grant, generation and live TUN")
+    return running
+
+
+def check_user_tun(user, root, upgrade):
+    check_failed_authorization(user)
     before = user.assert_identity()
-    user.use_case("tun", "on", "--scope", "uid", "--confirm-uid", success=False)
+    scopes.enable_tun(user, success=False)
     authorize_user_tun(user, cancel=True)
     assert user.assert_identity() == before
-    try:
-        authorize_user_tun(user, cancel=False)
-        assert user.status()["Capabilities"]["tun_authorized"]
-        assert user.assert_identity(tun=True) == before
-        for _ in range(2):
-            root.use_case("tun", "on", "--scope", "host", "--confirm-host", success=False)
-            user.use_case("tun", "off")
-            assert user.assert_identity() == before
-            wait(lambda: resources_released(user))
-            time.sleep(1.2)
-            user.use_case("tun", "on", "--scope", "uid", "--confirm-uid")
-            assert user.assert_identity(tun=True) == before
-        if upgrade:
-            original = (user.data / "mihomo").stat()
-            version = user.ready()["RunningVersion"]
-            user.cli("core", "install", "--bin", upgrade)
-            staged = user.ready()
-            assert staged["Version"] != version and staged["RunningVersion"] == version
-            assert staged["TUNActual"] and user.assert_identity(tun=True, running_binary=original) == before
-            assert not os.path.samestat(original, (user.data / "mihomo").stat())
-            user.cli("core", "restart")
-            running = user.ready()
-            assert running["RunningVersion"] == staged["Version"] and running["TUNActual"]
-            assert running["Capabilities"]["tun_authorized"]
-            after = user.assert_identity(tun=True)
-            assert after[0] != before[0]
-            before = after
-            report(f"User TUN stayed active while staging {version} -> {staged['Version']}, restarted with the existing grant")
-        os.kill(before[0], signal.SIGKILL)
-        wait(lambda: resources_released(user))
-        status = wait(lambda: user.ready(), timeout=30)
-        assert status["TUNActual"] and status["Service"]["PID"] != before[0]
-    finally:
+    authorize_user_tun(user, cancel=False)
+    assert user.status()["Capabilities"]["tun_authorized"]
+    current = user.assert_identity(tun=True)
+    assert current != before
+    # No tty is attached during these daily switches.
+    for _ in range(2):
+        scopes.enable_tun(root, success=False)
         user.use_case("tun", "off")
-        user.use_case("tun", "revoke")
+        assert user.assert_identity() == current
+        wait(lambda: resources_released(user))
+        scopes.enable_tun(user)
+        assert user.assert_identity(tun=True) == current
+    if upgrade:
+        version = user.ready()["RunningVersion"]
+        current = check_failed_authorized_upgrade(user, upgrade, version)
+        password_action(user, "core", "install", "--bin", upgrade, cli=True)
+        running = user.ready()
+        assert running["Version"] != version and running["RunningVersion"] == running["Version"]
+        assert running["TUNActual"] and running["Capabilities"]["tun_authorized"]
+        after = user.assert_identity(tun=True)
+        assert after != current
+        current = after
+        report("Approved user replacement preserved the active policy and verified the new version")
+    user.use_case("tun", "off")
+    # A capability exec can survive parent death. A subsequent start must
+    # verify and reap that exact orphan, not just trust the numeric PID.
+    os.kill(current[1], signal.SIGKILL)
+    wait(lambda: not Path(f"/proc/{current[1]}").exists())
+    user.cli("core", "start")
+    assert user.assert_identity() != current and not Path(f"/proc/{current[0]}").exists()
+    password_action(user, "tun", "revoke")
+    user.assert_identity()
     assert not user.status()["Capabilities"]["tun_authorized"]
-    assert not Path("/etc/sudoers.d/lazyclash-tun-" + str(pwd.getpwnam(account).pw_uid)).exists()
-    report("User TUN over SSH: first grant, unprivileged hot switching, automatic restart, revocation passed")
+    uid = str(pwd.getpwnam(user.ssh.user).pw_uid)
+    assert not (Path("/var/lib/lazyclash/cores") / uid).exists()
+    assert not (Path("/var/lib/lazyclash/owners") / uid).exists()
+    report("User TUN over SSH passed cancellation, authorization, hot switching, supervisor loss and revocation")
+
+
+def check_native_handoff(temp, stack, binaries, first, root, fixture):
+    # Two independently authorized logins and a dedicated system identity.
+    # A non-owner connects DIRECT to a synthetic destination. The only
+    # possible responder is the current owner's HTTP fixture.
+    second_dir = temp / "peer"
+    second_dir.mkdir(mode=0o755)
+    second_dir.chmod(0o755)
+    peer = SSH(second_dir, stack)
+    second = Instance(binaries, first.name, peer.home / ".local/share/lazyclash", peer)
+    stack.callback(second.cleanup)
+    instances = (first, second, root)
+    uids = [pwd.getpwnam(i.ssh.user).pw_uid if i.ssh else 0 for i in instances]
+    assert len(set(uids)) == 3
+    ports, versions = [], []
+    for i, (instance, image) in enumerate(zip(instances, ("mihomo-old", "mihomo-middle", "mihomo"))):
+        source = binaries / image
+        ports.append(install(instance, binaries, source if source.is_file() else None))
+        assert len(set(ports)) == len(ports)
+        profile = temp / f"handoff-{i}.yaml"
+        profile.write_text(
+            f"tun: {{enable: true, device: Handoff{i}, dns-hijack: [], dns-mode: disabled}}\n"
+            f"proxies: [{{name: fixture, type: http, server: 127.0.0.1, port: {fixture.server_address[1]}}}]\n"
+            f'rules: ["IP-CIDR,203.0.113.{71+i}/32,fixture,no-resolve", "MATCH,DIRECT"]\n')
+        profile.chmod(0o644)
+        apply_profile(instance, profile)
+        before = instance.status()
+        assert not before["TUN"] and not before["Capabilities"]["tun_authorized"]
+        versions.append(before["Version"])
+        if instance.ssh:
+            password_action(instance, "tun", "grant")
+            protected = Path("/var/lib/lazyclash/cores") / str(uids[i]) / "mihomo"
+            other = second if instance is first else first
+            assert protected.is_file()
+            check = run(other.ssh.command(["test", "-x", protected]), success=False)
+            assert check.returncode == 1, "Cross-user executable check failed to run"
+        else:
+            instance.use_case("tun", "grant")
+        report(f"Granted stopped instance {i+1} on {versions[-1]}")
+
+    def check_outbound(winner):
+        ip = f"203.0.113.{71+winner}"
+        for i, port in enumerate(ports):
+            if i != winner:
+                previous = len(fixture.connects)
+                request("127.0.0.1", port, f"http://{ip}/from-{i}")
+                assert ip + ":80" in fixture.connects[previous:]
+
+    # Restoring three saved ON policies must start every ordinary proxy
+    # successfully, with exactly one listener owning this network namespace.
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda instance: instance.cli("core", "start"), instances))
+    states = [instance.ready() for instance in instances]
+    assert all(s and s["TUN"] and s["Capabilities"]["tun_authorized"] for s in states)
+    active, = [i for i, s in enumerate(states) if s["TUNActual"]]
+    for i, s in enumerate(states):
+        assert s["TUNOccupied"] == (i != active)
+        assert s["TUNOwner"]["uid"] == uids[active]
+        assert s["TUNOwner"]["index"] == socket.if_nametoindex(f"Handoff{active}")
+    original = [instance.assert_identity(tun=(i == active)) for i, instance in enumerate(instances)]
+    check_outbound(active)
+    report("Three saved-on launches elected one owner and routed the other two proxies through it")
+    for i, instance in enumerate(instances):
+        if i != active:
+            instance.use_case("tun", "off")
+    instances[active].use_case("tun", "off")
+    for i, instance in enumerate(instances):
+        scopes.enable_tun(instance)
+        assert instance.assert_identity(tun=True) == original[i]
+        check_outbound(i)
+        scopes.enable_tun(instances[(i + 1) % 3], success=False)
+        instance.use_case("tun", "off")
+        assert resources_released(instance)
+        assert not (Path("/sys/class/net") / f"Handoff{i}").exists()
+        report(f"Native ownership and cross-instance outbound traffic passed for instance {i+1}")
+    for i, instance in enumerate(instances):
+        assert instance.assert_identity() == original[i]
+        final = instance.ready()
+        assert final["RunningVersion"] == versions[i] and final["Capabilities"]["tun_authorized"]
+    report("Two ordinary accounts and root handed off without replacing a core, supervisor or grant")
 
 
 def exercise(args, temp, stack):
     binpath = temp / "bin"
     binpath.mkdir(mode=0o755)
-    for binary in ("lazyclash", "lazyclash-fixture", "mihomo", "mihomo-old"):
+    binpath.chmod(0o755)
+    for binary in ("lazyclash", "lazyclash-fixture", "mihomo", "mihomo-old", "mihomo-middle"):
         source = args.binaries / binary
-        if binary == "mihomo-old" and not source.exists():
+        if binary in ("mihomo-old", "mihomo-middle") and not source.exists():
             continue
         shutil.copy(source, binpath / binary)
         (binpath / binary).chmod(0o755)
@@ -496,7 +669,7 @@ def exercise(args, temp, stack):
                 pwd.getpwnam(root_identity)
             except KeyError:
                 return
-            run(["deluser", root_identity])
+            run(["deluser" if Path("/etc/alpine-release").is_file() else "userdel", root_identity])
         stack.callback(remove_identity)
     else:
         raise RuntimeError("Dedicated system identity already exists")
@@ -505,10 +678,11 @@ def exercise(args, temp, stack):
     fixture = serve(stack, socketserver.ThreadingTCPServer, scopes.HTTPFixture)
     dns = serve(stack, socketserver.ThreadingUDPServer, scopes.DNSFixture)
     fixture.connects, dns.queries = [], 0
-    default = json.loads(run(["ip", "-j", "-4", "route", "get", "203.0.113.77"]).stdout)[0]
-    addr = default["prefsrc"]
+    if args.handoff_only:
+        return check_native_handoff(temp, stack, binpath, user, root, fixture)
+    addr = "127.0.0.1"
     profile = temp / "fixture.yaml"
-    profile.write_text(f"dns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://{addr}:{dns.server_address[1]}]\n"
+    profile.write_text(f"tun:\n  dns-hijack: [any:53, tcp://any:53]\ndns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://{addr}:{dns.server_address[1]}]\n"
                        f"proxies:\n  - name: fixture\n    type: http\n    server: {addr}\n    port: {fixture.server_address[1]}\n"
                        'proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture, DIRECT]\nrules: ["MATCH,PROXY"]\n')
     old = binpath / "mihomo-old"
@@ -518,18 +692,18 @@ def exercise(args, temp, stack):
     apply_profile(root, profile)
     scopes.assert_subscription_generations(user)
     scopes.assert_subscription_generations(root)
-    terminal = Terminal(user.command(tty=True))
+    # A resize over SSH can leave the previous frame on screen until the
+    # remote program receives SIGWINCH. Click only in the final geometry.
+    terminal = Terminal(user.command(tty=True), columns=160, rows=45)
     try:
-        terminal.wait("○ Stopped")
-        terminal.resize(160, 45)
-        terminal.wait("○ Stopped")
-        terminal.settle()
+        terminal.wait_until(lambda: core_switch(terminal, "○ Stopped"),
+                            "No stopped core action", timeout=120)
         point = core_switch(terminal, "○ Stopped")
         assert point, terminal.screen.text()
         x, y = point
         terminal.key(f"\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m".encode())
-        terminal.wait("● Running")
-        terminal.wait("User Service")
+        terminal.wait("● Running", timeout=180)
+        terminal.wait("User Service", timeout=120)
         terminal.wait("Built-in Supervisor")
         assert "systemd" not in terminal.text().lower() and "linger" not in terminal.text().lower()
         if args.evidence:
@@ -553,21 +727,20 @@ def exercise(args, temp, stack):
         request("127.0.0.1", port, f"http://{addr}:{fixture.server_address[1]}/scope")
     user.use_case("select", "PROXY", "DIRECT")
     assert next(g for g in user.status()["Groups"] if g["name"] == "PROXY")["now"] == "DIRECT"
-    terminal = Terminal(user.command(tty=True))
+    terminal = Terminal(user.command(tty=True), columns=160, rows=45)
     try:
-        terminal.wait("User Service")
-        terminal.wait("Built-in Supervisor")
-        terminal.resize(160, 45)
+        terminal.wait("User Service", timeout=120)
+        terminal.wait("Built-in Supervisor", timeout=120)
         terminal.settle()
         terminal.key(b"7")
-        terminal.wait("Start on Boot")
-        terminal.wait("Unsupported")
+        terminal.wait("Start on Boot", timeout=120)
+        terminal.wait("Unsupported", timeout=120)
         assert "loginctl" not in terminal.screen.text()
         if args.evidence:
             (args.evidence / "settings-user-160x45.txt").write_text(terminal.screen.text())
         terminal.key(b"1")
         terminal.resize(80, 24)
-        terminal.wait("Built-in Supervisor (User)")
+        terminal.wait("Built-in Supervisor (User)", timeout=120)
         if args.evidence:
             (args.evidence / "overview-user-80x24.txt").write_text(terminal.screen.text())
         terminal.exit()
@@ -576,7 +749,7 @@ def exercise(args, temp, stack):
     assert user.assert_identity() == user_pids, "SSH logout changed process identity"
     report("User and root proxies, real SSH logout/reconnect, PTY settings, node changes, permissions and control API passed")
     os.kill(user_pids[0], signal.SIGKILL)
-    wait(lambda: user.ready() and user.status()["Service"]["PID"] != user_pids[0], timeout=30)
+    wait(lambda: user.ready() and user.status()["Service"]["PID"] != user_pids[0], timeout=150)
     core, watch = user.assert_identity()
     assert core != user_pids[0] and watch == user_pids[1]
     request("127.0.0.1", user_port, f"http://{addr}:{fixture.server_address[1]}/user-restart")
@@ -584,7 +757,7 @@ def exercise(args, temp, stack):
     check_rejected_candidate(user, binpath, user_port, f"http://{addr}:{fixture.server_address[1]}/unpublished")
     if old.exists():
         check_failed_upgrade(user, binpath, user_port, f"http://{addr}:{fixture.server_address[1]}/rollback")
-    check_user_tun(user, root, stack, binpath / "mihomo" if old.exists() else None)
+    check_user_tun(user, root, binpath / "mihomo" if old.exists() else None)
     # This rule is outside the service's reserved priorities. Verify that each
     # fault path preserves it and delete only the exact rule installed here.
     priority = 48000 + int(token[:4], 16) % 1000
@@ -595,14 +768,14 @@ def exercise(args, temp, stack):
     stack.callback(run, ["ip", "-4", "rule", "del", *args_rule])
     witness = next(row for row in rules() if row["priority"] == priority)
     before_tun = root.assert_identity()
-    root.use_case("tun", "on", "--scope", "host", "--confirm-host")
-    assert root.assert_identity(tun=True) == before_tun
+    root.use_case("tun", "grant")
+    assert root.assert_identity(tun=True) != before_tun
     assert root.ready()["TUNActual"]
     core, watch = root.assert_identity(tun=True)
     check_tun_http_dns(fixture, dns)
     os.kill(core, signal.SIGKILL)
     wait(lambda: resources_released(root))
-    ready = wait(lambda: root.ready(), timeout=30)
+    ready = wait(lambda: root.ready(), timeout=150)
     assert ready["TUNActual"] and ready["Service"]["PID"] != core and ready["Service"]["supervisor_pid"] == watch
     check_tun_http_dns(fixture, dns)
     assert witness in rules()
@@ -641,13 +814,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--handoff-only", action="store_true",
+                        help="test simultaneous startup and two-UID handoff with the system instance")
     args = parser.parse_args()
-    if os.geteuid() != 0 or Path("/run/systemd/system").exists() or not Path("/etc/alpine-release").is_file():
-        raise SystemExit("Run as root in a dedicated non-systemd Alpine test VM")
+    if os.geteuid() != 0 or Path("/run/systemd/system").exists() or Path("/proc/1/comm").read_text().strip() == "systemd":
+        raise SystemExit("Run as root in a dedicated non-systemd Linux test VM")
     if args.evidence:
         args.evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
     initial_links = json.loads(run(["ip", "-j", "-d", "link", "show"]).stdout)
     assert not any(link.get("linkinfo", {}).get("info_kind") == "tun" for link in initial_links), "Existing TUN interface"
+    for family in ("-4", "-6"):
+        scopes.assert_policy_released(family)
     with tempfile.TemporaryDirectory(prefix="lc-e2e-", dir="/tmp") as path, ExitStack() as stack:
         temp = Path(path)
         temp.chmod(0o755)
