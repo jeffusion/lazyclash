@@ -61,7 +61,7 @@ scripts/                 Linux、PTY、打包和端到端验证
 
 `main` 进入 `cli`，无子命令且具备终端时进入 TUI。两种入口直接调用 `app` 的共享用例。配置校验和实例归属由应用用例统一执行。终端框架和翻译资源由表现层使用。[依赖检查](../internal/architecture_test.go) 约束生产包的导入方向。页面可以使用同一页面的子包。跨页面、跨面板操作交给根 TUI 协调。`layout` 和 `theme` 不依赖其他项目包。
 
-`proxy` 提供本机监听端点与公共绕过规则。`shellproxy` 和 `sysproxy` 分别管理 Shell 会话和操作系统代理。Mihomo 节点、代理组及选择协议归 `mihomo/controller`，代理组浏览和延迟测试界面归 `tui/pages/proxies`。
+`proxy` 提供本机监听端点与公共绕过规则。`shellproxy` 和 `sysproxy` 分别管理 Shell 会话和操作系统代理。`sysproxy` 自行核验本地登录，按桌面选择 KConfig 或 GSettings，把接管记录、写入和还原封装在包内。[系统代理设计](desktop-proxy-design.md)介绍选型与限制。Mihomo 节点、代理组及选择协议归 `mihomo/controller`，代理组浏览和延迟测试界面归 `tui/pages/proxies`。
 
 顶层 `upgrade` 和仪表盘的「关于」共用 `app/client_update.go`，由 `selfupdate` 识别客户端来源、验证发行包并替换标准安装路径中的客户端。更新不依赖实例服务。公开的 `on` 和 `off` 操作当前终端。`core` 下的 `start`、`stop`、`restart`、`enable`、`disable`、`install`、`upgrade` 和 `uninstall` 管理当前实例的 Mihomo。只有执行具体操作时才初始化实例，直接运行 `core` 显示该组帮助。`status` 和 `doctor` 保留在顶层。内部服务、Shell 钩子和 TUN 入口保持隐藏。
 
@@ -262,7 +262,7 @@ systemd 从同一次 `systemctl show` 读取 `MainPID`、`ExecMainPID` 和 `Exec
 
 概览、日志和连接页共享同一实时会话。流量历史按真实收帧时间保留最近 60 秒、最多 128 点。切页或打开弹窗后数据继续接收，实例身份变化时拒绝上一进程的迟到结果。[日志](logs.md) · [连接](connections.md)
 
-概览的「代理设置」卡按终端代理、系统代理、TUN 分行显示状态和开关。概览和设置页通过 `internal/networkview` 判断各项能力、当前状态和允许的操作，分别调用已有用例。点击卡片标题右侧箭头进入设置页的「代理设置」。混合端口在「内核配置」的代理端口编辑器中管理，「绕过规则」一次保存公共规则及两组专用规则，终端和桌面分别合并自身的继承项、默认项、公共规则及本端专用规则。概览的订阅、路由、站点测速和出口 IP 各有独立的数据和焦点。导航切页保留各页的有效选择和滚动位置。[设置](settings.md) · [订阅](subscription-design.md) · [代理组](proxies.md)
+概览的「代理设置」卡按终端代理、系统代理、TUN 分行显示状态和开关。概览和设置页通过 `internal/tui/internal/networkview` 判断各项能力、当前状态和允许的操作，分别调用已有用例。点击卡片标题右侧箭头进入设置页的「代理设置」。混合端口在「内核配置」的代理端口编辑器中管理，「绕过规则」一次保存公共规则及两组专用规则，终端和桌面分别合并自身的继承项、默认项、公共规则及本端专用规则。概览的订阅、路由、站点测速和出口 IP 各有独立的数据和焦点。导航切页保留各页的有效选择和滚动位置。[设置](settings.md) · [订阅](subscription-design.md) · [代理组](proxies.md)
 
 根 TUI 按操作和资源归类通知，`notice.Queue` 管理更新、失效和计时。页面在最上层时按页头排布，弹窗打开时放在弹窗上方或右侧。新错误优先，正在查看的卡片保持原位。局部输入错误留在对应控件或弹窗内。[通知](notifications.md) · [模态对话框](tui-modals.md)
 

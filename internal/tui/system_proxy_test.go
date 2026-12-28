@@ -22,6 +22,24 @@ type systemProxyBackend struct {
 	external bool
 }
 
+func TestUnsupportedSystemProxyShowsLocalizedReason(t *testing.T) {
+	for _, lang := range []string{i18n.English, i18n.Chinese} {
+		b := hostTUNBackend()
+		b.snapshot.Capabilities.SystemProxy = app.Capability{Reason: i18n.New(i18n.English).T("diagnostic.systemProxy.policy")}
+		b.snapshot.SystemProxy = app.SystemProxyStatus{Desktop: "GNOME"}
+		m := ready(b)
+		m.locale = i18n.New(lang)
+		doc := modal.Document{Width: 160, Locale: m.locale}
+		actions := m.systemProxyDocument(&doc)
+		m.stopRuntime()
+		text := ansi.Strip(strings.Join(doc.Lines, "\n"))
+		if len(actions) != 1 || actions[0].ID != "ports.cancel" || !strings.Contains(text, "GNOME") ||
+			!strings.Contains(text, m.tr("diagnostic.systemProxy.policy")) || strings.Contains(text, m.tr("bypass.offline")) {
+			t.Fatalf("unavailable proxy (%s) %v\n%s", lang, actions, text)
+		}
+	}
+}
+
 func (b *systemProxyBackend) SetSystemProxy(_ context.Context, enabled bool) error {
 	b.requests = append(b.requests, enabled)
 	s := &b.snapshot.SystemProxy

@@ -1,8 +1,6 @@
 package sysproxy
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bufio"
 	"bytes"
 	"context"
@@ -12,10 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
-	"strconv"
-	"strings"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func plasmaDefaults() snapshot {
@@ -42,57 +39,43 @@ func TestPlasmaProtectsExistingSettings(t *testing.T) {
 			t.Fatalf("unowned value accepted for %s", key)
 		}
 	}
-	j := journal{Original: base, Bypass: []string{"localhost", "127.0.0.1", "::1"}}
+	ep := endpoint{Port: 3000, Bypass: []string{"localhost", "127.0.0.1", "::1"}}
 	want := "office.invalid,localhost,127.0.0.1,::1"
-	if got := plasmaTarget(&j, 3000)["NoProxyFor"].Value; got != want {
+	if got := plasmaTarget(base, ep)["NoProxyFor"].Value; got != want {
 		t.Fatalf("missing original exclusions: %s", got)
 	}
-	j.Original["ReversedException"] = field{"true", true}
-	if got := plasmaTarget(&j, 3000)["NoProxyFor"].Value; got != "localhost,127.0.0.1,::1" {
+	base["ReversedException"] = field{"true", true}
+	if got := plasmaTarget(base, ep)["NoProxyFor"].Value; got != "localhost,127.0.0.1,::1" {
 		t.Fatalf("inverted former allowlist: %s", got)
 	}
 }
 
 func TestPlasmaConfigDirs(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("requires the Linux system configuration directories")
-	}
-	home := t.TempDir()
-	defaults := filepath.Join(home, ".config", "kdedefaults")
-	for _, value := range []string{"", "/etc/xdg", "/etc/xdg/xdg-plasma:/etc/xdg", defaults + ":/etc/xdg"} {
-		if !plasmaConfigDirs(home, value) {
-			t.Fatalf("rejected distribution path %q", value)
+	config := t.TempDir()
+	defaults := filepath.Join(config, "kdedefaults")
+	for _, value := range []string{"", "/etc/xdg", "/etc/xdg/", "/etc/xdg/xdg-plasma:/etc/xdg", defaults + ":/etc/xdg"} {
+		paths, err := plasmaPaths(config, value)
+		if err != nil || paths[len(paths)-1] != filepath.Join(config, "kioslaverc") {
+			t.Fatalf("invalid path %q %v", value, err)
 		}
 	}
-	for _, value := range []string{home, "/etc/xdg/xdg-plasma", home + ":/etc/xdg", "relative:/etc/xdg"} {
-		if plasmaConfigDirs(home, value) {
-			t.Fatalf("accepted substituted search path %q", value)
+	for _, value := range []string{config, "relative:/etc/xdg", config + "/../.config:/etc/xdg"} {
+		if _, err := plasmaPaths(config, value); err == nil {
+			t.Fatalf("accepted %q", value)
 		}
 	}
-	testutil.NoError(t, os.MkdirAll(defaults, 0700))
+	testutil.NoError(t, os.Mkdir(defaults, 0700))
 	testutil.NoError(t, os.WriteFile(filepath.Join(defaults, "kioslaverc"), []byte("[Proxy Settings]\nProxyType=1\n"), 0600))
-	if plasmaConfigDirs(home, "/etc/xdg") || !plasmaConfigDirs(home, defaults+":/etc/xdg") {
-		t.Fatal("a shell could omit Plasma's actual default proxy layer")
+	if _, err := plasmaPaths(config, "/etc/xdg"); err == nil {
+		t.Fatal("ignored defaults")
 	}
 }
 
 func TestPlasmaKConfigTransaction(t *testing.T) {
-	mode := os.Getenv("LAZYCLASH_TEST_DESKTOP_PROXY")
-	if runtime.GOOS != "linux" || (mode != "plasma5" && mode != "plasma6") {
-		t.Skip("requires an explicitly selected Plasma test environment")
-	}
-	version := strings.TrimPrefix(mode, "plasma")
-	unbound := exec.CommandContext(t.Context(), "/usr/bin/python3", "-I", "-S", "-c", kdeHelper, version)
-	unbound.Stdin = strings.NewReader("null")
-	var exit *exec.ExitError
-	if err := unbound.Run(); !errors.As(err, &exit) || exit.ExitCode() != 2 {
-		t.Fatalf("missing Qt lock binding was not rejected: %v", err)
-	}
 	home, defaults := t.TempDir(), t.TempDir()
-	env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_CONFIG_DIRS=" + defaults,
-		"PATH=/usr/bin:/bin", "LC_ALL=C.UTF-8"}
 	local := filepath.Join(home, "kioslaverc")
 	system := filepath.Join(defaults, "kioslaverc")
+	paths := kconfigPaths{system, local}
 	initial := []byte("# user note\n[Other]\nSecret=keep-this-unrelated-value\n\n[Proxy Settings]\nNoProxyFor=office.invalid\n")
 	global := []byte("[Proxy Settings]\nhttpProxy=http://old.invalid 3128\n")
 	write := func(path string, value []byte) {
@@ -103,7 +86,7 @@ func TestPlasmaKConfigTransaction(t *testing.T) {
 	write(system, global)
 	inspect := func() snapshot {
 		t.Helper()
-		observed, err := invokeKConfig(t.Context(), version, env, nil)
+		observed, err := paths.access(t.Context(), nil)
 		testutil.NoError(t, err)
 		return observed
 	}
@@ -111,45 +94,17 @@ func TestPlasmaKConfigTransaction(t *testing.T) {
 	if old["httpProxy"] != (field{"http://old.invalid 3128", false}) || old["NoProxyFor"] != (field{"office.invalid", true}) {
 		t.Fatal("did not distinguish inherited KConfig fields from user overrides")
 	}
-	target := plasmaTarget(&journal{Original: old, Bypass: []string{"localhost"}}, 18001)
-	// A native Qt writer owns the same lock as KConfigIniBackend. Refuse
-	// the entire transaction while another process is working on the file.
-	const holdLock = `
-import importlib, sys
-for name in (("PyQt5","PySide2") if sys.argv[1] == "5" else ("PyQt6","PySide6")):
-    try:
-        lock = importlib.import_module(name + ".QtCore").QLockFile(sys.argv[2])
-        break
-    except ImportError:
-        pass
-assert lock.tryLock()
-print("locked", flush=True)
-input()
-lock.unlock()
-`
-	locker := exec.CommandContext(t.Context(), "/usr/bin/python3", "-I", "-c", holdLock, version, local+".lock")
-	locker.Env = env
-	in, err := locker.StdinPipe()
+	target := plasmaTarget(old, endpoint{18001, []string{"localhost"}})
+	unlock, err := lockKConfig(local + ".lock")
 	testutil.NoError(t, err)
-	out, err := locker.StdoutPipe()
-	testutil.NoError(t, err)
-	testutil.NoError(t, locker.Start())
-	defer in.Close()
-	scan := bufio.NewScanner(out)
-	if !scan.Scan() || scan.Text() != "locked" {
-		t.Fatal("native Qt writer failed to acquire the fixture lock")
+	if _, err := paths.access(t.Context(), &change{old, target}); err != errLocked {
+		t.Fatalf("overwrote a locked KConfig transaction: %v", err)
 	}
-	if _, err := invokeKConfig(t.Context(), version, env, &change{old, target}); err == nil {
-		t.Fatal("overwrote a locked KConfig transaction")
-	}
-	if _, err := in.Write([]byte("\n")); err != nil {
-		t.Fatal(err)
-	}
-	testutil.NoError(t, locker.Wait())
+	unlock()
 	if !reflect.DeepEqual(old, inspect()) {
 		t.Fatal("native lock contention changed the desktop")
 	}
-	if _, err := invokeKConfig(t.Context(), version, env, &change{old, target}); err != nil {
+	if _, err := paths.access(t.Context(), &change{old, target}); err != nil {
 		t.Fatal(err)
 	}
 	if got := inspect(); !reflect.DeepEqual(target, got) {
@@ -157,10 +112,10 @@ lock.unlock()
 	}
 	appliedFile, err := os.Stat(local)
 	testutil.NoError(t, err)
-	if _, err := invokeKConfig(t.Context(), version, env, &change{old, target}); !errors.Is(err, errChanged) {
+	if _, err := paths.access(t.Context(), &change{old, target}); !errors.Is(err, errChanged) {
 		t.Fatalf("accepted obsolete snapshot: %v", err)
 	}
-	if _, err := invokeKConfig(t.Context(), version, env, &change{target, old}); err != nil {
+	if _, err := paths.access(t.Context(), &change{target, old}); err != nil {
 		t.Fatal(err)
 	}
 	restoredFile, err := os.Stat(local)
@@ -173,100 +128,159 @@ lock.unlock()
 	}
 	for _, group := range []string{"Proxy Settings", `Proxy\sSettings`, `Proxy\x20Settings`} {
 		write(system, []byte("["+group+"]\nProxyType[$i]=0\n"))
-		if _, err := invokeKConfig(t.Context(), version, env, nil); !errors.Is(err, errUnavailable) {
+		if _, err := paths.access(t.Context(), nil); !errors.Is(err, errUnavailable) {
 			t.Fatalf("advertised immutable group %q: %v", group, err)
 		}
 	}
 	write(system, global)
 	write(local, []byte("[Proxy\\x20Settings]\nProxyType=1\n"))
-	if _, err := invokeKConfig(t.Context(), version, env, nil); !errors.Is(err, errUnavailable) {
+	if _, err := paths.access(t.Context(), nil); !errors.Is(err, errUnavailable) {
 		t.Fatalf("accepted a user proxy in an escaped group: %v", err)
 	}
 	write(local, initial)
 	testutil.NoError(t, os.Link(local, filepath.Join(home, "linked-kioslaverc")))
-	if _, err := invokeKConfig(t.Context(), version, env, nil); !errors.Is(err, errUnavailable) {
+	if _, err := paths.access(t.Context(), nil); !errors.Is(err, errUnavailable) {
 		t.Fatalf("accepted a linked configuration file: %v", err)
 	}
 }
 
 func TestPlasmaConcurrentEditor(t *testing.T) {
-	mode := os.Getenv("LAZYCLASH_TEST_DESKTOP_PROXY")
-	if runtime.GOOS != "linux" || mode != "plasma5" && mode != "plasma6" {
-		t.Skip("requires an explicitly selected Plasma test environment")
-	}
-	version := strings.TrimPrefix(mode, "plasma")
-	// An audit hook models a non-KConfig editor saving during the last
-	// native read. Keeping the real subprocesses removes timing assumptions.
-	const editDuringRead = `
-import os, sys
-from pathlib import Path
-remaining = int(os.environ["EDIT_AT"])
-def editor(event, args):
-    global remaining
-    if event != "subprocess.Popen" or args[0] != "/usr/bin/kreadconfig" + sys.argv[1]:
-        return
-    remaining -= 1
-    if remaining == 0:
-        path = Path(os.environ["EDIT_FILE"])
-        raw = path.read_bytes() if path.exists() else b""
-        new = path.with_suffix(".external")
-        new.write_bytes(raw + os.environ["EDIT_TEXT"].encode())
-        new.replace(path)
-sys.addaudithook(editor)
-`
-	for _, which := range []string{"read", "inherited", "replace", "identical replacement", "unlink"} {
+	for _, which := range []string{"inherited", "replace", "identical replacement", "unlink"} {
 		t.Run(which, func(t *testing.T) {
-			home, defaults := t.TempDir(), t.TempDir()
-			env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_CONFIG_DIRS=" + defaults, "PATH=/usr/bin:/bin"}
-			path := filepath.Join(home, "kioslaverc")
+			local := filepath.Join(t.TempDir(), "kioslaverc")
+			system := filepath.Join(t.TempDir(), "kioslaverc")
+			paths := kconfigPaths{system, local}
 			if which != "unlink" {
-				testutil.NoError(t, os.WriteFile(path, []byte("[Proxy Settings]\nProxyType=0\n"), 0600))
+				testutil.NoError(t, os.WriteFile(local, []byte("[Proxy Settings]\nProxyType=0\n"), 0600))
 			}
-			old, err := invokeKConfig(t.Context(), version, env, nil)
+			original, err := paths.read()
 			testutil.NoError(t, err)
-			target := plasmaTarget(&journal{Original: old, Bypass: []string{"localhost"}}, 18133)
-			var c *change
-			at := len(plasmaKeys)
-			edit := "[Unrelated]\nNote=preserve\n"
+			target := plasmaTarget(original.settings, endpoint{18133, []string{"localhost"}})
+			if which == "unlink" {
+				testutil.NoError(t, original.publish(t.Context(), target))
+				target = original.settings
+			}
+			before, err := paths.read()
+			testutil.NoError(t, err)
+			path := local
+			edit := "[Other]\nNote=preserve\n"
 			switch which {
 			case "inherited":
-				path = filepath.Join(defaults, "kioslaverc")
+				path = system
 				edit = "[Proxy Settings]\nProxyType[$i]=0\n"
-			case "replace", "identical replacement":
-				c = &change{old, target}
-				at *= 2 // commit-time read, after staging
-				if which == "identical replacement" {
-					edit = ""
-				}
-			case "unlink":
-				if _, err := invokeKConfig(t.Context(), version, env, &change{old, target}); err != nil {
-					t.Fatal(err)
-				}
-				c = &change{target, old}
-				at *= 2
+			case "identical replacement":
+				edit = ""
 			}
-			raw, err := os.ReadFile(path)
+			data, err := os.ReadFile(path)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
 			}
-			env = append(env, "EDIT_AT="+strconv.Itoa(at), "EDIT_FILE="+path, "EDIT_TEXT="+edit)
-			_, err = runSettingsHelper(t.Context(), editDuringRead+kdeHelper, version, env, c, "commit failed")
-			if !errors.Is(err, errChanged) {
-				t.Fatalf("concurrent edit did not invalidate the operation: %v", err)
+			data = append(data, edit...)
+			testutil.NoError(t, os.WriteFile(path+".external", data, 0600))
+			testutil.NoError(t, os.Rename(path+".external", path))
+			if err := before.publish(t.Context(), target); !errors.Is(err, errChanged) {
+				t.Fatalf("did not detect concurrent edit: %v", err)
 			}
-			if got, err := os.ReadFile(path); err != nil || string(got) != string(raw)+edit {
-				t.Fatal("concurrent editor's file was replaced or removed")
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+				t.Fatal("external file was replaced or removed")
 			}
 		})
 	}
 }
 
-func TestPlasmaFileRestoration(t *testing.T) {
-	mode := os.Getenv("LAZYCLASH_TEST_DESKTOP_PROXY")
-	if runtime.GOOS != "linux" || mode != "plasma5" && mode != "plasma6" {
-		t.Skip("requires an explicitly selected Plasma test environment")
+func TestPlasmaRejectsAmbiguousOrUnsafeFiles(t *testing.T) {
+	for _, data := range []string{
+		"[$i]\n[Proxy Settings]\n",
+		"[Proxy Settings][$i]\n",
+		"[Proxy Settings]\nProxyType[$i]=0\n",
+	} {
+		if _, err := parseKConfig([]byte(data)); err != errKiosk {
+			t.Errorf("missing policy diagnostic for %q: %v", data, err)
+		}
 	}
-	version := strings.TrimPrefix(mode, "plasma")
+	for _, data := range []string{
+		"[Proxy Settings]\nProxyType=0\nProxyType=1\n",
+		"[Proxy Settings]\n[Proxy Settings]\n",
+		"[Other]\nhttpProxy=elsewhere\n",
+		"[Proxy Settings]\nhttpProxy[$e]=$PROXY\n",
+		"[Proxy Settings]\nProxyType[de]=1\n",
+		"[Proxy Settings]\nProxyType[$d]\n",
+		"[Proxy Settings]\nNoProxyFor=first\\nsecond\n",
+		"[Proxy Settings]\nProxyType=0\x00\n",
+	} {
+		if _, err := parseKConfig([]byte(data)); err != errKFormat {
+			t.Errorf("accepted ambiguous KConfig %q: %v", data, err)
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kioslaverc")
+	other := filepath.Join(dir, "elsewhere")
+	testutil.NoError(t, os.WriteFile(other, []byte("external"), 0600))
+	testutil.NoError(t, os.Symlink(other, path))
+	paths := kconfigPaths{path}
+	if _, err := paths.read(); err != errKConfig {
+		t.Fatalf("followed a symlink: %v", err)
+	}
+	testutil.NoError(t, os.Remove(path))
+	testutil.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("#"), maxKConfigSize+1), 0600))
+	if _, err := paths.read(); err != errKConfig {
+		t.Fatalf("accepted oversized file: %v", err)
+	}
+}
+
+func TestPlasmaLockRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kioslaverc.lock")
+	testutil.NoError(t, os.WriteFile(path, []byte("not our lock\n"), 0600))
+	if _, err := lockKConfig(path); err != errLocked {
+		t.Fatalf("reclaimed another writer's lock: %v", err)
+	}
+	testutil.NoError(t, os.Remove(path))
+	unlock, err := lockKConfig(path)
+	testutil.NoError(t, err)
+	meta, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	unlock()
+	// Recreate the metadata of a crashed process without its flock.
+	testutil.NoError(t, os.WriteFile(path, meta, 0600))
+	unlock, err = lockKConfig(path)
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.Remove(path))
+	testutil.NoError(t, os.WriteFile(path, []byte("replacement\n"), 0600))
+	unlock()
+	if data, err := os.ReadFile(path); err != nil || string(data) != "replacement\n" {
+		t.Fatal("unlock removed a replacement file")
+	}
+}
+
+func TestQtLockInteroperability(t *testing.T) {
+	qt := os.Getenv("LAZYCLASH_TEST_DESKTOP_CLIENT")
+	if !filepath.IsAbs(qt) || filepath.Base(qt) != "qt_client" {
+		t.Skip("requires the optional qt_client test fixture")
+	}
+	path := filepath.Join(t.TempDir(), "kioslaverc.lock")
+	unlock, err := lockKConfig(path)
+	testutil.NoError(t, err)
+	err = exec.CommandContext(t.Context(), qt, "--lock", path).Run()
+	unlock()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("Qt did not respect the Go lock: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), qt, "--lock", path)
+	in, err := cmd.StdinPipe()
+	testutil.NoError(t, err)
+	out, err := cmd.StdoutPipe()
+	testutil.NoError(t, err)
+	testutil.NoError(t, cmd.Start())
+	defer func() { in.Close(); testutil.NoError(t, cmd.Wait()) }()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "locked\n" {
+		t.Fatalf("Qt could not lock: %q %v", line, err)
+	}
+	if _, err := lockKConfig(path); err != errLocked {
+		t.Fatalf("Go did not respect the Qt lock: %v", err)
+	}
+}
+
+func TestPlasmaFileRestoration(t *testing.T) {
 	for _, tc := range []struct {
 		name, initial, appendText, want string
 		exists, reformat, remove        bool
@@ -283,13 +297,13 @@ func TestPlasmaFileRestoration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			file := filepath.Join(home, "kioslaverc")
-			env := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_CONFIG_DIRS=" + t.TempDir(), "PATH=/usr/bin:/bin"}
+			paths := kconfigPaths{file}
 			if tc.exists {
 				testutil.NoError(t, os.WriteFile(file, []byte(tc.initial), 0600))
 			}
 			m := manager{dir: t.TempDir(), desktopSettings: desktopSettings{database: "kioslaverc", canTakeOver: plasmaCanTakeOver,
 				target: plasmaTarget, access: func(ctx context.Context, c *change) (snapshot, error) {
-					return invokeKConfig(ctx, version, env, c)
+					return paths.access(ctx, c)
 				}}}
 			testutil.NoError(t, m.update(t.Context(), "fixture", 18327, []string{"localhost"}, false))
 			raw, err := os.ReadFile(file)

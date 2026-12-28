@@ -4,12 +4,12 @@ import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -17,6 +17,18 @@ import (
 	"testing"
 	"time"
 )
+
+// A private dbus-run-session has no graphical login. Exercise the real
+// desktop storage and writer behind the session guard in this one fixture.
+func testGSettings(t *testing.T) desktopSettings {
+	t.Helper()
+	s := session{family: "gnome", config: filepath.Join(os.Getenv("HOME"), ".config"),
+		bus: sessionSocket(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), os.Getenv("XDG_RUNTIME_DIR"), os.Getuid())}
+	if s.bus == "" {
+		t.Fatal("requires the test user's session bus")
+	}
+	return gsettingsBackend(s)
+}
 
 // Run with LAZYCLASH_TEST_DESKTOP_PROXY=session in a disposable login using
 // the GNOME schema, or "isolated" for a private bus and database.
@@ -38,42 +50,38 @@ func TestGnomeSessionIntegration(t *testing.T) {
 	m.dir = t.TempDir()
 	if mode == "isolated" && os.Getenv("LAZYCLASH_PRIVATE_DCONF") == "" {
 		home := t.TempDir()
+		testutil.NoError(t, os.Mkdir(filepath.Join(home, ".config"), 0700))
 		cmd := exec.CommandContext(ctx, "/usr/bin/dbus-run-session", "--", os.Args[0],
 			"-test.run", "^TestGnomeSessionIntegration$", "-test.v")
-		cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + home + "/config",
+		cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + home + "/.config",
 			"XDG_CURRENT_DESKTOP=GNOME", "PATH=/usr/bin:/bin", "LAZYCLASH_TEST_DESKTOP_PROXY=isolated",
-			"LAZYCLASH_PRIVATE_DCONF=1"}
+			"LAZYCLASH_PRIVATE_DCONF=1", "LAZYCLASH_TEST_DESKTOP_CLIENT=" + testClientPath(t)}
 		out, err := cmd.CombinedOutput()
 		t.Logf("%s", out)
 		testutil.NoError(t, err)
 		return
 	}
 	if mode == "isolated" {
-		m.desktopSettings = gsettingsBackend("gnome")
-		m.access = func(ctx context.Context, req *change) (snapshot, error) {
-			return invokeGio(ctx, os.Environ(), req, "gnome")
+		m.desktopSettings = testGSettings(t)
+		if _, err := exec.LookPath("dconf"); err == nil {
+			checkDormantDeepinAuthentication(t, ctx, m)
 		}
-		checkDormantDeepinAuthentication(t, ctx, m)
 	}
 	baseline := prepareGSettingsTest(t, ctx, m)
 	client := newDesktopClient(t, ctx)
 	client.check(0)
 
-	const resolver = `
-import json
-from gi.repository import Gio
-r = Gio.ProxyResolver.get_default()
-uris = ["http://desktop-test.invalid", "https://desktop-test.invalid", "ssh://desktop-test.invalid",
-        "ftp://desktop-test.invalid", "http://localhost", "http://127.0.0.1", "https://[::1]"]
-print(json.dumps([r.lookup(uri, None)[0] for uri in uris]))
-`
+	resolve := func(uris ...string) []string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, testClientPath(t), uris...).Output()
+		if err != nil {
+			t.Fatalf("independent GIO lookup failed: %v", err)
+		}
+		return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	}
 	checkResolution := func(port int) {
 		t.Helper()
-		out, err := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", resolver).Output()
-		var got []string
-		if err != nil || json.Unmarshal(out, &got) != nil {
-			t.Fatalf("GIO client could not resolve test URIs: %v", err)
-		}
+		got := resolve("http://desktop-test.invalid", "https://desktop-test.invalid", "ssh://desktop-test.invalid", "ftp://desktop-test.invalid", "http://localhost", "http://127.0.0.1", "https://[::1]")
 		if len(got) != 7 {
 			t.Fatal("incomplete independent GIO observation")
 		}
@@ -131,9 +139,9 @@ print(json.dumps([r.lookup(uri, None)[0] for uri in uris]))
 		if os.Getenv("LAZYCLASH_TEST_GIO_STAYS_DIRECT") == "1" {
 			return
 		}
-		out, err := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", "from gi.repository import Gio; print(Gio.ProxyResolver.get_default().lookup('http://bypass-edit.test', None)[0])").Output()
-		if err != nil || (strings.TrimSpace(string(out)) == "direct://") != wantDirect {
-			t.Fatalf("custom GIO resolution %q, %v", out, err)
+		got := resolve("http://bypass-edit.test")
+		if len(got) != 1 || (got[0] == "direct://") != wantDirect {
+			t.Fatal("custom GIO bypass resolution differed")
 		}
 	}
 	checkCustom(true)
@@ -188,10 +196,7 @@ func TestUnsupportedDesktopGSettingsIntegration(t *testing.T) {
 	if s, err := Inspect(ctx, "test"); err != nil || s.Available {
 		t.Fatalf("unexpected system proxy capability: %v, %v", s.Available, err)
 	}
-	m := manager{dir: t.TempDir(), desktopSettings: gsettingsBackend("gnome")}
-	m.access = func(ctx context.Context, request *change) (snapshot, error) {
-		return invokeGio(ctx, os.Environ(), request, "gnome")
-	}
+	m := manager{dir: t.TempDir(), desktopSettings: testGSettings(t)}
 	prepareGSettingsTest(t, ctx, m)
 	client := newDesktopClient(t, ctx)
 	client.check(0)

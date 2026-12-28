@@ -12,15 +12,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
-
-//go:embed testdata/plasma_client.py
-var plasmaClient string
 
 //go:embed testdata/chromium_client.py
 var chromiumClient string
@@ -104,14 +100,11 @@ func verifyDesktopHTTP(t *testing.T, family, clientType string) {
 	if startEnabled {
 		set(first.Port, false)
 	}
-	client := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-u", "-c", plasmaClient, clientType)
-	if helper := os.Getenv("LAZYCLASH_TEST_KIO_CLIENT"); clientType == "chromium" {
+	var client *exec.Cmd
+	if clientType == "chromium" {
 		client = exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-u", "-c", chromiumClient)
-	} else if helper != "" {
-		if !filepath.IsAbs(helper) {
-			t.Fatal("LAZYCLASH_TEST_KIO_CLIENT must be an absolute path")
-		}
-		client = exec.CommandContext(ctx, helper)
+	} else {
+		client = exec.CommandContext(ctx, testClientPath(t))
 	}
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")

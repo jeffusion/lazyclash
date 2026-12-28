@@ -1,8 +1,6 @@
 package sysproxy
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"context"
 	"errors"
 	"maps"
@@ -10,6 +8,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 type fakeDesktop struct {
@@ -27,7 +27,7 @@ func newFake(t *testing.T) (manager, *fakeDesktop) {
 	}
 	s["http.host"], s["http.port"] = field{"old.invalid", true}, field{float64(8123), true}
 	f := &fakeDesktop{live: s}
-	m := manager{dir: filepath.Join(t.TempDir(), "desktop-proxy"), desktop: "GNOME", desktopSettings: gsettingsBackend("gnome")}
+	m := manager{dir: filepath.Join(t.TempDir(), "sysproxy"), desktop: "GNOME", desktopSettings: gsettingsBackend(session{family: "gnome"})}
 	m.access = f.backend
 	return m, f
 }
@@ -146,6 +146,61 @@ func TestClearingUnappliedDesktopRecordKeepsOriginalSettings(t *testing.T) {
 	}
 }
 
+func TestExplicitReacquisitionUsesCurrentDefaults(t *testing.T) {
+	m, f := newFake(t)
+	f.live["ignore-hosts"] = field{[]any{"old-default.test"}, false}
+	original := maps.Clone(f.live)
+	testutil.NoError(t, m.update(t.Context(), "one", 18001, nil, false))
+	f.live = original
+	f.live["ignore-hosts"] = field{[]any{"new-default.test"}, false}
+	testutil.NoError(t, m.update(t.Context(), "one", 18002, nil, false))
+	if !reflect.DeepEqual(f.live["ignore-hosts"], field{[]any{"new-default.test"}, true}) {
+		t.Fatal("reacquisition used a stale inherited value")
+	}
+	testutil.NoError(t, m.update(t.Context(), "one", 0, nil, false))
+	if !reflect.DeepEqual(f.live, original) {
+		t.Fatal("disable did not restore current defaults")
+	}
+}
+
+func TestConcurrentOwnersCannotBothAcquire(t *testing.T) {
+	m, f := newFake(t)
+	original := maps.Clone(f.live)
+	results := make(chan error, 2)
+	for _, owner := range []string{"first", "second"} {
+		go func() { results <- m.update(t.Context(), owner, 18001, nil, false) }()
+	}
+	a, b := <-results, <-results
+	if a == nil {
+		a, b = b, a
+	}
+	if !errors.Is(a, errChanged) || b != nil {
+		t.Fatalf("expected one acquisition and one conflict: %v %v", a, b)
+	}
+	for _, owner := range []string{"first", "second"} {
+		testutil.NoError(t, m.update(t.Context(), owner, 0, nil, false))
+	}
+	if !reflect.DeepEqual(f.live, original) {
+		t.Fatal("lost original settings under contention")
+	}
+}
+
+func TestInvalidTargetsNeverReachDesktop(t *testing.T) {
+	m, _ := newFake(t)
+	m.access = func(context.Context, *change) (snapshot, error) {
+		t.Fatal("invalid input reached the backend")
+		return nil, nil
+	}
+	for _, ep := range []endpoint{
+		{-1, nil}, {65536, nil}, {80, []string{""}}, {80, []string{"a,b"}},
+		{80, []string{"x\nProxyType=0"}}, {80, []string{"user@private.test"}},
+	} {
+		if m.update(t.Context(), "owner", ep.Port, ep.Bypass, false) == nil {
+			t.Fatal("invalid proxy target accepted")
+		}
+	}
+}
+
 func TestInterruptedPortChangeRecoversFromObservedTransaction(t *testing.T) {
 	for _, committed := range []bool{false, true} {
 		t.Run(map[bool]string{true: "after_commit", false: "before_commit"}[committed], func(t *testing.T) {
@@ -261,6 +316,26 @@ func TestCredentialBearingDormantProxyIsNotRecorded(t *testing.T) {
 	}
 }
 
+func TestUntrustedRecordCannotRestoreDesktop(t *testing.T) {
+	m, f := newFake(t)
+	testutil.NoError(t, m.update(t.Context(), "owner", 18001, nil, false))
+	path := filepath.Join(m.dir, "gnome.json")
+	want := maps.Clone(f.live)
+	reject := func() {
+		t.Helper()
+		if err := m.update(t.Context(), "owner", 0, nil, false); err == nil || !reflect.DeepEqual(f.live, want) {
+			t.Fatalf("release with unsafe record: %v", err)
+		}
+	}
+	testutil.NoError(t, os.Chmod(path, 0644))
+	reject()
+	testutil.NoError(t, os.Chmod(path, 0600))
+	testutil.NoError(t, os.Link(path, path+".copy"))
+	reject()
+	testutil.NoError(t, os.Remove(path+".copy"))
+	testutil.NoError(t, m.update(t.Context(), "owner", 0, nil, false))
+}
+
 func TestDamagedOwnershipRecordLeavesSettingsVisibleAndUntouched(t *testing.T) {
 	m, f := newFake(t)
 	testutil.NoError(t, m.update(t.Context(), "owner", 18001, nil, false))
@@ -348,20 +423,5 @@ func TestDesktopJournalFollowsSettingsDatabase(t *testing.T) {
 	}
 	if err := shared.update(ctx, "one", 0, nil, false); err != nil || !reflect.DeepEqual(f.live, original) {
 		t.Fatalf("release from second desktop: %v", err)
-	}
-}
-
-func TestDesktopProxyConfigScope(t *testing.T) {
-	home := t.TempDir()
-	standard := filepath.Join(home, ".config")
-	for _, value := range []string{"", "../relative", standard} {
-		if got, err := desktopJournalDir(home, value); err != nil || got != filepath.Join(standard, "lazyclash", "desktop-proxy") {
-			t.Fatalf("XDG_CONFIG_HOME=%q: got %q, %v", value, got, err)
-		}
-	}
-	for _, value := range []string{filepath.Join(home, "custom"), home + "/elsewhere/../.config"} {
-		if _, err := desktopJournalDir(home, value); !errors.Is(err, errUnavailable) {
-			t.Fatalf("accepted nonstandard desktop config %q: %v", value, err)
-		}
 	}
 }

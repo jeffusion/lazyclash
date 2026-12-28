@@ -8,7 +8,7 @@ import (
 )
 
 func gsettingsCanTakeOver(s snapshot) bool {
-	if len(s) != 12 || s["mode"].Value != "none" {
+	if len(s) != len(proxyTypes) || s["mode"].Value != "none" {
 		return false
 	}
 	for _, key := range []string{"use-same-proxy", "http.use-authentication"} {
@@ -41,9 +41,10 @@ func gsettingsCanTakeOver(s snapshot) bool {
 	return true
 }
 
-func gsettingsTarget(j *journal, port int) snapshot {
-	hosts := slices.Clone(j.Original["ignore-hosts"].Value.([]any))
-	for _, host := range j.Bypass {
+func gsettingsTarget(original snapshot, targetEndpoint endpoint) snapshot {
+	port := targetEndpoint.Port
+	hosts := slices.Clone(original["ignore-hosts"].Value.([]any))
+	for _, host := range targetEndpoint.Bypass {
 		if !slices.Contains(hosts, any(host)) {
 			hosts = append(hosts, host)
 		}

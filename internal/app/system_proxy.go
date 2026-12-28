@@ -51,13 +51,8 @@ func (a *App) SetSystemProxy(ctx context.Context, enabled bool) error {
 func (a *App) observeSystemProxy(ctx context.Context, port int, custom string) (Capability, SystemProxyStatus) {
 	owner := a.proxyNamespace()
 	actual, err := sysproxy.Inspect(ctx, owner)
-	capability := Capability{Supported: actual.Available}
-	if !capability.Supported {
-		capability.Reason = "a writable desktop proxy configuration in the calling local graphical session is required"
-		if err != nil {
-			capability.Reason = err.Error()
-		}
-		return capability, SystemProxyStatus{}
+	if !actual.Available {
+		return unavailableDesktop(actual, err)
 	}
 	bypass := configuredSystemBypass(custom)
 	var listenerErr error
@@ -72,9 +67,7 @@ func (a *App) observeSystemProxy(ctx context.Context, port int, custom string) (
 		actual, err = sysproxy.Inspect(ctx, owner)
 		err = errors.Join(writeErr, err)
 		if !actual.Available {
-			capability.Supported = false
-			capability.Reason = "the calling desktop is no longer available"
-			return capability, SystemProxyStatus{}
+			return unavailableDesktop(actual, err)
 		}
 	}
 	status := systemProxyStatus(actual, port, err)
@@ -82,7 +75,15 @@ func (a *App) observeSystemProxy(ctx context.Context, port int, custom string) (
 	if status.Detail == "" && listenerErr != nil {
 		status.Detail = listenerErr.Error()
 	}
-	return capability, status
+	return Capability{Supported: true}, status
+}
+
+func unavailableDesktop(actual sysproxy.Status, err error) (Capability, SystemProxyStatus) {
+	reason := actual.Detail
+	if err != nil {
+		reason = err.Error()
+	}
+	return Capability{Reason: reason}, SystemProxyStatus{Desktop: actual.Desktop, Detail: reason}
 }
 
 func systemProxyStatus(actual sysproxy.Status, port int, err error) SystemProxyStatus {

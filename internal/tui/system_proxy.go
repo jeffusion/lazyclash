@@ -22,13 +22,19 @@ func (m *Model) systemProxyDocument(d *modal.Document) []modal.Action {
 	desktop := o.networkView().HasDesktop()
 	if desktop {
 		m.systemProxyReadback(d)
-		d.Blank()
+	} else {
+		if name := o.Snapshot.SystemProxy.Desktop; name != "" {
+			d.Value(m.tr("system.desktop"), name)
+			d.Blank()
+		}
+		if reason := o.Snapshot.Capabilities.SystemProxy.Reason; reason != "" {
+			d.Line(layout.Clean(m.locale.Detail(reason)))
+		} else {
+			d.Line(m.tr("bypass.offline"))
+		}
 	}
+	d.Blank()
 	d.Hint(m.tr("system.scope"))
-	if !desktop {
-		d.Blank()
-		d.Line(m.tr("bypass.offline"))
-	}
 	if action := o.networkView().DesktopAction(); action != "" {
 		buttons = append(buttons, modal.Action{ID: action, Label: m.tr(action)})
 	}

@@ -6,15 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nelvko/lazyclash/internal/proxy"
-
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
@@ -32,14 +29,30 @@ type Status struct {
 	Detail                              string `json:"detail,omitempty"`
 }
 
+type endpoint struct {
+	Port   int      `json:"port"`
+	Bypass []string `json:"bypass,omitempty"`
+}
+
+func (e endpoint) valid() bool {
+	if e.Port < 1 || e.Port > 65535 {
+		return false
+	}
+	for _, host := range e.Bypass {
+		normalized, err := proxy.NormalizeBypass(proxy.SystemBypass, host)
+		if err != nil || normalized != host || host == "" || strings.Contains(host, ",") {
+			return false
+		}
+	}
+	return true
+}
+
 type journal struct {
 	Owner    string   `json:"owner"`
 	Original snapshot `json:"original"`
-	Bypass   []string `json:"bypass"`
-	Port     int      `json:"port"`
-	// During a port change either complete settings transaction may be live.
-	Previous       int     `json:"previous_port,omitempty"`
-	PreviousBypass *string `json:"previous_bypass,omitempty"`
+	Target   endpoint `json:"target"`
+	// Either complete transaction can be live after interruption.
+	Previous *endpoint `json:"previous,omitempty"`
 	// A KIO notification can fail independently of the configuration write.
 	RefreshPending bool `json:"refresh_pending,omitempty"`
 	Restoring      bool `json:"restoring,omitempty"`
@@ -69,7 +82,7 @@ type desktopSettings struct {
 	refresh     func(context.Context) error
 	access      func(context.Context, *change) (snapshot, error)
 	canTakeOver func(snapshot) bool
-	target      func(*journal, int) snapshot
+	target      func(snapshot, endpoint) snapshot
 }
 
 type manager struct {
@@ -78,53 +91,45 @@ type manager struct {
 	desktopSettings
 }
 
-// Desktop backends only operate on the account's default settings database.
-// Ignore relative XDG values; do not broaden the trusted absolute path by
-// lexically cleaning away "..", which may cross a symlink.
-func desktopJournalDir(home, config string) (string, error) {
-	dir := filepath.Join(home, ".config")
-	if filepath.IsAbs(config) && config != dir {
-		return "", errUnavailable
-	}
-	return filepath.Join(dir, "lazyclash", "desktop-proxy"), nil
-}
-
 func current(ctx context.Context) (manager, error) {
-	family := CurrentDesktop(ctx)
-	if family == "" {
-		return manager{}, errUnavailable
-	}
-	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil || !filepath.IsAbs(account.HomeDir) || os.Getenv("HOME") != account.HomeDir {
-		return manager{}, errUnavailable
-	}
-	dir, err := desktopJournalDir(account.HomeDir, os.Getenv("XDG_CONFIG_HOME"))
+	s, err := detect(ctx)
+	m := manager{desktop: desktopNames[s.family]}
 	if err != nil {
-		return manager{}, err
+		return m, err
 	}
-	m := manager{dir: dir}
-	switch family {
-	case "kde":
-		m.desktop = "KDE Plasma"
-		m.desktopSettings, err = plasmaSettings()
-	default:
-		m.desktop = map[string]string{
-			"gnome": "GNOME", "cinnamon": "Cinnamon", "mate": "MATE",
-			"budgie": "Budgie", "unity": "Unity", "deepin": "Deepin",
-			"pantheon": "Pantheon", "ukui": "UKUI",
-		}[family]
-		if m.desktop == "" {
-			return manager{}, errUnavailable
+	m.dir = s.journalDir()
+	if s.family == "kde" {
+		m.desktopSettings = plasmaSettings(s)
+	} else {
+		m.desktopSettings = gsettingsBackend(s)
+	}
+	// Waiting for the ownership lock can span a desktop switch. Recheck
+	// the account and login before publishing any desktop changes.
+	access := m.access
+	m.access = func(ctx context.Context, req *change) (snapshot, error) {
+		if req != nil {
+			now, err := detect(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if now.writerMissing {
+				return nil, errWriter
+			}
+			if now != s {
+				return nil, errLogin
+			}
 		}
-		m.desktopSettings = gsettingsBackend(family)
+		return access(ctx, req)
 	}
-	return m, err
+	return m, nil
 }
 
+// Inspect reports an unavailable backend with an actionable Detail. Errors
+// are reserved for failed operations, including losing access while owned.
 func Inspect(ctx context.Context, owner string) (Status, error) {
 	m, err := current(ctx)
 	if errors.Is(err, errUnavailable) {
-		return Status{}, nil
+		return Status{Desktop: m.desktop, Detail: err.Error()}, nil
 	}
 	if err != nil {
 		return Status{}, err
@@ -138,7 +143,7 @@ func (m manager) inspect(ctx context.Context, owner string) (Status, error) {
 		return Status{}, err
 	}
 	record, raw, recordErr := m.load()
-	if record != nil && record.Owner == owner && record.Previous != 0 {
+	if record != nil && record.Owner == owner && record.Previous != nil {
 		// Observing the new port can complete an interrupted transaction.
 		// Take the writer lock before reading desktop state and reload the
 		// journal in case another operation finished while switching locks.
@@ -152,7 +157,7 @@ func (m manager) inspect(ctx context.Context, owner string) (Status, error) {
 	defer unlock()
 	live, err := m.access(ctx, nil)
 	if errors.Is(err, errUnavailable) && (record == nil || record.Owner != owner) {
-		return Status{}, nil
+		return Status{Desktop: m.desktop, Detail: err.Error()}, nil
 	}
 	if err != nil {
 		return Status{}, err
@@ -165,16 +170,21 @@ func (m manager) inspect(ctx context.Context, owner string) (Status, error) {
 }
 
 func (m manager) load() (*journal, []byte, error) {
-	raw, err := store.Read(filepath.Join(m.dir, m.database+".json"))
+	path := filepath.Join(m.dir, m.database+".json")
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
+	if err != nil || info.Mode().Perm() != 0600 || !writableConfig(path, info) {
+		return nil, nil, errors.New("unsafe desktop proxy ownership record. Check the file owner and 0600 permissions")
+	}
+	raw, err := store.ReadObserved(path, info, store.MaxReadSize)
 	if err != nil {
 		return nil, nil, err
 	}
 	var j journal
-	if json.Unmarshal(raw, &j) != nil || j.Owner == "" || j.Port < 1 || j.Port > 65535 ||
-		j.Previous < 0 || j.Previous > 65535 || j.Restoring && !j.RefreshPending ||
+	if json.Unmarshal(raw, &j) != nil || j.Owner == "" || !j.Target.valid() ||
+		j.Previous != nil && !j.Previous.valid() || j.Restoring && !j.RefreshPending ||
 		j.RefreshPending && m.refresh == nil || !m.canTakeOver(j.Original) {
 		return nil, nil, errors.New("invalid desktop proxy ownership record")
 	}
@@ -214,24 +224,20 @@ func (m manager) observeLocked(j *journal, raw []byte, live snapshot, owner stri
 		s.Conflict = true
 	default:
 		s.Owned = true
-		for i, port := range []int{j.Port, j.Previous} {
-			target := *j
-			if i == 1 && j.PreviousBypass != nil {
-				target.Bypass = strings.FieldsFunc(*j.PreviousBypass, func(r rune) bool { return r == ',' })
+		for _, active := range []*endpoint{&j.Target, j.Previous} {
+			if active == nil || !reflect.DeepEqual(live, m.target(j.Original, *active)) {
+				continue
 			}
-			if port > 0 && reflect.DeepEqual(live, m.target(&target, port)) {
-				s.Bypass = strings.Join(target.Bypass, ",")
-				s.Applied, s.Port, s.RefreshPending = true, port, j.RefreshPending
-				// Once the new port has been observed the old port can only
-				// be an external edit. Retire it without writing the desktop.
-				if j.Previous != 0 && i == 0 {
-					j.PreviousBypass = nil
-					j.Previous = 0
-					updated, err := saveJournal(filepath.Join(m.dir, m.database+".json"), j, raw)
-					return s, updated, err
-				}
-				return s, raw, nil
+			s.Bypass = strings.Join(active.Bypass, ",")
+			s.Applied, s.Port, s.RefreshPending = true, active.Port, j.RefreshPending
+			if j.Previous != nil {
+				// After observing a complete transaction the other version
+				// must be treated as an external edit, even at the same port.
+				j.Target, j.Previous = *active, nil
+				updated, err := saveJournal(filepath.Join(m.dir, m.database+".json"), j, raw)
+				return s, updated, err
 			}
+			return s, raw, nil
 		}
 		s.Conflict = !sameOverrides(j.Original, live) || !m.canTakeOver(live)
 		s.RefreshPending = j.Restoring && !s.Conflict
@@ -285,21 +291,15 @@ func Reconcile(ctx context.Context, owner string, port int, bypass []string) err
 }
 
 func (m manager) update(ctx context.Context, owner string, port int, bypass []string, automatic bool) error {
-	if owner == "" || port < 0 || port > 65535 {
-		return errors.New("invalid desktop proxy owner or port")
+	next := endpoint{port, bypass}
+	if owner == "" || port != 0 && !next.valid() {
+		return errors.New("invalid desktop proxy owner, port or bypass list")
 	}
 	path := filepath.Join(m.dir, m.database+".json")
-	if automatic {
+	if automatic || port == 0 {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			return nil
 		} else if err != nil {
-			return err
-		}
-	}
-	// Explicit acquisition may start with no record. Check writability before
-	// creating any files. Automatic updates only visit an existing record.
-	if !automatic {
-		if _, err := m.access(ctx, nil); err != nil {
 			return err
 		}
 	}
@@ -358,22 +358,23 @@ func (m manager) update(ctx context.Context, owner string, port int, bypass []st
 	if status.Conflict {
 		return errChanged
 	}
-	if record == nil {
+	if !status.Applied {
+		// An unapplied transaction may predate a change in inherited defaults.
 		record = &journal{Owner: owner, Original: live}
 	}
-	if !status.Applied || status.Port != port || status.Bypass != strings.Join(bypass, ",") || record.Restoring {
-		record.PreviousBypass = nil
+	if !status.Applied || record.Target.Port != port || !slices.Equal(record.Target.Bypass, bypass) || record.Restoring {
+		record.Previous = nil
 		if status.Applied {
-			record.PreviousBypass = &status.Bypass
+			previous := record.Target
+			record.Previous = &previous
 		}
-		record.Bypass = slices.Clone(bypass)
-		record.Previous, record.Port = status.Port, port
+		record.Target = next
 		record.RefreshPending, record.Restoring = m.refresh != nil, false
 		raw, err = saveJournal(path, record, raw)
 		if err != nil {
 			return err
 		}
-		if err := m.replace(ctx, live, m.target(record, port)); err != nil {
+		if err := m.replace(ctx, live, m.target(record.Original, next)); err != nil {
 			return err
 		}
 	}
@@ -381,11 +382,10 @@ func (m manager) update(ctx context.Context, owner string, port int, bypass []st
 		if err := m.refresh(ctx); err != nil {
 			return err
 		}
-	} else if record.Previous == 0 {
+	} else if record.Previous == nil {
 		return nil
 	}
-	record.Previous, record.Port, record.RefreshPending = 0, port, false
-	record.PreviousBypass = nil
+	record.Previous, record.RefreshPending = nil, false
 	_, err = saveJournal(path, record, raw)
 	return err
 }

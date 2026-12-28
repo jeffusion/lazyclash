@@ -5,15 +5,26 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
-	"github.com/nelvko/lazyclash/internal/download"
-	"github.com/nelvko/lazyclash/internal/mihomo/release"
 	"github.com/nelvko/lazyclash/internal/proxy/sysproxy"
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
+
+func TestSystemProxyPreservesUnavailableReason(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "remote")
+	capability, status := (&App{}).observeSystemProxy(t.Context(), 1, "")
+	if capability.Supported || status.CanEnable || status.CanDisable || capability.Reason == "" || capability.Reason != status.Detail {
+		t.Fatalf("unavailable proxy: %+v %+v", capability, status)
+	}
+	if runtime.GOOS == "linux" && !strings.Contains(capability.Reason, "SSH") {
+		t.Fatalf("missing SSH diagnostic: %q", capability.Reason)
+	}
+}
 
 func TestDesktopProxyRequiresCredentialFreeListener(t *testing.T) {
 	for _, method := range []byte{0, 2, 255} {
@@ -102,13 +113,17 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 	}
 	ctx := t.Context()
 	home, name := t.TempDir(), "lazyclash-desktop-"+randomID()
+	// Installation copies /proc/self/exe for the lifecycle hooks. A Go
+	// test binary would run its suite when systemd invokes __service.
+	fixture := os.Getenv("LAZYCLASH_TEST_FIXTURE")
+	if !filepath.IsAbs(fixture) {
+		t.Fatal("set LAZYCLASH_TEST_FIXTURE to the absolute path of the scripts/fixture binary")
+	}
+	install := exec.CommandContext(ctx, fixture, "--home", home, "--service-name", name, "cli", "core", "install", "--bin", binary)
+	install.Stderr = os.Stderr
+	testutil.NoError(t, install.Run())
 	a, err := New(home, name)
 	testutil.NoError(t, err)
-	plan, err := a.PrepareInstall(ctx, release.Info{}, binary, false)
-	testutil.NoError(t, err)
-	if _, err = a.InstallCore(ctx, plan, download.Config{}, nil); err != nil {
-		t.Fatal(err)
-	}
 	defer func() {
 		if err := a.Control(ctx, "stop"); err != nil {
 			t.Error(err)

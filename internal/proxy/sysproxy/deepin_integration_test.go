@@ -90,10 +90,7 @@ func TestDeepinSessionIntegration(t *testing.T) {
 	// Both desktops read the same database. Neither may send stored DDE
 	// credentials to a new endpoint by acquiring or reconciling this profile.
 	shared := m
-	shared.desktopSettings = gsettingsBackend("gnome")
-	shared.access = func(ctx context.Context, c *change) (snapshot, error) {
-		return invokeGio(ctx, os.Environ(), c, "gnome")
-	}
+	shared.desktopSettings = testGSettings(t)
 	external, err := m.access(ctx, nil)
 	if err != nil || external["https.use-authentication"].Value != true ||
 		external["https.host"].Value != "external-control-center.invalid" {

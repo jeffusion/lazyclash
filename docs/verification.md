@@ -15,6 +15,8 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 
 `./scripts/project-go test`（含 `test -c`）默认对 `internal/tui` 使用 `-dwarf=false`，减少反复编译测试时写入的调试信息。其他包和正常构建不受影响。需要用调试器时，可运行 `./scripts/project-go test -c -gcflags='all=-N -l' ./internal/tui`。命令行或环境变量 `GOFLAGS` 中显式设置的 `-gcflags` 优先。
 
+修改 Linux 系统代理时，还要按[桌面验收步骤](desktop-proxy.md#重跑验收)在专用账号的本地图形终端运行测试。分别核对代理设置还原、同一客户端的新请求和 Mihomo 实际连接。在 SSH 或 sudo 会话检查无法接管。
+
 修改页面布局或长列表交互时，可以单独比较绘制、导航和追加记录的耗时与分配。对比前后版本时使用相同的机器、窗口尺寸和运行参数。
 
 ```sh

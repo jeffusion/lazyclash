@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestCallerDesktopRequiresOwnLocalGraphicalLogin(t *testing.T) {
@@ -43,18 +46,17 @@ func TestCallerDesktopRequiresOwnLocalGraphicalLogin(t *testing.T) {
 		{name: "remote graphical login", uid: 1000, props: map[string]string{"Remote": "yes"}},
 		{name: "remote multiplexer attachment unknown", uid: 1000, env: map[string]string{"TMUX": "/tmp/tmux-1000/default,12,0"}},
 		{name: "inactive login", uid: 1000, props: map[string]string{"Active": "no"}},
-		{name: "headless seat", uid: 1000, props: map[string]string{"Seat": ""}},
+		{name: "local display without seat", uid: 1000, props: map[string]string{"Seat": ""}, want: "gnome"},
 		{name: "greeter", uid: 1000, props: map[string]string{"Class": "greeter"}},
 		{name: "non desktop", uid: 1000, env: map[string]string{"XDG_CURRENT_DESKTOP": "XFCE"}},
 		{name: "desktop disagrees with logind", uid: 1000, props: map[string]string{"Desktop": "plasma"}},
 		{name: "desktop environment copied into XFCE", uid: 1000, props: map[string]string{"Desktop": "xfce"}},
 		{name: "session type disagrees with logind", uid: 1000, props: map[string]string{"Type": "tty"}},
-		{name: "missing Wayland display", uid: 1000, env: map[string]string{"DISPLAY": ":0", "WAYLAND_DISPLAY": ""}},
+		{name: "Wayland through Xwayland", uid: 1000, env: map[string]string{"DISPLAY": ":0", "WAYLAND_DISPLAY": ""}, want: "gnome"},
 		{name: "forwarded X11 display", uid: 1000, env: map[string]string{"XDG_SESSION_TYPE": "x11", "DISPLAY": "localhost:10.0"}, props: map[string]string{"Type": "x11"}},
-		{name: "different users bus", uid: 0, env: map[string]string{"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"}},
-		{name: "remote bus", uid: 1000, env: map[string]string{"DBUS_SESSION_BUS_ADDRESS": "tcp:host=desktop"}},
-		{name: "multiple bus targets", uid: 1000, env: map[string]string{"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus,guid=abcd;tcp:host=elsewhere"}},
-		{name: "own bus with GUID", uid: 1000, env: map[string]string{"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus,guid=00112233445566778899aabbccddeeff"}, want: "gnome"},
+		{name: "desktop alias without distribution rules", uid: 1000, props: map[string]string{"Desktop": "custom-release"}, want: "gnome"},
+		{name: "mixed case and session fallback", uid: 1000, env: map[string]string{"XDG_CURRENT_DESKTOP": "", "XDG_SESSION_DESKTOP": "PlasmaWayland"}, props: map[string]string{"Desktop": ""}, want: "kde"},
+		{name: "generic GNOME hint cannot override COSMIC", uid: 1000, env: map[string]string{"XDG_CURRENT_DESKTOP": "COSMIC:GNOME"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,8 +64,13 @@ func TestCallerDesktopRequiresOwnLocalGraphicalLogin(t *testing.T) {
 			maps.Copy(env, tc.env)
 			props := map[string]string{"User": strconv.Itoa(tc.uid), "Id": "3", "Seat": "seat0", "Active": "yes", "Remote": "no", "Type": "wayland", "Desktop": "gnome", "Class": "user"}
 			maps.Copy(props, tc.props)
-			show := func() (map[string]string, error) { return props, nil }
-			got := callerDesktop(tc.uid, tc.uid, func(k string) string { return env[k] }, show)
+			get := func(k string) string { return env[k] }
+			u, _ := strconv.Atoi(props["User"])
+			l := login{id: props["Id"], uid: uint32(u), active: props["Active"] == "yes", remote: props["Remote"] == "yes", kind: props["Type"], class: props["Class"], desktop: props["Desktop"]}
+			var got string
+			if localCaller(tc.uid, tc.uid, get) && displaySocket("/run/user/1000", get("WAYLAND_DISPLAY"), get("DISPLAY")) != "" {
+				got, _ = selectDesktop(tc.uid, get, l, nil)
+			}
 			if got != tc.want {
 				t.Fatalf("desktop = %q, want %q", got, tc.want)
 			}
@@ -71,19 +78,89 @@ func TestCallerDesktopRequiresOwnLocalGraphicalLogin(t *testing.T) {
 	}
 }
 
-func TestOutsideLoginScopeRejectsInheritedGraphicalIdentity(t *testing.T) {
-	// The shared user manager can inherit this login's audit identity as well
-	// as the complete graphical environment. Only logind's caller scope counts.
-	env := map[string]string{
-		"XDG_SESSION_ID": "15", "XDG_CURRENT_DESKTOP": "GNOME", "XDG_SESSION_TYPE": "wayland",
-		"WAYLAND_DISPLAY": "wayland-0", "XDG_SEAT": "seat0", "XDG_RUNTIME_DIR": "/run/user/1000",
-		"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+func TestUserManagerRequiresUniqueLocalLogin(t *testing.T) {
+	active := login{id: "3", uid: 1000, kind: "wayland", class: "user", active: true, desktop: "kde"}
+	remote, other, second := active, active, active
+	remote.remote = true
+	other.uid = 1001
+	second.id = "4"
+	if got, err := localLogin(1000, []login{other, active, remote}); err != nil || got != active {
+		t.Fatalf("user service: %+v %v", got, err)
 	}
-	showSelf := func() (map[string]string, error) {
-		return nil, errors.New("caller is outside a logind session scope")
+	if _, err := localLogin(1000, []login{remote, other}); err != errLogin {
+		t.Fatal(err)
 	}
-	if got := callerDesktop(1000, 1000, func(k string) string { return env[k] }, showSelf); got != "" {
-		t.Fatalf("outside caller reported desktop %q", got)
+	if _, err := localLogin(1000, []login{active, second}); err != errAmbiguous {
+		t.Fatal(err)
+	}
+}
+
+func TestNoLoginManagerNeedsDesktopBusEvidence(t *testing.T) {
+	env := func(key string) string { return map[string]string{"XDG_CURRENT_DESKTOP": "GNOME"}[key] }
+	if _, err := selectDesktop(1000, env, login{}, nil); err != errLogin {
+		t.Fatal(err)
+	}
+	if got, err := selectDesktop(1000, env, login{}, []string{"org.gnome.Shell"}); err != nil || got != "gnome" {
+		t.Fatal(got, err)
+	}
+	if _, err := selectDesktop(0, env, login{}, []string{"org.gnome.Shell"}); err != errLogin {
+		t.Fatal(err)
+	}
+	if _, err := selectDesktop(1000, env, login{}, []string{"org.kde.plasmashell"}); err != errAmbiguous {
+		t.Fatal(err)
+	}
+	if _, err := selectDesktop(1000, env, login{}, []string{"org.kde.plasmashell", "org.gnome.Shell"}); err != errAmbiguous {
+		t.Fatal(err)
+	}
+	if localCaller(1000, 0, env) {
+		t.Fatal("accepted uid change")
+	}
+}
+
+func TestUserBusSocketAndTimeout(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "bus")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address := "unix:path=" + socket
+	for _, addr := range []string{"", address, address + ",guid=00112233445566778899aabbccddeeff"} {
+		if got := sessionSocket(addr, dir, os.Getuid()); got != socket {
+			t.Fatalf("bus %q: got %q", addr, got)
+		}
+	}
+	for _, addr := range []string{"tcp:host=localhost", "unix:abstract=bus", "unixexec:path=/bin/true", address + ",guid=a", address + ";" + address, "unix:path=" + dir + "/x/../bus"} {
+		if got := sessionSocket(addr, dir, os.Getuid()); got != "" {
+			t.Fatalf("accepted %q", addr)
+		}
+	}
+	if got := sessionSocket(address, dir, os.Getuid()+1); got != "" {
+		t.Fatal("accepted foreign bus")
+	}
+	if got := sessionSocket(address, t.TempDir(), os.Getuid()); got != "" {
+		t.Fatal("accepted a socket outside the runtime directory")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if bus, err := openBus(ctx, socket); err == nil {
+		bus.Close()
+		t.Fatal("accepted a hung bus")
+	}
+}
+
+func TestInspectReportsReasonWithoutStartingABus(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "remote")
+	s, err := Inspect(t.Context(), "owner")
+	if err != nil || s.Available || s.Detail == "" {
+		t.Fatalf("SSH: %+v %v", s, err)
+	}
+	if err := Set(t.Context(), "owner", 1234, nil); !errors.Is(err, errUnavailable) {
+		t.Fatal(err)
+	}
+	if err := Reconcile(t.Context(), "owner", 0, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -94,6 +171,8 @@ func TestDisplaySocketStaysLocal(t *testing.T) {
 		{"/run/user/0/wayland-0", "", ""},
 		{"../wayland-0", "", ""},
 		{"", ":91.0", "/tmp/.X11-unix/X91"},
+		{"", "unix:0", "/tmp/.X11-unix/X0"},
+		{"", ":1.x", ""},
 		{"", ":91/../../other", ""},
 		{"", "localhost:10.0", ""},
 	} {
