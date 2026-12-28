@@ -180,7 +180,7 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 }
 
 func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifest, error) {
-	m, generation, err := a.load()
+	m, deployed, err := a.readCurrent(ctx)
 	if err != nil && !a.installationAbsent(err) {
 		return manifest{}, err
 	}
@@ -201,13 +201,27 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 		if m.Build != nil {
 			out.AppliedRecipeHash = m.Build.fingerprint()
 		}
-		out.Generation = generation
+		out.Generation = deployed.target
 	}
+	manager, systemd := a.Service.(*service.Systemd)
 	if a.Service == nil {
 		out.Service.State = "unsupported"
 		if a.PlatformError != nil {
 			out.ServiceError = a.PlatformError.Error()
 			out.ServiceDiagnostic = a.PlatformError
+		}
+	} else if systemd && out.Installed {
+		bin, config, data := a.paths()
+		out.Service, err = manager.InspectOwned(ctx, bin, config, data)
+		if err != nil {
+			// Preserve unverified status for diagnostics only. A second
+			// response cannot make this observation authoritative.
+			out.ServiceError, out.ServiceDiagnostic = err.Error(), err
+			if ctx.Err() == nil {
+				if status, readErr := manager.Inspect(ctx); readErr == nil {
+					out.Service = status
+				}
+			}
 		}
 	} else {
 		s, err := a.Service.Inspect(ctx)
@@ -219,7 +233,7 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 	}
 	out.ServiceObservedAt = time.Now()
 	out.GeoRestartPending = m.GeoScheduleAtStart.pending(out.Service, m.CoreSettings)
-	if out.Installed && a.Service != nil && out.ServiceError == "" {
+	if out.Installed && !systemd && a.Service != nil && out.ServiceError == "" {
 		if err := a.verifyService(ctx); err != nil {
 			out.ServiceError = err.Error()
 			out.ServiceDiagnostic = err

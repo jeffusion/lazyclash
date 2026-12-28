@@ -238,6 +238,10 @@ func (s *Systemd) Inspect(ctx context.Context) (Status, error) {
 	if err != nil {
 		return status, err
 	}
+	return s.withLinger(ctx, status)
+}
+
+func (s *Systemd) withLinger(ctx context.Context, status Status) (Status, error) {
 	// Linger applies only to a user manager.
 	if s.Scope != System {
 		status.LingerKnown, status.Linger = s.linger(ctx)
@@ -248,13 +252,18 @@ func (s *Systemd) Inspect(ctx context.Context) (Status, error) {
 // InspectProcess observes the unit and its current main process in one
 // systemctl query. Inspect also reads the user manager's linger state.
 func (s *Systemd) InspectProcess(ctx context.Context) (Status, error) {
+	status, _, err := s.showProcess(ctx, false)
+	return status, err
+}
+
+func (s *Systemd) showProcess(ctx context.Context, ownership bool) (Status, []byte, error) {
 	name, err := s.unit()
 	if err != nil {
-		return Status{}, err
+		return Status{}, nil, err
 	}
 	version, err := s.managerVersion(ctx)
 	if err != nil {
-		return Status{}, err
+		return Status{}, nil, err
 	}
 	// systemctl 219 exits with status 1 for an unknown property, even if
 	// it successfully returned every other property in the request.
@@ -262,10 +271,19 @@ func (s *Systemd) InspectProcess(ctx context.Context) (Status, error) {
 	if version >= 235 {
 		properties += ",NRestarts"
 	}
-	out, err := s.command(ctx, "systemctl", "--user", "show", name, properties+",UnitFileState")
-	if err != nil {
-		return Status{}, diag.New("diagnostic.service.inspect", "cannot query %s on systemd %d: %w", name, version, err)
+	properties += ",UnitFileState"
+	if ownership {
+		properties += "," + unitOwnershipFields
 	}
+	out, err := s.command(ctx, "systemctl", "--user", "show", name, properties)
+	if err != nil {
+		return Status{}, nil, diag.New("diagnostic.service.inspect", "cannot query %s on systemd %d: %w", name, version, err)
+	}
+	status, err := s.parseProcess(ctx, name, version, out)
+	return status, out, err
+}
+
+func (s *Systemd) parseProcess(ctx context.Context, name string, version int, out []byte) (Status, error) {
 	status := Status{Scope: s.ServiceScope(), State: "unknown"}
 	load := ""
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -514,26 +532,62 @@ func (s *Systemd) reloadInstalled(ctx context.Context) error {
 	return nil
 }
 
+const unitOwnershipFields = "FragmentPath,DropInPaths,NeedDaemonReload"
+
+// InspectOwned obtains the process and the loaded unit definition from
+// the same manager reply. Use this for observations, never as a receipt
+// authorizing a later change. A failed check returns no process.
+func (s *Systemd) InspectOwned(ctx context.Context, bin, config, data string) (Status, error) {
+	_, path, err := s.verifyDefinition(ctx, bin, config, data)
+	if err != nil {
+		return Status{}, err
+	}
+	status, out, err := s.showProcess(ctx, true)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := verifyLoadedDefinition(out, path); err != nil {
+		return Status{}, err
+	}
+	status, err = s.withLinger(ctx, status)
+	if err != nil {
+		return Status{}, err
+	}
+	// The unit on disk may have changed while either command ran.
+	if _, _, err := s.verifyDefinition(ctx, bin, config, data); err != nil {
+		return Status{}, err
+	}
+	return status, nil
+}
+
 // Verify checks that this installation owns the exact unit definition currently
 // known to the manager. Drop-ins are rejected because they can change ExecStart.
 func (s *Systemd) Verify(ctx context.Context, bin, config, data string) error {
-	name, err := s.unit()
+	name, path, err := s.verifyDefinition(ctx, bin, config, data)
 	if err != nil {
 		return err
 	}
-	expected, err := s.content(ctx, bin, config, data)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(s.UnitDir, name)
-	if err := verifyFile(path, expected); err != nil {
-		return err
-	}
-
-	out, err := s.command(ctx, "systemctl", "--user", "show", name, "--property=FragmentPath,DropInPaths,NeedDaemonReload")
+	out, err := s.command(ctx, "systemctl", "--user", "show", name, "--property="+unitOwnershipFields)
 	if err != nil {
 		return diag.New("diagnostic.service.verifyLoaded", "verify loaded service ownership: %w", err)
 	}
+	return verifyLoadedDefinition(out, path)
+}
+
+func (s *Systemd) verifyDefinition(ctx context.Context, bin, config, data string) (name, path string, err error) {
+	name, err = s.unit()
+	if err != nil {
+		return "", "", err
+	}
+	expected, err := s.content(ctx, bin, config, data)
+	if err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(s.UnitDir, name)
+	return name, path, verifyFile(path, expected)
+}
+
+func verifyLoadedDefinition(out []byte, path string) error {
 	fragment := ""
 	for line := range strings.SplitSeq(string(out), "\n") {
 		key, value, ok := strings.Cut(line, "=")

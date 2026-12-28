@@ -94,3 +94,68 @@ func TestRuntimeProxyURLSelectsEnabledListener(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyClientsRecheckCurrentListener(t *testing.T) {
+	ctx := t.Context()
+	a, svc := installedApp(t)
+	m, _, err := a.load()
+	testutil.NoError(t, err)
+	target := profileDownloadTarget{installation: m.ID}
+	live := fmt.Sprintf(`{"mode":"rule","tun":{"enable":false},"mixed-port":%d,"allow-lan":false,"bind-address":"*","lan-allowed-ips":["127.0.0.0/8"],"lan-disallowed-ips":[]}`, m.Port)
+	for _, user := range []string{"first", "next"} {
+		svc.active = false
+		auth, err := a.GetProxyAuth(ctx)
+		testutil.NoError(t, err)
+		plan, err := a.PrepareProxyAuth(ctx, auth, []ProxyAuthUser{{Username: user, Password: "test-value"}})
+		testutil.NoError(t, err)
+		applyFixtureSettings(t, ctx, a, plan)
+		svc.active = true
+		serveConfigReadback(a, live)
+		for _, get := range []func() (*http.Client, error){
+			func() (*http.Client, error) { return a.runtimeProxyClient(ctx) },
+			func() (*http.Client, error) { return a.subscriptionProxyClient(ctx, target) },
+		} {
+			client, err := get()
+			testutil.NoError(t, err)
+			endpoint, err := client.Transport.(*http.Transport).Proxy(&http.Request{})
+			client.CloseIdleConnections()
+			if err != nil || endpoint == nil || endpoint.User.Username() != user || endpoint.Host != fmt.Sprintf("127.0.0.1:%d", m.Port) {
+				t.Fatal("proxy did not use the currently verified listener and account")
+			}
+		}
+	}
+	reject := func() {
+		t.Helper()
+		if c, err := a.runtimeProxyClient(ctx); c != nil || err == nil {
+			t.Error("overview accepted an unverified listener")
+		}
+		if c, err := a.subscriptionProxyClient(ctx, target); c != nil || !errors.Is(err, errSubscriptionProxyUnavailable) {
+			t.Error("download accepted an unverified listener")
+		}
+	}
+	svc.active = false
+	reject()
+	svc.active = true
+	svc.verifyErr = errors.New("different service")
+	reject()
+	svc.verifyErr = nil
+	serveConfigReadback(a, `{"mode":"rule","mixed-port":0,"allow-lan":false,"bind-address":"*","lan-allowed-ips":["127.0.0.0/8"],"lan-disallowed-ips":[]}`)
+	reject()
+
+	serveConfigReadback(a, live)
+	manager := a.Service
+	a.Service = nil
+	reject()
+	a.Service = manager
+	// No observation or digest is reusable across calls, even if the
+	// controller still reports the expected settings.
+	bin, cfg, _ := a.paths()
+	original := read(t, cfg)
+	write(t, cfg, append(original, '\n'))
+	reject()
+	write(t, cfg, original)
+	_, _, err = a.load()
+	testutil.NoError(t, err)
+	write(t, bin, []byte("modified core"))
+	reject()
+}

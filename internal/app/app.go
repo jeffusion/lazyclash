@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/download"
@@ -44,6 +45,7 @@ type App struct {
 	controlClient   func(manifest) controller.Client
 	tunNetwork      func(string, string) (tunControl, error)
 	proxyMutations  proxyMutations
+	lastApplied     atomic.Pointer[parsedGeneration]
 	CheckPorts      func(controller string, mixedPort int) error
 	ProbeProxy      func(context.Context, int) error
 	ProbeUDP        func(int, []int) bool

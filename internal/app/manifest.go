@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -123,12 +124,42 @@ type deployedConfig struct {
 	raw                 []byte
 }
 
+// Keep one parsed result per App. The manifest digest covers the saved
+// mode and general settings, which also affect ReadAppliedConfig.
+type parsedGeneration struct {
+	target, manifestSHA, configSHA string
+	applied                        mihomo.AppliedConfig
+}
+
+// Only call after checking the actual bytes against the generation pin.
+// Never retain the YAML or a proxy account (it includes the password).
+func (a *App) parseGeneration(m manifest, cfg deployedConfig) (mihomo.AppliedConfig, error) {
+	if last := a.lastApplied.Load(); last != nil && last.target == cfg.target &&
+		last.manifestSHA == cfg.manifestSHA && last.configSHA == m.SHA {
+		return last.applied, nil
+	}
+	applied, err := mihomo.ReadAppliedConfig(cfg.raw, m.Mode, m.CoreSettings)
+	if err == nil && len(applied.ProxyUsers) == 0 {
+		a.lastApplied.Store(&parsedGeneration{cfg.target, cfg.manifestSHA, m.SHA, applied})
+	}
+	return applied, err
+}
+
 func (a *App) load() (manifest, string, error) {
 	m, deployed, err := a.loadCurrent()
 	return m, deployed.target, err
 }
 
 func (a *App) loadCurrent() (manifest, deployedConfig, error) {
+	return a.readCurrent(context.Background())
+}
+
+// Interactive observations can be abandoned during binary verification.
+// Transaction and recovery callers still complete their original checks.
+func (a *App) readCurrent(ctx context.Context) (manifest, deployedConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return manifest{}, deployedConfig{}, err
+	}
 	dir := filepath.Join(a.Home, "installation")
 	if _, err := os.Lstat(dir); err != nil {
 		return manifest{}, deployedConfig{}, err
@@ -138,12 +169,16 @@ func (a *App) loadCurrent() (manifest, deployedConfig, error) {
 	if err != nil {
 		return manifest{}, deployedConfig{}, diag.New("diagnostic.installation.noGeneration", "installation has no valid current generation; refusing to modify")
 	}
-	return a.loadGeneration(target)
+	return a.readGeneration(ctx, target)
 }
 
 // During a GEO switch current deliberately cannot be used as a directory.
 // Recovery may load only the guarded old generation named by its journal.
 func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
+	return a.readGeneration(context.Background(), target)
+}
+
+func (a *App) readGeneration(ctx context.Context, target string) (manifest, deployedConfig, error) {
 	dir := filepath.Join(a.Home, "installation")
 	for _, p := range []string{dir, filepath.Join(dir, "generations"), filepath.Join(dir, "runtime")} {
 		if err := existingDir(p); err != nil {
@@ -191,7 +226,8 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	if err := readGenerationRecipeSource(filepath.Join(dir, target), &m, a.systemService() != nil); err != nil {
 		return m, deployedConfig{}, err
 	}
-	applied, err := mihomo.ReadAppliedConfig(cfg, m.Mode, m.CoreSettings)
+	deployed := deployedConfig{target: target, manifestSHA: digest(raw), raw: cfg}
+	applied, err := a.parseGeneration(m, deployed)
 	if err != nil {
 		return m, deployedConfig{}, err
 	}
@@ -210,7 +246,7 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	if !info.Mode().IsRegular() {
 		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
 	}
-	hash, err := fileDigest(bin)
+	hash, err := fileDigestContext(ctx, bin)
 	if err != nil {
 		return m, deployedConfig{}, err
 	}
@@ -228,7 +264,7 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	if err := a.validateTUN(m, applied.TUN); err != nil {
 		return m, deployedConfig{}, err
 	}
-	return m, deployedConfig{target: target, manifestSHA: digest(raw), raw: cfg}, nil
+	return m, deployed, nil
 }
 
 func (a *App) readGenerationConfig(target, sha string) ([]byte, error) {

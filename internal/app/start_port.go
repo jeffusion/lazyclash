@@ -99,7 +99,7 @@ func (a *App) StartWithPort(ctx context.Context, conflict *StartPortConflict, po
 		if err := a.requireService(); err != nil {
 			return err
 		}
-		status, err := a.Service.Inspect(ctx)
+		status, err := a.serviceProcess(ctx)
 		if err != nil {
 			return err
 		}

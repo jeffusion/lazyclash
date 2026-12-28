@@ -114,11 +114,12 @@ func (a *App) subscriptionProxyClient(ctx context.Context, target profileDownloa
 				return profileDownloadChanged()
 			}
 		}
-		runtime, client, _, err := a.inspectRuntimeLocked(checkCtx)
-		if err != nil || runtime.State != "ready" {
+		status, err := a.observeServiceLocked(checkCtx)
+		if err != nil || !status.Active {
 			return errSubscriptionProxyUnavailable
 		}
-		m, api, pid = current, client, runtime.Service.PID
+		m, pid = current, status.PID
+		api = a.client(m, pid)
 		return nil
 	})
 	if ctx.Err() != nil {

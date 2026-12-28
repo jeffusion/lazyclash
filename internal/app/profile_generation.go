@@ -189,7 +189,7 @@ func (a *App) publishProfileGeneration(ctx context.Context, old string, m manife
 }
 
 func (a *App) checkProfileProcess(ctx context.Context, expected service.Status) error {
-	observed, err := a.verifiedStatus(ctx)
+	observed, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return err
 	}

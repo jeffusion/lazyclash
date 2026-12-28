@@ -39,6 +39,14 @@ func (a *App) verifiedStatus(ctx context.Context) (service.Status, error) {
 	return a.Service.Inspect(ctx)
 }
 
+// verifiedProcess keeps the ownership check before inspecting the unit.
+func (a *App) verifiedProcess(ctx context.Context) (service.Status, error) {
+	if err := a.verifyService(ctx); err != nil {
+		return service.Status{}, err
+	}
+	return a.serviceProcess(ctx)
+}
+
 // loadManaged checks ownership of the service before editing the live core.
 // The caller holds the instance lock and decides which states permit the edit.
 func (a *App) loadManaged(ctx context.Context) (manifest, deployedConfig, service.Status, error) {
@@ -139,7 +147,7 @@ func (a *App) waitReady(ctx context.Context, m manifest) error {
 		if err := ctx.Err(); err != nil {
 			return timeout(err)
 		}
-		status, err := a.Service.Inspect(ctx)
+		status, err := a.serviceProcess(ctx)
 		if err != nil {
 			return err
 		}
@@ -243,7 +251,7 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 		return err
 	}
 	bin, config, data := a.paths()
-	status, err := a.verifiedStatus(ctx)
+	status, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return err
 	}
@@ -269,7 +277,7 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 		return err
 	}
 	defer candidate.Close()
-	status, err = a.Service.Inspect(ctx)
+	status, err = a.serviceProcess(ctx)
 	if err != nil {
 		return err
 	}
