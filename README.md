@@ -70,6 +70,8 @@ sha256sum --check --ignore-missing lazyclash_v*_SHA256SUMS &&
 2. 按向导安装 Mihomo，然后导入订阅链接或本地 YAML 配置。
 3. 回到「概览」，在「内核状态」中选择「启动」。
 
+**Linux 虚拟网卡默认关闭。** 普通代理无需 sudo。首次开启虚拟网卡会请求管理员批准，Mihomo 可接管整台主机的网络，包括其他账号和系统服务。日常开关保留内核 PID 和网络权限。要移除权限，请在虚拟网卡设置中选择「撤销授权」。[权限边界](docs/permissions.md) · [参数与优先级](docs/settings.md#虚拟网卡)
+
 ---
 
 <p align="center">

@@ -84,7 +84,7 @@ python3 scripts/overview-pty.py --lang zh-Hans --profile truecolor --scenario ru
 
 用 `python3 scripts/overview-pty.py --scenario desktop` 检查概览「代理设置」的整行悬停高亮。脚本在 160×45 下依次指向名称、齿轮、状态文字、开关和行内空白，核对控件配色与点击范围，并检查移出卡片后底色是否恢复。
 
-用 `python3 scripts/overview-pty.py --scenario start-limit --profile truecolor` 在 239×54、80×24 和 160×45 检查 systemd 启动限频提示。脚本在 160×45 点击「重试」，模拟启动被拒，检查错误通知约 8 秒后消失，内核状态卡仍保留限频原因。再次重试成功后，成功通知保留约 3 秒。改用 `--scenario tun-notices` 可在 160×45 验证首次 TUN 授权提示由切换结果替换，启用和关闭成功通知各保留约 3 秒。该场景使用模拟授权，不执行 sudo 或修改路由。
+用 `python3 scripts/overview-pty.py --scenario start-limit --profile truecolor` 在 239×54、80×24 和 160×45 检查 systemd 启动限频提示。脚本在 160×45 点击「重试」，模拟启动被拒，检查错误通知约 8 秒后消失，内核状态卡仍保留限频原因。再次重试成功后，成功通知保留约 3 秒。改用 `--scenario tun-notices` 可在 160×45 验证首次 TUN 授权提示由切换结果替换，启用和关闭成功通知各保留约 3 秒。该场景还会以 160×45、120×32 和 80×24 打开原生 TUN 设置，检查字段来源、协议栈选择和恢复跟随。该场景使用模拟授权，不执行 sudo 或修改路由。
 
 「站点延迟」的四个场景覆盖默认四站的两行两列布局、闪电按钮的悬停与聚焦提示、单站和批量测试、超时与失败、增删改、拖动排序和「全部站点」列表。另用 `ip-route` 检查切换路由后，出口地址、归属地、风险系数和 IP 类型都来自最新一次查询。120×32 下悬停可查看完整归属地和被截短的英文 IP 类型，提示需避开地址。80×24 和 40×16 下检查长 IPv6 分别分成两行和三行，归属地保留州名。默认检查中英文、真彩、256 色和无色终端，使用内存后端模拟响应。结果截图包含 160×45、120×32、80×24 和 40×16。
 
@@ -433,11 +433,11 @@ go test -c -o "$dir/tun.test" ./internal/service/tun
 sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Route$' -test.v
 ```
 
-用户与 root 实例并存、用户和整机 TUN 及故障恢复使用发行包验收。在宿主执行 `make package VERSION=dev`，解压与 VM 架构匹配的归档。传入宿主上解压出的 lazyclash 和 VM 内已有的 Mihomo，两者均使用绝对路径。此场景需要 VM 内的免密码 sudo 和空闲的测试资源。仅在一次性 VM 中运行。系统会部署受保护的辅助程序和激活模板，重新验收时应使用同一构建的辅助程序。
+用户与 root 实例并存、整机 TUN 和故障恢复使用发行包验收。执行 `make package VERSION=dev`，解压与 VM 架构匹配的归档。传入宿主上解压出的 lazyclash 和 VM 内已有的 Mihomo，两者均使用绝对路径。使用一次性 VM 中已具备非交互 sudo 的测试账号。测试机需要 Linux TUN、ACL 和文件能力支持。测试只可使用隔离数据和受控流量。
 
-在没有 `~/.local/bin/lazyclash` 的一次性账号下运行。首次验收应使用未安装系统 lazyclash 和网络辅助程序的干净 VM。脚本使用 `install -Dm 0755` 安装到用户目录，先测试普通用户，检查取消时未部署、确认后系统副本内容和权限正确，且没有遗留安装暂存目录。已有可信入口时走复用授权路径。
+使用未安装 `~/.local/bin/lazyclash`、没有现存用户内核、系统实例、受保护内核或 TUN 归属的干净账号。用已内置摘要的官方 Mihomo，避免自定义内核的额外审批。脚本验证用户与系统实例的普通代理、真实终端授权、取消、服务类型不变、受保护的执行路径、实际进程身份和 `CAP_NET_ADMIN`。不要在日常账号或生产主机运行。
 
-用户用例还检查 UID 路由隔离、反复开关时原 PID 与已建立的 CONNECT 隧道、过滤表消失、工作进程被终止、重启和主动撤权。整机用例检查已有规则引用空路由表时拒绝接管、非 root 内核的权限、IPv4 HTTP 转发、DNS 劫持和停止后的资源清理。两种作用域都对照建卡前的 IPv6 路由查询结果核对网卡和策略路由，并检查 IPv4 HTTP、DNS 和 AAAA 应答。整机用例在异常退出后复核检测结果。
+检查两种作用域的热切换、20 次连续开关期间的 PID 和既有 CONNECT 隧道、普通用户及其他账号和 root 的 HTTP 流量、DNS 劫持、IPv6 出口、并发竞争、启动占用、交接与资源释放。外部规则占用原生路由表时应拒绝接管并保留其他网络设置。测试还会短暂修改活动测试设备的 MTU 并加入指向该表的额外策略规则，核对两次状态异常和原样恢复。应用需要保留外部规则。异常退出只清理能够证明归属的资源，未知残留应阻止后续接管。
 
 请分别在有 IPv6 出口和没有 IPv6 出口的专用 VM 上验证。有出口时检查 IPv6 HTTP 经过 TUN。没有出口时，即使其他接口有局域网 IPv6 地址，TUN 也不应分配 IPv6 地址或安装 IPv6 规则。保持全局 IPv6 与 DNS IPv6 开启，使用同时含 IPv6 和 IPv4 地址的域名验证默认请求能回退到 IPv4。切换网络后重启内核，复查网卡、路由和配置热加载。
 
@@ -454,12 +454,18 @@ sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Ro
 
 ### 无 systemd 的内置托管
 
-在专用 Alpine VM 中验证监护进程、退出 SSH 后的运行状态、异常重启、用户与 root 实例并存，以及 TUN 清理。脚本在回环 SSH 会话中使用一次性测试账号，先在 sudo 密码提示处按 Ctrl+C，核对代理和权限未变，再通过终端输入随机测试密码。后续启停仅允许程序安装的固定唤起命令。
+使用未由 systemd 引导的专用 Linux VM，验证每实例监护、SSH 断开后的运行状态、异常重启、用户与 root 实例并存、TUN 授权及撤权。脚本在回环 SSH 会话中使用一次性账号，先在 sudo 提示处按 Ctrl+C，确认代理和权限未变，再使用随机测试密码授权。密码只通过终端输入，不记录在证据中。
 
-环境需要 iproute2、nftables、sudo、Python 3、OpenSSH 和可用的双栈 TUN。此用例刻意限制临时账号只能执行精确的授权和撤权命令。请按[管理员预装方式](permissions.md#普通用户首次开启)将同一份测试构建安装到受保护的辅助程序路径。将仓库的 `scripts/` 放在 VM 中，并把匹配该机架构的 `lazyclash`、`lazyclash-fixture` 和 `mihomo` 放在同一目录。增加可执行的 `mihomo-old` 可验证 TUN 开启时暂存新版、原进程继续运行，以及重启复用原授权。
+环境需要 iproute2、sudo、Python 3、OpenSSH、带密码验证的 sudo 管理组（Debian 使用 `sudo`，Alpine 使用 `wheel`），以及可供非 root 账号读写的 `/dev/net/tun`。测试不会安装额外的 sudoers 规则或网络辅助程序。将仓库 `scripts/` 放在 VM 中，并把匹配该机架构的 `lazyclash`、`lazyclash-fixture` 和官方 `mihomo` 放在同一目录。添加旧版 `mihomo-old` 可验证已授权内核更换时重新批准、切换进程和恢复原策略。
 
 ```sh
 sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --evidence /tmp/lazyclash-builtin-evidence
+```
+
+再加入 `mihomo-middle`，用 `mihomo-old`、`mihomo-middle` 和 `mihomo` 分别提供 v1.19.34、v1.19.35 和 v1.19.36。下面的独立场景让两个临时普通账号与系统实例同时恢复已保存的开关。核对三个普通代理均就绪、仅一个实例接管，另两个代理的出站连接由当前持有者转发。顺次交接后复查 PID、版本、授权和 ACL，另一账号不能执行受保护内核。最后在系统实例切换期间打断管理命令，验证准备中的归属可以阻止另一个账号接管。该用例需要 Python 提供 `os.pidfd_open` 和 `signal.pidfd_send_signal`，用于精确暂停和恢复测试进程。
+
+```sh
+sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --handoff-only
 ```
 
 ### Linux amd64 隔离验收
@@ -468,7 +474,30 @@ sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --evidence /
 
 工作流在支持 KVM 的 x86_64 主机上生成并校验两个本地快照，按固定 SHA-256 校验 Mihomo v1.19.34，随后启动没有外网网卡的 Debian 12 虚拟机。虚拟机用模拟网卡和本地 HTTP、DNS 服务验证双栈路由，整机 TUN 只影响虚拟机。版本快照用于系统安装和 Bash、Zsh、Fish 启动测试，开发快照用于 systemd 双实例、用户与整机 TUN 和撤权测试。正式版本首次授权所需的公开摘要须在发布后另行验证。工作流不会创建标签或发布附件。
 
+### systemd 双实例随系统冷启动
+
+只在可丢弃的独立 VM 内进行。预先保留控制台，确认用户启用了 linger，两个作用域均没有同名服务、受保护内核或待恢复事务。为测试管理链路配置明确的排除网段，避免失去登录连接。
+
+1. 用 `scripts/fixture` 为普通用户和系统实例指定相同的专用服务名及各自的数据目录。安装两份不同版本的官方内核，配置不同的代理端口、网卡名称和策略路由表。配置文件中的 `tun.enable` 均设为 `false`。
+2. 在停机状态对双方分别执行夹具的 `tun grant` 和 `cli core enable`。核对 user 和 system 两份单元均为 enabled、inactive。两边的 `TUN` 和 `Capabilities.tun_authorized` 为真，两个接口均不存在。记录 VM 的 `/proc/sys/kernel/random/boot_id`。
+3. 重启这台 VM，核对引导 ID 已变化。等待两个单元进入 active，检查两边的 `cli status --json`。两个进程的有效能力均只有 `CAP_NET_ADMIN`，PID 不同，版本与各自安装版本一致。两边报告相同的 `TUNOwner`，其中一边 `TUNActual` 为真，另一边 `TUNOccupied` 为真。核对实际接口索引，通过两个普通代理分别访问测试 HTTP 服务。
+4. 对持有方执行夹具的 `tun off`，核对设备和策略释放，再对等待方执行 `tun on --scope host --confirm-host`。确认归属互换，进程和授权不变，两个代理仍可用。最后依次停用自启、卸载两个测试内核，检查单元、受保护文件、用户归属目录和网卡已移除。
+
+### 原生 TUN 事务附加检查
+
+内置托管脚本会占用一个随机测试网卡名。在 SSH 终端打开虚拟网卡设置，仅固定该名称。检查变更确认默认聚焦返回编辑，并从共享用例读回保存的实例设置。在已运行的普通代理上发起首次授权。验证错误指明冲突接口，原接口索引保持不变，普通代理恢复原配置代和无能力的可执行文件。检查 `cores/<uid>`、`owners/<uid>` 及本地待处理事务都已清理。移除该测试接口，在设置页用 `r` 恢复跟随配置。检查原有开关、内核 PID 和监护进程 PID 不变，没有其他字段被固定。随后重复正常授权、升级和撤销流程。
+
+提供 `mihomo-old` 时，脚本也会在已授权内核换版中验证回滚。它等到独立测试 UID 的受保护事务出现，在新的文件描述符上核对文件身份、审批摘要和能力，模拟候选内核丢失文件能力。确认原 inode、ACL、能力、审批记录、配置代与实际 TUN 都恢复后，再次换版。这项测试只能用于没有其他用户数据的专用 VM。
+
+在隔离 VM 的原用户实例中，分别在首次授权、换版、撤权的原子目录切换后中止一次性审批进程。下一次普通状态查询应保留两侧记录，拒绝自动提权。执行 `lazyclash doctor --recover-permission` 后核对原始代际、内核摘要、授权记录和启动状态。不要用进程名批量终止程序或直接删除归属文件。切换过程中如果是客户端退出，应由前台授权进程收到 EOF 后自动回滚。
+
+纯软件模拟器可设置 `LAZYCLASH_VM_TEST_TIMEOUT=4h` 延长 `verify-linux.sh` 的单包时限，默认仍为 15 分钟。
+
 ## 结果和证据
+
+当前重构的实测环境、检查结果与限制见[Linux 原生 TUN 验收记录](linux-native-tun-validation.md)。
+
+以下历史结果对应各自日期的代码。旧版单 UID 和网络辅助程序的验收不适用于当前原生整机 TUN。
 
 经统一记录器运行的测试将最近一次摘要写入 `.test-artifacts/managed/summaries/`。失败材料保存在 `.test-artifacts/managed/failures/`，共用 2 GB 预算。支持截图的 PTY 脚本可加 `--png --keep-artifacts --output 目录` 导出画面。顶层导出目录自动保留 7 天，并共用 2 GB 预算。需要长期保留的导出目录可在目录根部放置 `.keep` 文件。也可以运行 `make clean-test-artifacts` 立即执行同一套清理。`scripts/project-go` 会在最后一个并发构建退出后将项目 Go 缓存限制在 2 GB 左右。向他人分享前应检查订阅地址、API 密钥和原始配置是否已脱敏。
 

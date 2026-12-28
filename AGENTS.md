@@ -6,7 +6,7 @@ Go 1.26+ 的 Mihomo 管理器，以 TUI 为主。允许为明确需求重构，�
 
 - Cobra CLI 和 Bubble Tea TUI 共用 `internal/app` 用例，TUI 不调用 CLI。数据和协议逻辑归各业务包。包职责见[架构说明](docs/architecture.md)和[依赖检查](internal/architecture_test.go)。
 - 页面负责局部交互和渲染，根 TUI 协调导航、共享运行状态和弹窗。优先复用 Charm Bubbles v2，遵循[操作按钮顺序与焦点规则](docs/tui-modals.md#操作按钮顺序)，危险确认默认聚焦安全退出项。
-- 用户实例和 root 系统实例相互独立，`sudo lazyclash` 不复制或切换用户数据。系统实例用专用非 root 身份运行 Mihomo。普通代理无额外权限，明确确认开启 host TUN 后才授予 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`。
+- 用户实例和 root 系统实例相互独立，`sudo lazyclash` 不复制或切换用户数据。系统实例用专用非 root 身份运行 Mihomo。未授权的普通代理无额外权限。Linux 用户和系统实例均须明确确认整机 TUN，授权后只授予 `CAP_NET_ADMIN`。关闭 TUN 保留权限，撤权和更换已授权内核需管理员确认。
 - Linux 由 systemd 引导时使用 systemd，否则由每个实例的内置监护进程托管。管理事务中断后，在下次调用时恢复。详见[权限边界](docs/permissions.md)和[运行生命周期](docs/runtime-lifecycle.md)。
 - 运行实验使用隔离数据目录和专用服务名。切勿提交订阅凭据、API 密钥、原始配置或未脱敏日志。
 

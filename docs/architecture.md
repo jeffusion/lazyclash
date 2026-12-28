@@ -1,6 +1,6 @@
 # 代码结构与职责
 
-Linux 提供两种独立实例：普通用户使用 user scope，root 使用 system scope。`sudo lazyclash` 选择 root 实例，不复制或切换原用户配置。普通用户授权当前 UID 的 TUN，root 明确确认整机 TUN。同一网络命名空间内管理权独占。范围与权限见 [服务 scope](service-scopes.md)。项目不为旧 unit、manifest、目录布局或命令增加兼容层。
+Linux 提供两种独立实例：普通用户使用 user scope，root 使用 system scope。`sudo lazyclash` 选择 root 实例，不复制或切换原用户配置。两种实例均在明确授权后使用整机 TUN。同一网络命名空间内管理权独占。范围与权限见 [服务 scope](service-scopes.md)。项目不为旧 unit、manifest、目录布局或命令增加兼容层。
 
 lazyclash 的可执行程序入口位于根目录。`make build` 构建程序，`make package` 通过 [GoReleaser](../.goreleaser.yaml) 分别为 Linux amd64 和 arm64 生成单文件 `.gz` 和一份 SHA256SUMS。正式发行使用同一配置，将完整 Git 标签注入 `internal/version.Current`。`version` 统一处理发行标签校验和客户端稳定版比较。开发版展示使用 `Display()`，从 Go 嵌入的 Git 元数据读取提交号和工作区修改标记。升级、TUN 校验和订阅请求使用纯版本号。[在线安装器](https://github.com/lazyclash/lazyclash.github.io/blob/master/scripts/install.sh) 由官网仓库维护，下载并校验 `.gz` 后直接解压并安装 `lazyclash`。Cobra 子命令集中在 `internal/cli`。
 
@@ -52,7 +52,7 @@ internal/
     sysproxy/            系统代理接管、会话核验和恢复
   selfupdate/            lazyclash 自身的发行包检查、验证与替换
   service/               systemd 服务和 Linux 内置托管
-    tun/                 Linux TUN 授权、按需网络进程、资源认领与回收
+    tun/                 Linux 授权、按网络命名空间协调原生 TUN、资源核验与异常恢复
   store/                 实例数据路径、私有目录、原子替换和进程锁
   termtext/              终端文本、URI 分行和字节单位
   version/               客户端版本、发行标签和开发版显示
@@ -63,11 +63,11 @@ scripts/                 Linux、PTY、打包和端到端验证
 
 `proxy` 提供本机监听端点与公共绕过规则。`shellproxy` 和 `sysproxy` 分别管理 Shell 会话和操作系统代理。Mihomo 节点、代理组及选择协议归 `mihomo/controller`，代理组浏览和延迟测试界面归 `tui/pages/proxies`。
 
-顶层 `upgrade` 和仪表盘的「关于」共用 `app/client_update.go`，由 `selfupdate` 识别客户端来源、验证发行包并替换标准安装路径中的客户端。更新不依赖实例服务。公开的 `on` 和 `off` 操作当前终端。`core` 下的 `start`、`stop`、`restart`、`enable`、`disable`、`install`、`upgrade` 和 `uninstall` 管理当前实例的 Mihomo。只有执行具体操作时才初始化实例，直接运行 `core` 显示该组帮助。`status` 和 `doctor` 保留在顶层。内部服务、Shell 钩子和 TUN 入口保持隐藏。
+顶层 `upgrade` 和仪表盘的「关于」共用 `app/client_update.go`，由 `selfupdate` 识别客户端来源、验证发行包并替换标准安装路径中的客户端。更新不依赖实例服务。公开的 `on` 和 `off` 操作当前终端。`core` 下的 `start`、`stop`、`restart`、`enable`、`disable`、`install`、`upgrade` 和 `uninstall` 管理当前实例的 Mihomo。只有执行具体操作时才初始化实例，直接运行 `core` 显示该组帮助。`status` 和 `doctor` 保留在顶层。`doctor --recover-permission` 用于显式恢复中断的管理员授权。服务钩子、Shell 钩子和一次性授权入口保持隐藏。
 
 帮助和补全直接读取 Cobra 命令树，按注册顺序列出命令。帮助按终端宽度排列选项和说明，保留可复制的参数大小写。管道输出和设置了 `NO_COLOR` 的终端使用纯文本。
 
-`app` 调用 `profile`、`prefs`、`mihomo`、`service`、`netprobe`、`shellproxy` 和 `sysproxy` 等模块。Profile 和服务使用 `store` 提供原子文件更新及实例锁。控制器使用 Mihomo 配置端的监听类型，发行解析使用内核版本语义和受限执行身份，配置构建使用 GeoData 默认目录。内核下载、默认 GeoData 补齐和客户端更新检查共用 `download` 的下载方式。内核与 GeoData 传输共用进度报告。取 IP 和站点响应之前，`app` 先验证内核归属、已确认的代理端口、凭据和本地源地址，再把 HTTP 客户端交给 `netprobe`。Linux 后端与 TUN 钩子共用固定系统目录中的管理程序查找。
+`app` 调用 `profile`、`prefs`、`mihomo`、`service`、`netprobe`、`shellproxy` 和 `sysproxy` 等模块。Profile 和服务使用 `store` 提供原子文件更新及实例锁。控制器使用 Mihomo 配置端的监听类型，发行解析使用内核版本语义和受限执行身份，配置构建使用 GeoData 默认目录。内核下载、默认 GeoData 补齐和客户端更新检查共用 `download` 的下载方式。内核与 GeoData 传输共用进度报告。取 IP 和站点响应之前，`app` 先验证内核归属、已确认的代理端口、凭据和本地源地址，再把 HTTP 客户端交给 `netprobe`。Linux 后端与授权入口只从固定的系统目录查找管理程序。
 
 设置文件使用独立的 `settings.lock`。语言、主题、图标、起始页、快捷键提示和滚动条只需要这把锁，保存时无需等待服务管理。其他同时涉及实例状态的操作先取实例锁，再取设置锁。所有写入都在设置锁内重新读取、按字段修改并以原始字节为条件替换。首装镜像、首次成功运行、终端代理默认值及绕过规则也遵守此顺序。设置回调不得反向获取实例锁，提交后再同步系统和终端代理。
 
@@ -151,7 +151,7 @@ TUI 卡片的固定英文标题使用 Title Case，例如 `Core Status`。状态
 - `listeners.go` 决定哪些监听地址可由当前操作复用。`process` 读取实际监听及进程归属，`manifest.go` 和 `installation_tree.go` 核对配置代际和所有权。
 - `state.go`：绑定安装的运行意图、自启动偏好、操作状态与差异；Stop 优先于配置恢复。
 - `mode.go`、`capabilities.go`：模式持久化/动态应用和 user/system 能力边界。
-- `tun.go` 负责 TUN 授权复核、热切换、就绪验证、回滚与服务生命周期入口。
+- `tun.go`、`tun_apply.go` 和 `tun_start.go` 协调开关、热加载、验证和恢复。`tun_permission*.go` 管理首次授权、换版与撤权。`tun_settings.go` 将配置代与逐字段设置绑定，供 TUI 与共享用例使用。
 - `profile_import.go` 负责导入，`profile_refresh.go` 负责刷新与来源变更，`profile_edit.go` 协调当前项编辑。首次导入先保存资料库，再发布已校验的配置。后续导入和非当前项更新只写资料库。手动选用与首次自动选用共用热加载和恢复流程。
 - `removal.go`：验证停止、禁用与所属关系后移除内核，保留用户数据。
 
@@ -268,13 +268,13 @@ systemd 从同一次 `systemctl show` 读取 `MainPID`、`ExecMainPID` 和 `Exec
 
 ## 托管与安装
 
-每个实例独立安装和更新一份 Mihomo。systemd 和内置监护进程负责进程托管，TUN 不改变服务归属。两种实例均由原进程开关受管 TUN 监听，Mihomo 不持有网络管理能力。首次授权时，`service/tun` 优先使用受保护的入口。仅有用户目录安装时，由固定的[安装脚本](../internal/service/tun/bootstrap.sh)在一次 sudo 内核验并部署运行中的 lazyclash 副本，复用同一授权逻辑。TUI 交还终端后重新核对实例和进程身份。Linux 的网络辅助程序由系统套接字或内置后端按需唤起，受理固定的授权、准备、提交、查询、撤下和回收操作。详见[内核托管与管理事务](service-scopes.md#内核托管与管理事务)。
+每个实例独立安装和更新一份 Mihomo。systemd 和内置监护进程负责进程托管。明确批准后，普通用户通过 root 保护、按 UID 授权的可执行文件取得 `CAP_NET_ADMIN`，系统实例由服务管理器或降权入口提供该能力。前台 sudo 只运行[一次性安装入口](../internal/service/tun/approve.sh)，TUI 释放终端后由 sudo 自行处理密码。Mihomo 原生管理 TUN 网卡、地址、路由及 DNS。详见[内核托管与管理事务](service-scopes.md#内核托管与管理事务)。
 
-安装、更新、配置与 TUN 事务仍由调用进程执行，持久 journal 支持即时回滚及下一次调用恢复。托管后端独立监督已启动的内核并调用退出钩子。管理事务的恢复由下一次应用调用执行。安装不自动 Start/Enable，用户实例不自动修改 linger，普通用户首次授权 TUN 及撤权经系统 sudo 确认。root 数据固定为 `/var/lib/lazyclash/lazyclash-mihomo`，用户使用 XDG 数据目录，两者不共享安装记录。
+安装、更新、配置与 TUN 事务仍由调用进程执行，持久 journal 支持即时回滚及下一次调用恢复。托管后端独立监督已启动的内核并调用退出钩子。管理事务的恢复由下一次应用调用执行。安装不自动 Start/Enable，用户实例不自动修改 linger，普通用户首次授权、更换已授权内核或撤权时经 sudo 确认。root 数据固定为 `/var/lib/lazyclash/lazyclash-mihomo`，用户使用 XDG 数据目录，两者不共享安装记录。
 
-无 systemd 的 Linux 使用同一发行程序的内部命令运行每实例监护进程。稳定的 `installation/instance.json` 保存安装 ID、托管方式和私有 TUN 密钥，当前配置损坏时仍可核对归属。监护进程运行状态、进程身份和本次启动标识保存在 `builtin-service` 目录。系统实例的该目录由 root 管理。
+无 systemd 的 Linux 使用同一发行程序的内部命令运行每实例监护进程。稳定的 `installation/instance.json` 保存安装 ID、托管方式和网络授权状态，当前配置损坏时仍可核对归属。监护进程运行状态、进程身份和本次启动标识保存在 `builtin-service` 目录。系统实例的该目录由 root 管理。
 
-平台服务适配器负责作用域、权限和启动退出钩子。`app` 负责持久化运行意图和中断恢复。`service/tun` 保存网络资源的认领记录并清理已核验的接口、路由和规则。内置监护和 Shell 集成共用 `process` 的进程状态、启动标识和命名空间读取，并分别校验进程归属和交互会话。TUN 使用 `process` 读取命名空间和进程启动标识。网卡枚举位于 `app/bind_addresses_linux.go`。发行设备探测使用 `device_linux_amd64.go`，进程锁使用 `store/lock_unix.go`。[持久运行](runtime-lifecycle.md) · [权限边界](permissions.md)
+平台服务适配器负责作用域、权限和启动退出钩子。`app` 负责持久化运行意图和中断恢复。`service/tun` 记录命名空间归属，核对网卡和路由，仅在系统实例异常退出且能独立确认归属时清理残留规则。内置监护和 Shell 集成共用 `process` 的进程状态、启动标识和命名空间读取，并分别校验进程归属和交互会话。TUN 使用 `process` 读取命名空间和进程启动标识。网卡枚举位于 `app/bind_addresses_linux.go`。发行设备探测使用 `device_linux_amd64.go`，进程锁使用 `store/lock_unix.go`。[持久运行](runtime-lifecycle.md) · [权限边界](permissions.md)
 
 `tui/install_arrival.go` 在首次快照、窗口尺寸和终端颜色就绪后决定是否全屏显示安装表单。版本查询与绘制并行。查询先完成时保留安装或重试焦点，等终端信息齐备后决定布局。此时已有用户操作就沿用当前布局。首帧就能切换来源和语言，查询期间安装按钮暂不可用。已有内核、已首次运行或已有订阅的实例直接进入常规页面。
 
@@ -286,7 +286,7 @@ systemd 从同一次 `systemctl show` 读取 `MainPID`、`ExecMainPID` 和 `Exec
 
 未安装时，`tui/inline_install.go` 在概览页显示内核安装表单，复用 wizard 的检查、解析、预检与安装状态机。`wizard.inline` 与管理弹窗互斥，页面导航、焦点、滚动仍由概览管理；后台结果不会抢夺其他页面焦点。首屏只读查询最新稳定版，明确点击安装后才继续下载。摘要与编辑视图共享安装参数，平台和服务管理由当前实例确定。卡内按文件记录传输进度、活动时间与终态。安装包的可续传前缀按实例保存，重试时用 Range 和强 ETag 的 If-Range 校验响应。安装完成后保留结果卡。服务停止时默认聚焦「启动内核」。按 Esc 可收起结果卡，保持服务状态不变。「启动内核」复用概览的服务启动操作，仅在该次操作成功且最新快照确认内核运行后收起结果卡。设置页和安装向导共用下载弹窗。`download.Config` 将直连、GitHub 加速、指定代理或环境代理应用到版本查询、安装包探测及下载。弹窗单独维护草稿，后端成功保存之后才更新使用中的方式。
 
-latest 安装和升级检查从官方 `version.txt` 固定稳定标签，指定版本安装直接固定用户输入的标签；再由 `release.Resolver` 按设备能力构造资源 URL，并以有限 Range 请求探测兼容候选。Mihomo 的安装和升级不请求 GitHub Release API；独立的 [lazyclash 客户端更新检查](settings.md#lazyclash-客户端更新与发布) 只在手动触发后查询自身的公开发行信息。下载器检查响应、大小、gzip 完整性和精确可执行版本，应用层继续负责配置验证、事务发布与回滚；不提供上游预期摘要或签名验证。本地安装记录中的摘要用于文件变化和恢复身份检测，不能冒充上游真实性证明。
+安装和版本查询从官方 `version.txt` 或显式输入固定稳定标签，再由 `release.Resolver` 探测兼容资源。下载器校验独立取得的压缩包 SHA-256、大小、gzip 完整性及二进制版本。管理员端在暂存区再核验待授权映像。应用层负责配置验证、事务发布和回滚。详见[官方包完整性](core-updates.md#官方包完整性)及[lazyclash 客户端更新](settings.md#lazyclash-客户端更新与发布)。
 
 ## 终端代理集成
 

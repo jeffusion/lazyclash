@@ -69,3 +69,5 @@ See the [offline installation guide](https://lazyclash.pages.dev/en/guide/start/
 1. Run `lazyclash`. If your shell can't find a user installation, run `~/.local/bin/lazyclash`.
 2. Follow the wizard to install Mihomo, then import a subscription URL or a local YAML file.
 3. Return to **Overview** and select **Start** under **Core Status**.
+
+**Host TUN is off by default on Linux.** Ordinary proxy use requires no sudo. First activation asks for administrator approval to let Mihomo manage traffic for the entire host, including other users and system services. Subsequent toggles keep the same process and network permission. Choose **Revoke access** in TUN settings to remove the permission. [Permission model (Chinese)](docs/permissions.md)
