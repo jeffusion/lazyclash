@@ -201,23 +201,9 @@ func TestWebSocketHandshakeFailuresAreRedactedAndCancellationClosesRequest(t *te
 			}
 		})
 	}
-	closed := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
-		close(closed)
-	}))
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	err := (Client{BaseURL: server.URL}).StreamTraffic(ctx, func(Traffic) {})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("handshake lost cancellation: %v", err)
-	}
-	select {
-	case <-closed:
-	case <-time.After(time.Second):
-		t.Fatal("cancelled handshake left its request open")
-	}
+	checkRequestCancellation(t, "", func(ctx context.Context, client Client) error {
+		return client.StreamTraffic(ctx, func(Traffic) {})
+	})
 }
 
 func TestWebSocketStreamsRequireConsumers(t *testing.T) {

@@ -32,6 +32,8 @@ LAZYCLASH_TEST_MIHOMO=/absolute/path/to/mihomo \
   ./scripts/project-go test ./internal/mihomo/controller -run 'TestMihomo.*Integration$' -count=1 -v
 ```
 
+集成测试会等待夹具的代理端口或配置规则就绪。控制接口开始响应时，内核可能仍在加载配置。探测本机 HTTP 转发时，只对启动阶段的 502 做短暂重试。
+
 其中 `TestMihomoDNSPolicyOrderIntegration` 使用本机 UDP 应答器和 HTTP 测试服务，让两个规则集同时命中。普通域名和代理节点域名使用相反的策略顺序，分别验证原序、逆序和覆写首项后的上游选择。测试使用独立的 Unix 控制套接字，不改动系统 DNS。
 
 分享链接转换的测试矩阵可以在 Linux 用实际 Mihomo 验证。它为十二类链接各生成一份配置并运行内核的 `-t` 检查，不启动服务或连接节点：

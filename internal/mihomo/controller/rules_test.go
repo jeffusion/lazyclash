@@ -2,14 +2,12 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const ruleJSON = `{"index":0,"type":"DomainSuffix","payload":"example.invalid","proxy":"PROXY","size":-1}`
@@ -127,27 +125,14 @@ func TestRulesUseBoundedRequestsAndWithholdHTTPBodies(t *testing.T) {
 func TestRulesHonorCancellationBeforeAndDuringResponse(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		t.Run(fmt.Sprint(partial), func(t *testing.T) {
-			closed := make(chan struct{})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if partial {
-					_, _ = fmt.Fprint(w, `{"rules":[`)
-					w.(http.Flusher).Flush()
-				}
-				<-r.Context().Done()
-				close(closed)
-			}))
-			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-			defer cancel()
-			_, err := (Client{BaseURL: server.URL}).Rules(ctx)
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("cancellation lost: %v", err)
+			var prefix string
+			if partial {
+				prefix = `{"rules":[`
 			}
-			select {
-			case <-closed:
-			case <-time.After(time.Second):
-				t.Fatal("cancelled rules request remained open")
-			}
+			checkRequestCancellation(t, prefix, func(ctx context.Context, client Client) error {
+				_, err := client.Rules(ctx)
+				return err
+			})
 		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -74,6 +75,50 @@ func TestAPIRejectsRedirectsAndWithholdsErrorBody(t *testing.T) {
 	}
 	if err := (Client{BaseURL: "http://example.com:19090"}).Ping(t.Context()); err == nil {
 		t.Fatal("accepted remote API")
+	}
+}
+
+// A short deadline can expire before the handler runs. Check the deadline
+// itself and also cancel a request known to have reached the server. When
+// partial is set, the server starts the response before that cancellation.
+func checkRequestCancellation(t *testing.T, partial string, call func(context.Context, Client) error) {
+	t.Helper()
+	for _, want := range []error{context.DeadlineExceeded, context.Canceled} {
+		t.Run(want.Error(), func(t *testing.T) {
+			timeout := 30 * time.Millisecond
+			if want == context.Canceled {
+				timeout = 5 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			var started atomic.Bool
+			closed := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				started.Store(true)
+				if partial != "" {
+					_, _ = w.Write([]byte(partial))
+					w.(http.Flusher).Flush()
+				}
+				if want == context.Canceled {
+					cancel()
+				}
+				<-r.Context().Done()
+				close(closed)
+			}))
+			defer server.Close()
+			defer server.CloseClientConnections()
+			if err := call(ctx, Client{BaseURL: server.URL}); !errors.Is(err, want) {
+				t.Fatalf("cancellation lost: got %v, want %v", err, want)
+			}
+			if want == context.DeadlineExceeded && !started.Load() {
+				return
+			}
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+				t.Fatal("cancelled request remained open")
+			}
+		})
 	}
 }
 
