@@ -11,6 +11,23 @@ import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
+func TestNativeTUNDriverRequiresBothDriverAndMode(t *testing.T) {
+	for _, tc := range []struct {
+		driver, mode string
+		want         bool
+	}{
+		{"tun", "tun", true}, {"tun", "tap", false}, {"tun", "", false},
+		{"dummy", "tun", false}, {"tun", "tun0", false},
+	} {
+		var info unix.EthtoolDrvinfo
+		copy(info.Driver[:], tc.driver)
+		copy(info.Bus_info[:], tc.mode)
+		if tunDriver(&info) != tc.want {
+			t.Errorf("driver %q, mode %q: want %v", tc.driver, tc.mode, tc.want)
+		}
+	}
+}
+
 func TestNativeAutomaticAndManualRouteEvidence(t *testing.T) {
 	cfg := mihomo.TUNConfig{Device: "Native0", Inet6Address: []string{"fd00:1::1/126"}, Table: 2351, Rule: 9600}
 	manual := resources(cfg)

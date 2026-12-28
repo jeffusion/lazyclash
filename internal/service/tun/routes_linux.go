@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"syscall"
 
@@ -298,6 +296,13 @@ func (o Owner) released() error {
 	return nil
 }
 
+// Linux tun_get_drvinfo reports the same driver for TUN and TAP. Its
+// bus_info identifies the mode. Query a socket in our own network namespace:
+// a sysfs mount inherited across setns may still show the outer devices.
+func tunDriver(info *unix.EthtoolDrvinfo) bool {
+	return unix.ByteSliceToString(info.Driver[:]) == "tun" && unix.ByteSliceToString(info.Bus_info[:]) == "tun"
+}
+
 func (p Resources) verifyLink(cfg *mihomo.TUNConfig) (int, error) {
 	if !mihomo.ValidDevice(p.Device) {
 		return 0, errors.New("Mihomo did not report a TUN device")
@@ -306,7 +311,16 @@ func (p Resources) verifyLink(cfg *mihomo.TUNConfig) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if _, err := os.Stat(filepath.Join("/sys/class/net", p.Device, "tun_flags")); err != nil {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer unix.Close(fd)
+	driver, err := unix.IoctlGetEthtoolDrvinfo(fd, link.Name)
+	if err != nil {
+		return 0, fmt.Errorf("cannot verify the TUN device driver: %w", err)
+	}
+	if !tunDriver(driver) {
 		return 0, errors.New("the reported interface is not a TUN device")
 	}
 	if link.Flags&net.FlagUp == 0 || p.Index != 0 && link.Index != p.Index {
