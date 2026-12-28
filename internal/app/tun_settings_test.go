@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -116,5 +118,66 @@ func TestTUNPermissionRollbackProtectsSameBytesInAnotherFile(t *testing.T) {
 	testutil.NoError(t, removePlainCore(path, digest(b), removalIdentity(info)))
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("did not remove exact staged file")
+	}
+}
+
+func TestTUNProfileExplicitIPv4OnlyDoesNotRestrictFollowingProfile(t *testing.T) {
+	const custom = "tun: {inet6-address: ['fd90:1234::1/126']}\n"
+	for _, tc := range []struct {
+		name, next                string
+		running, upstream, reject bool
+	}{
+		{"stopped", "", false, true, false},
+		{"automatic", "", true, true, false},
+		{"explicit", custom, true, true, false},
+		{"no egress", "", true, false, false},
+		{"invalid explicit", custom, true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, svc := installedApp(t)
+			svc.active = tc.running
+			attachTUN(t, a, svc)
+			a.tunIPv6Available = func(context.Context) bool { return tc.upstream }
+			testutil.NoError(t, editProfileOverrides(t, a, "", []byte("tun: {inet6-address: []}\n")))
+			testutil.NoError(t, a.SetTUN(t.Context(), true))
+			m, old, err := a.loadCurrent()
+			testutil.NoError(t, err)
+			if !m.TUN || !m.tunIPv4Only {
+				t.Fatal("initial explicit IPv4 policy not applied")
+			}
+			a.tunDeviceFamily = func(string) (bool, bool) { return true, tc.running }
+			previous := a.HTTP.Transport
+			var sent []byte
+			a.HTTP.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPut && r.URL.Path == "/configs" {
+					var body struct{ Payload string }
+					testutil.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					// The test service reads the published -f file on an empty PUT.
+					if body.Payload == "" {
+						_, config, _ := a.paths()
+						sent = read(t, config)
+					} else {
+						sent = []byte(body.Payload)
+					}
+				}
+				return previous.RoundTrip(r)
+			})
+			change := editProfileOverrides(t, a, "", []byte(tc.next))
+			m, current, err := a.loadCurrent()
+			testutil.NoError(t, err)
+			if tc.reject {
+				if change == nil || old.target != current.target || sent != nil {
+					t.Fatal("incompatible IPv6 addresses must fail before publication")
+				}
+				return
+			}
+			testutil.NoError(t, change)
+			if !m.TUN || m.tunIPv4Only == tc.upstream {
+				t.Error("previous profile controlled IPv6 on a different profile")
+			}
+			if tc.running && tc.upstream && !bytes.Equal(sent, current.raw) {
+				t.Error("live payload did not match the published address family")
+			}
+		})
 	}
 }

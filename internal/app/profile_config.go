@@ -121,7 +121,7 @@ func (a *App) buildProfile(ctx context.Context, lib profile.Library, name string
 }
 
 func (a *App) buildProfileRecipe(ctx context.Context, record buildRecord, m manifest, engine bool) (profileBuild, error) {
-	cfg, _, view, err := a.buildRecipeView(record, m, true)
+	cfg, _, view, err := a.buildRecipeView(ctx, record, m, true)
 	if err == nil && engine {
 		var candidate *geoCandidate
 		candidate, err = a.prepareProfileCandidate(ctx, record.Profile, cfg)
@@ -140,17 +140,17 @@ func (a *App) buildAppliedRecipe(ctx context.Context, m manifest) (profileBuild,
 	return a.buildProfileRecipe(ctx, *m.Build, m, false)
 }
 
-func (a *App) buildRecipe(record buildRecord, m manifest) ([]byte, error) {
-	cfg, _, _, err := a.buildRecipeView(record, m, false)
+func (a *App) buildRecipe(ctx context.Context, record buildRecord, m manifest) ([]byte, error) {
+	cfg, _, _, err := a.buildRecipeView(ctx, record, m, false)
 	return cfg, err
 }
 
-func (a *App) buildRecipeView(record buildRecord, m manifest, preview bool) ([]byte, []byte, mihomo.ConfigEditView, error) {
+func (a *App) buildRecipeView(ctx context.Context, record buildRecord, m manifest, preview bool) ([]byte, []byte, mihomo.ConfigEditView, error) {
 	var view mihomo.ConfigEditView
 	opts := mihomo.BuildOptions{
 		Controller: m.Controller, Secret: m.Secret, MixedPort: m.Port, Listeners: m.Listeners,
 		ProxyUsers: m.proxyUsers, AccessRules: &m.accessRules, General: m.CoreSettings, DNSOverride: m.DNSOverride,
-		Mode: m.Mode, TUN: m.TUN, TUNIPv4Only: m.tunIPv4Only, TUNSettings: m.TUNSettings, GlobalOverride: []byte(record.GlobalOverride),
+		Mode: m.Mode, TUN: m.TUN, TUNIPv4Only: a.profileTUNIPv4Only(ctx, m, record), TUNSettings: m.TUNSettings, GlobalOverride: []byte(record.GlobalOverride),
 	}
 	if record.Profile == "default" {
 		opts.Base = []byte(mihomo.DefaultProfile)

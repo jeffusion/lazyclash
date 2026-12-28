@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
@@ -298,12 +299,12 @@ func (a *App) detectTUNIPv4Only(ctx context.Context, m manifest) bool {
 	return m.CoreSettings.IPv6 == "off" || !check(ctx)
 }
 
-func (a *App) readTUNFamily() (ipv4Only, found bool) {
+func (a *App) readTUNFamily(id string) (ipv4Only, found bool) {
 	if a.tunDeviceFamily != nil {
 		return a.tunDeviceFamily(a.Name)
 	}
 	o, err := tun.Current()
-	if err != nil || o.Service != a.Name || o.UID != os.Geteuid() || o.Phase != tun.Active {
+	if err != nil || o.Instance != id || o.Service != a.Name || o.UID != os.Geteuid() || o.Phase != tun.Active {
 		return false, false
 	}
 	return tun.DeviceIPv4Only(o.Device)
@@ -312,10 +313,43 @@ func (a *App) readTUNFamily() (ipv4Only, found bool) {
 // Never probe through a live queue. The network may have changed since
 // the generation was written while the service was stopped.
 func (a *App) activeTUNIPv4Only(m manifest) bool {
-	if only, found := a.readTUNFamily(); found {
+	if only, found := a.readTUNFamily(m.ID); found {
 		return only
 	}
 	return m.tunIPv4Only
+}
+
+// An empty address list can be an instruction in the old profile or
+// the result of automatic detection. Only the second should carry over
+// to a different profile. An IPv4-only link cannot handle the IPv6 probe.
+func (a *App) profileTUNIPv4Only(ctx context.Context, m manifest, next buildRecord) bool {
+	if !m.TUN || m.changedFamily || m.Build == nil || reflect.DeepEqual(*m.Build, next) {
+		return m.tunIPv4Only
+	}
+	only := a.activeTUNIPv4Only(m)
+	if !only || !m.tunIPv4Only || m.CoreSettings.IPv6 == "off" {
+		return only
+	}
+	authored, err := a.authoredTUNIPv6(ctx, m)
+	if err != nil || !authored {
+		return true
+	}
+	return a.detectTUNIPv4Only(ctx, m)
+}
+
+// The verified generation alone cannot distinguish a generated [] from
+// an authored one. Inspect the pinned inputs with automatic addressing off.
+func (a *App) authoredTUNIPv6(ctx context.Context, m manifest) (bool, error) {
+	if m.Build == nil {
+		return false, nil
+	}
+	m.TUN = false
+	ordinary, err := a.buildRecipe(ctx, *m.Build, m)
+	if err != nil {
+		return false, err
+	}
+	fields, err := mihomo.ReadTUNConfig(ordinary)
+	return fields.Inet6Address != nil, err
 }
 
 // A restart on a different network can select a different family from the
@@ -336,21 +370,8 @@ func (a *App) resolveTUNConfig(ctx context.Context, m manifest, payload []byte) 
 		}
 		payload = deployed.raw
 	}
-	if m.Build != nil {
-		// A generated [] looks identical to an authored [] in the active
-		// YAML. Inspect the original layers with automatic addressing off.
-		m.TUN = false
-		ordinary, err := a.buildRecipe(*m.Build, m)
-		if err != nil {
-			return nil, err
-		}
-		fields, err := mihomo.ReadTUNConfig(ordinary)
-		if err != nil {
-			return nil, err
-		}
-		if fields.Inet6Address != nil {
-			return payload, nil
-		}
+	if authored, err := a.authoredTUNIPv6(ctx, m); err != nil || authored {
+		return payload, err
 	}
 	return mihomo.WithTUNFamily(payload, only)
 }

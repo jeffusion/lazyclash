@@ -41,7 +41,7 @@ func (a *App) GetTUNSettings(ctx context.Context) (TUNEditor, error) {
 	// thing making a given combination usable while TUN is on.
 	m.TUNSettings = mihomo.TUNSettings{}
 	m.TUN = false
-	_, _, view, err := a.buildRecipeView(*m.Build, m, true)
+	_, _, view, err := a.buildRecipeView(ctx, *m.Build, m, true)
 	if err != nil {
 		return TUNEditor{}, err
 	}
