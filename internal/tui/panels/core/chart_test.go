@@ -1,12 +1,14 @@
 package core
 
 import (
+	"image"
 	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nelvko/lazyclash/internal/app"
@@ -89,5 +91,47 @@ func TestInstallChartDrawsOnlySampledCurve(t *testing.T) {
 		if slices.ContainsFunc(invalid.plot(8, 3), func(bits byte) bool { return bits != 0 }) {
 			t.Fatal("an invalid initial speed was plotted")
 		}
+	}
+}
+
+func TestInstallChartRasterMatchesSampling(t *testing.T) {
+	now := time.Unix(100, 0)
+	samples := Rates{
+		{At: now, rate: 100},
+		{At: now.Add(time.Second), rate: 45},
+		{At: now.Add(4 * time.Second)},
+		{At: now.Add(5 * time.Second), rate: 60},
+	}
+	size, cell := image.Pt(20, 3), image.Pt(10, 21)
+	draw := func(prev image.Image, day bool) image.RGBA64Image {
+		return samples.Raster(prev, size, cell, colorprofile.TrueColor, day)
+	}
+	picture := draw(nil, false)
+	if picture == nil || picture.Bounds() != image.Rect(0, 0, 200, 63) || draw(picture, false) != picture || draw(picture, true) == picture {
+		t.Fatal("bad extent or missed invalidation")
+	}
+	empty := picture.RGBA64At(0, 62)
+	count := func(from, to int) int {
+		n := 0
+		for x := from; x < to; x++ {
+			for y := range 63 {
+				if picture.RGBA64At(x, y) != empty {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if count(0, 42) < 50 || count(43, 196) != 0 || count(196, 200) == 0 {
+		t.Fatal("missing speed, fabricated interpolation through a gap or missing last sample")
+	}
+	samples[1].rate = 75
+	if draw(picture, false) == picture {
+		t.Fatal("retained mutable history")
+	}
+	if samples[2:3].Raster(nil, size, cell, colorprofile.TrueColor, false) != nil ||
+		samples.Raster(nil, size, cell, colorprofile.ANSI, false) != nil ||
+		samples.Raster(nil, image.Pt(1<<26, 2), cell, colorprofile.TrueColor, false) != nil {
+		t.Fatal("unsafe image instead of text fallback")
 	}
 }

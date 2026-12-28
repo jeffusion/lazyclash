@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"image"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -114,14 +115,14 @@ func overviewPanel(o View, width int, heading, content layout.Block, footer *lay
 	if !o.compactSummary {
 		b.Blank()
 	}
-	bodyY := top + len(b.Lines)
+	b.bodyOrigin = image.Pt(left, top+len(b.Lines))
 	b.Append(content)
 	if footer != nil {
 		b.footerY = top + len(b.Lines)
 		b.Append(*footer)
 	}
 	b.Lines = overviewSurface(b.Lines, width, len(b.Lines)+2, o)
-	b.highlightBodyRows(o, width, bodyY, content, rows)
+	b.highlightBodyRows(o, width, b.bodyOrigin.Y, content, rows)
 	visible := b.Targets[:0]
 	for _, target := range b.Targets {
 		target.X += left

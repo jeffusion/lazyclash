@@ -17,6 +17,11 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/theme"
 )
 
+func overviewTrafficChart(o View, width, height int) []string {
+	_, rows := trafficPlot(o, width, height)
+	return rows
+}
+
 func trafficChartTestNow() time.Time { return time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC) }
 
 func trafficChartFixedScale(maximum float64) trafficChartScale {

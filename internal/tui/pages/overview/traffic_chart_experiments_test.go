@@ -22,90 +22,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/theme"
 )
 
-// The alternative paths deliberately live in the test binary. The application's
-// default remains its original Bresenham rasterizer; experiments never change
-// samples, the history model, or the values presented to other pages.
-type trafficExperimentCurve struct {
-	x, y, slope []float64
-}
-
-func newTrafficExperimentCurve(x, y []float64) trafficExperimentCurve {
-	curve := trafficExperimentCurve{x: append([]float64(nil), x...), y: append([]float64(nil), y...), slope: make([]float64, len(x))}
-	if len(x) < 2 {
-		return curve
-	}
-	h, delta := make([]float64, len(x)-1), make([]float64, len(x)-1)
-	for i := range h {
-		h[i] = x[i+1] - x[i]
-		delta[i] = (y[i+1] - y[i]) / h[i]
-	}
-	if len(x) == 2 {
-		curve.slope[0], curve.slope[1] = delta[0], delta[0]
-		return curve
-	}
-	endpoint := func(hereH, nextH, hereD, nextD float64) float64 {
-		m := ((2*hereH+nextH)*hereD - hereH*nextD) / (hereH + nextH)
-		if m*hereD <= 0 {
-			return 0
-		}
-		if hereD*nextD < 0 && math.Abs(m) > 3*math.Abs(hereD) {
-			return 3 * hereD
-		}
-		return m
-	}
-	curve.slope[0] = endpoint(h[0], h[1], delta[0], delta[1])
-	last := len(h) - 1
-	curve.slope[len(x)-1] = endpoint(h[last], h[last-1], delta[last], delta[last-1])
-	for i := 1; i < len(x)-1; i++ {
-		if delta[i-1]*delta[i] <= 0 {
-			curve.slope[i] = 0
-			continue
-		}
-		w1, w2 := 2*h[i]+h[i-1], h[i]+2*h[i-1]
-		curve.slope[i] = (w1 + w2) / (w1/delta[i-1] + w2/delta[i])
-	}
-	return curve
-}
-
-// evaluate uses the unmodified source rates and shape-preserving cubic Hermite
-// interpolation. Clamping only protects the local range against floating point
-// roundoff; the slope construction already guarantees the interval's bounds.
-func (curve trafficExperimentCurve) evaluate(interval int, at float64) float64 {
-	h := curve.x[interval+1] - curve.x[interval]
-	t := max(0, min(1, (at-curve.x[interval])/h))
-	t2, t3 := t*t, t*t*t
-	value := (2*t3-3*t2+1)*curve.y[interval] + (t3-2*t2+t)*h*curve.slope[interval] +
-		(-2*t3+3*t2)*curve.y[interval+1] + (t3-t2)*h*curve.slope[interval+1]
-	low, high := min(curve.y[interval], curve.y[interval+1]), max(curve.y[interval], curve.y[interval+1])
-	return max(low, min(high, value))
-}
-
-func trafficExperimentSegments(points []traffic.Point, start, now time.Time) [][]traffic.Point {
-	var segments [][]traffic.Point
-	var current []traffic.Point
-	flush := func() {
-		if len(current) > 0 {
-			segments = append(segments, current)
-			current = nil
-		}
-	}
-	for _, point := range points {
-		if !point.Valid || point.Up < 0 || point.Down < 0 || point.At.IsZero() || point.At.Before(start) || point.At.After(now) {
-			flush()
-			continue
-		}
-		if len(current) > 0 {
-			delta := point.At.Sub(current[len(current)-1].At)
-			if delta <= 0 || delta > traffic.MaxGap {
-				flush()
-			}
-		}
-		current = append(current, point)
-	}
-	flush()
-	return segments
-}
-
+// The alternative Braille paths deliberately live in the test binary.
 func trafficExperimentThicken(cells []trafficChartCell, columns, rows int) []trafficChartCell {
 	out := append([]trafficChartCell(nil), cells...)
 	bits := [4][2]uint8{{1, 8}, {2, 16}, {4, 32}, {64, 128}}
@@ -125,7 +42,8 @@ func trafficExperimentThicken(cells []trafficChartCell, columns, rows int) []tra
 
 func trafficExperimentSmooth(points []traffic.Point, start, now time.Time, columns, rows int, position func(time.Time, float64) (int, int)) []trafficChartCell {
 	cells := make([]trafficChartCell, columns*rows)
-	for _, segment := range trafficExperimentSegments(points, start, now) {
+	g := trafficChartGeometry{start: start, now: now}
+	for segment := range g.segments(points) {
 		for _, upload := range []bool{true, false} {
 			x, rates := make([]float64, len(segment)), make([]float64, len(segment))
 			for i, point := range segment {
@@ -142,7 +60,7 @@ func trafficExperimentSmooth(points []traffic.Point, start, now time.Time, colum
 				}
 				continue
 			}
-			curve := newTrafficExperimentCurve(x, rates)
+			curve := newTrafficCurve(x, rates)
 			for i := 0; i < len(segment)-1; i++ {
 				if rates[i] == 0 && rates[i+1] == 0 {
 					continue
@@ -178,7 +96,7 @@ func TestTrafficExperimentPCHIPPreservesSamplesAndLocalRanges(t *testing.T) {
 		{"large", []float64{0, 1, 2}, []float64{0, 1e18, 0}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			curve := newTrafficExperimentCurve(test.x, test.y)
+			curve := newTrafficCurve(test.x, test.y)
 			for i := 0; i < len(test.x)-1; i++ {
 				for j := 0; j <= 256; j++ {
 					at := test.x[i] + (test.x[i+1]-test.x[i])*float64(j)/256

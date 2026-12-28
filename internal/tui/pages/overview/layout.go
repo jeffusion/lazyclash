@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"image"
 	"slices"
 	"strings"
 
@@ -12,6 +13,8 @@ import (
 // cardBlock carries section locations and vertical padding anchors for the two card layouts.
 type cardBlock struct {
 	layout.Block
+	bodyOrigin          image.Point
+	plot                *TrafficPlot
 	cards               []layout.Region
 	hoverRows           []layout.Region
 	footerY, emptyBodyY int
@@ -32,6 +35,11 @@ func (b *cardBlock) placeRegions(block cardBlock, x, y int) {
 			dst = append(dst, region)
 		}
 		return dst
+	}
+	if block.plot != nil {
+		plot := *block.plot
+		plot.Bounds = plot.Bounds.Add(image.Pt(x, y))
+		b.plot = &plot
 	}
 	b.Targets = place(b.Targets, block.Targets)
 	b.cards = place(b.cards, block.cards)
