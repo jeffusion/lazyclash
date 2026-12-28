@@ -443,7 +443,6 @@ def check_chinese_tun_confirmation(instance, terminal_class, work):
         path.write_text(json.dumps({"cells": screen.cells, "styles": screen.styles, "columns": columns, "rows": rows}))
         terminal.key(b"\r")
         terminal.wait_absent("授权虚拟网卡")
-        assert not instance.status()["TUN"]
         terminal.exit()
     finally:
         terminal.cleanup()
@@ -565,28 +564,41 @@ def wait_tun_grant(instance, terminal):
 def grant_in_tui(instance, terminal_class, work):
     before = instance.process()
     assert before[1] > 0 and before[2] == 0
-    assert not instance.status()["Capabilities"]["tun_authorized"]
+    original = instance.status()
+    assert original["Generation"] and not original["TUN"] and not original["Capabilities"]["tun_authorized"]
     role = "root" if instance.root else "user"
+
+    def confirm_cancellation():
+        status = instance.status()
+        assert not status["TUN"] and not status["Capabilities"]["tun_authorized"]
+        assert status["Generation"] == original["Generation"] and instance.process() == before
+
     print(f"Reviewing {role} authorization through the Chinese and English TUI", flush=True)
     check_chinese_tun_confirmation(instance, terminal_class, work)
-    for columns, rows in ((80, 24), (120, 36)):
+    confirm_cancellation()
+    # Finish each PTY before making blocking status queries. Otherwise a
+    # slow manager can fill its unread output and leave us clicking on a
+    # stale frame. Open a new session to verify cancellation persisted.
+    for columns, rows, approve in ((80, 24, False), (120, 36, False), (120, 36, True)):
         terminal = terminal_class(instance.command, columns=columns, rows=rows)
         try:
             terminal.wait("Overview", timeout=120)
             terminal.wait("Running", timeout=120)
             open_tun_confirmation(terminal, user=not instance.root)
             terminal.wait("Authorize and enable")
-            (work / f"pty-{role}-tun-{columns}x{rows}.txt").write_text(terminal.screen.text())
-            terminal.key(b"\r")
-            terminal.wait_absent("Authorize TUN")
-            assert not instance.status()["TUN"] and instance.process() == before
-            if columns == 120:
-                open_tun_confirmation(terminal, user=not instance.root)
+            if approve:
                 terminal.key(b"\t\r")
                 wait_tun_grant(instance, terminal)
+            else:
+                (work / f"pty-{role}-tun-{columns}x{rows}.txt").write_text(terminal.screen.text())
+                terminal.key(b"\r")
+                terminal.wait_absent("Authorize TUN")
             terminal.exit()
         finally:
             terminal.cleanup()
+        if not approve:
+            confirm_cancellation()
+            print(f"{role} default cancellation at {columns}x{rows} preserved the generation and unprivileged core", flush=True)
     status = instance.status()
     assert status["TUN"] and status["TUNActual"] and status["Capabilities"]["tun_authorized"]
     process = instance.process()

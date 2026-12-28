@@ -43,6 +43,16 @@ class GrantTests(unittest.TestCase):
         builtin.scopes.open_tun_confirmation(terminal, user=True)
         self.assertEqual(clicks, [(10, 14), (10, 15)])
 
+    def test_changed_generation_or_grant_after_default_cancel_prevents_approval(self):
+        before = {"Generation": "previous", "TUN": False, "Capabilities": {"tun_authorized": False}}
+        for change in ({"Generation": "other"}, {"Capabilities": {"tun_authorized": True}}, {"TUN": True}):
+            observations = iter((before, {**before, **change}))
+            instance = SimpleNamespace(root=False, status=lambda: next(observations), process=lambda: (123, 1000, 0))
+            with patch.object(builtin.scopes, "check_chinese_tun_confirmation"), patch("builtins.print"):
+                with self.subTest(change=change), self.assertRaises(AssertionError):
+                    # No subsequent PTY is available to approve a changed instance.
+                    builtin.scopes.grant_in_tui(instance, None, None)
+
     def test_grant_waits_for_verified_network_and_current_permission(self):
         observations = [
             {"Service": {"Active": active}, "TUN": desired, "TUNActual": actual,
