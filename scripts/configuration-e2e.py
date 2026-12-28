@@ -232,6 +232,8 @@ def check_configuration(instance):
         assert not profile_override.exists() and not global_override.exists()
         # Live general settings must preserve the independent routing mode.
         before = live_config()
+        assert before['tun']['enable'] is False, 'a subscription enabled TUN on an ordinary proxy'
+        assert before['tun']['device'] == 'foreign', 'the managed switch discarded the native TUN device'
         assert before['mode'] == applied['Mode']['desired']
         assert before['tcp-concurrent'] is False and before['find-process-mode'] == 'strict'
         temporary_mode = 'direct' if before['mode'] != 'direct' else 'rule'
