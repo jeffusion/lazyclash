@@ -124,6 +124,7 @@
   "diagnostic.source.readFile": "cannot read subscription file",
   "diagnostic.runtime.serviceUnavailable": "Linux core management is unavailable",
   "diagnostic.runtime.listenerNotReady": "Mihomo mixed proxy listener is not ready",
+  "diagnostic.runtime.supervisorTimeout": "The built-in supervisor did not finish starting Mihomo. Check the service status before retrying: %w",
   "diagnostic.runtime.apiNotReady": "Mihomo API did not become ready: %w",
   "diagnostic.runtime.socketPathLength": "Mihomo control socket path exceeds the Unix socket limit (%d bytes); choose a shorter data directory",
   "diagnostic.runtime.serviceFailed": "Mihomo service failed (result=%s, exit=%d); inspect status before retrying",

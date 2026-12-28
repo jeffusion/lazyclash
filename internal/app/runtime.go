@@ -143,15 +143,48 @@ func (a *App) probeProxyHost(ctx context.Context, host string, port int) error {
 
 const coreReadyTimeout = 10 * time.Second
 
-func (a *App) waitReady(ctx context.Context, m manifest) error {
-	// systemctl start waits for ExecStartPost. The builtin launcher
-	// returns as soon as its supervisor is published, before the core
-	// integrity checks and the TUN restoration hook have even started.
-	limit := coreReadyTimeout
-	if _, ok := a.Service.(*service.Builtin); ok {
-		limit = time.Minute
+// systemctl start waits for ExecStartPost. The builtin supervisor returns
+// before it verifies the installation, then publishes the core PID before
+// exec and the ready hook. Give each phase a bounded wait. A restart must
+// not renew either deadline.
+func waitBuiltinActivation(ctx context.Context, inspect func(context.Context) (service.Status, error)) error {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	phase, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	launched := false
+	for {
+		if err := phase.Err(); err != nil {
+			return err
+		}
+		st, err := inspect(phase)
+		if err != nil || st.State != "activating" {
+			return err
+		}
+		if !launched && st.PID > 1 {
+			launched = true
+			stop()
+			phase, stop = context.WithTimeout(ctx, time.Minute)
+			defer stop()
+		}
+		select {
+		case <-phase.Done():
+			return phase.Err()
+		case <-tick.C:
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, limit)
+}
+
+func (a *App) waitReady(ctx context.Context, m manifest) error {
+	if b, ok := a.Service.(*service.Builtin); ok {
+		if err := waitBuiltinActivation(ctx, b.Inspect); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return diag.New("diagnostic.runtime.supervisorTimeout", "The built-in supervisor did not finish starting Mihomo. Check the service status before retrying: %w", err)
+			}
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, coreReadyTimeout)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()

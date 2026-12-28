@@ -104,3 +104,39 @@ func TestRuntimePollManagerDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisorActivationBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name                                string
+		firstPID, active, callerLimit, want time.Duration
+		err                                 error
+	}{
+		{"already ready", 0, 0, 3 * time.Minute, 0, nil},
+		{"two slow phases", 48 * time.Second, 96 * time.Second, 3 * time.Minute, 96 * time.Second, nil},
+		{"stalled before exec", 2 * time.Minute, 3 * time.Minute, 4 * time.Minute, time.Minute, context.DeadlineExceeded},
+		{"restarts cannot extend", 8 * time.Second, 3 * time.Minute, 4 * time.Minute, 68 * time.Second, context.DeadlineExceeded},
+		{"caller ends early", time.Second, 10 * time.Second, 3 * time.Second, 3 * time.Second, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.callerLimit)
+				defer cancel()
+				start := time.Now()
+				err := waitBuiltinActivation(ctx, func(ctx context.Context) (service.Status, error) {
+					elapsed := time.Since(start)
+					if elapsed >= tc.active {
+						return service.Status{State: "active", Active: true, PID: 42}, nil
+					}
+					st := service.Status{State: "activating"}
+					if elapsed >= tc.firstPID {
+						st.PID = 42 + int(elapsed/time.Second)
+					}
+					return st, ctx.Err()
+				})
+				if !errors.Is(err, tc.err) || time.Since(start) != tc.want {
+					t.Errorf("waited %v with %v, want %v with %v", time.Since(start), err, tc.want, tc.err)
+				}
+			})
+		})
+	}
+}
