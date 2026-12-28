@@ -334,7 +334,7 @@ func copyGeoFile(ctx context.Context, source, stageDir, target, wantHash string,
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, sum), io.LimitReader(geoContextReader{ctx, src}, limit+1))
+	n, err := io.Copy(io.MultiWriter(tmp, sum), io.LimitReader(contextReader{ctx, src}, limit+1))
 	if err != nil {
 		return err
 	}

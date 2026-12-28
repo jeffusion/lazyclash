@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -134,6 +135,32 @@ func TestGeoCandidateRejectsCorruptDownloadAndUnsafeLinks(t *testing.T) {
 	testutil.NoError(t, os.Symlink("country.mmdb", filepath.Join(live, "ASN.mmdb")))
 	if _, err := hashGeoFiles(t.Context(), live); err == nil {
 		t.Fatal("accepted GEO symlink")
+	}
+}
+
+func TestGeoFileReadChecksLengthBoundsAndCancellation(t *testing.T) {
+	data := paddedCountryMMDB(1 << 20)
+	size := int64(len(data))
+	r := contextReader{t.Context(), bytes.NewReader(data)}
+	var hashed bytes.Buffer
+	if got, err := r.readDatabase(size, &hashed); err != nil || !bytes.Equal(got, data) || !bytes.Equal(hashed.Bytes(), data) {
+		t.Fatal("did not validate and hash exactly the same bytes", err)
+	}
+	for _, n := range []int64{size - 1, size + 1, 0} {
+		r.r = bytes.NewReader(data)
+		if got, err := r.readDatabase(n, io.Discard); err == nil || got != nil {
+			t.Fatalf("accepted changed database of advertised size %d", n)
+		}
+	}
+	r.r = nil // No read should be attempted for these inputs.
+	if _, err := r.readDatabase(256<<20+1, io.Discard); !errors.Is(err, errInvalidGeoMMDB) {
+		t.Fatal("oversized database was not rejected before allocation", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.ctx = ctx
+	if _, err := r.readDatabase(size, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled database inspection started reading", err)
 	}
 }
 

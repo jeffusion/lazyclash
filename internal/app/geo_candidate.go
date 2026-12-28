@@ -192,7 +192,10 @@ func (a *App) stageGeoCandidate(ctx context.Context, cfg []byte) (*geoCandidate,
 	if err := prepareValidationLinks(live, c.Data); err != nil {
 		return nil, err
 	}
-	copied, err := hashGeoFiles(ctx, c.Data)
+	// Check the copied MMDB records while hashing the same bytes. Keep
+	// even corrupt files in the comparison until the copy is accounted for.
+	rejected := make(map[string]bool)
+	copied, err := scanGeoFiles(ctx, c.Data, true, rejected)
 	if err != nil {
 		return nil, err
 	}
@@ -201,17 +204,11 @@ func (a *App) stageGeoCandidate(ctx context.Context, cfg []byte) (*geoCandidate,
 	}
 	// A corrupt unused database must not block MATCH-only profiles. Let -t
 	// reacquire a corrupt inherited MMDB only when the candidate needs it.
-	for name := range copied {
-		if kind := geoFileKind(name); kind == "mmdb" || kind == "asn" {
-			_, err := inspectGeoFile(ctx, c.Data, name, true)
-			if errors.Is(err, errInvalidGeoMMDB) {
-				err = os.Remove(filepath.Join(c.Data, name))
-				delete(copied, name)
-			}
-			if err != nil {
-				return nil, err
-			}
+	for name := range rejected {
+		if err := os.Remove(filepath.Join(c.Data, name)); err != nil {
+			return nil, err
 		}
+		delete(copied, name)
 	}
 	c.inherited = copied
 	ready = true
@@ -337,6 +334,12 @@ func hashGeoFiles(ctx context.Context, data string) (map[string]string, error) {
 }
 
 func inspectGeoFiles(ctx context.Context, data string, verify bool) (map[string]string, error) {
+	return scanGeoFiles(ctx, data, verify, nil)
+}
+
+// Only a new staging directory may discard inherited invalid databases.
+// Completed candidates and live installation checks must fail on any error.
+func scanGeoFiles(ctx context.Context, data string, verify bool, rejected map[string]bool) (map[string]string, error) {
 	root, err := os.OpenRoot(data)
 	if err != nil {
 		return nil, err
@@ -354,6 +357,10 @@ func inspectGeoFiles(ctx context.Context, data string, verify bool) (map[string]
 			continue
 		}
 		hash, err := inspectGeoFile(ctx, data, name, verify && (kind == "mmdb" || kind == "asn"))
+		if rejected != nil && errors.Is(err, errInvalidGeoMMDB) {
+			rejected[name] = true
+			hash, err = inspectGeoFile(ctx, data, name, false)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -383,20 +390,13 @@ func inspectGeoFile(ctx context.Context, dir, name string, verify bool) (string,
 		return "", diag.New("diagnostic.geo.file", "GEO assets must be regular files without links")
 	}
 	h := sha256.New()
-	reader := geoContextReader{ctx, f}
+	reader := contextReader{ctx, f}
 	if verify {
 		// The core may report success after downloading an invalid MMDB on
 		// its second initialization attempt. Open these bytes independently.
-		const limit = 256 << 20
-		if info.Size() > limit {
-			return "", errInvalidGeoMMDB
-		}
-		raw, err := io.ReadAll(io.LimitReader(io.TeeReader(reader, h), limit+1))
+		raw, err := reader.readDatabase(info.Size(), h)
 		if err != nil {
 			return "", err
-		}
-		if len(raw) > limit {
-			return "", errInvalidGeoMMDB
 		}
 		kind := geoFileKind(name)
 		if kind == "geosite" || kind == "geoip" {
@@ -425,14 +425,22 @@ func inspectGeoFile(ctx context.Context, dir, name string, verify bool) (string,
 	return hex.EncodeToString(h.Sum(nil)), ctx.Err()
 }
 
-type geoContextReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r geoContextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
+// The regular file has a bounded, known size. Read into one allocation
+// and probe past the end to detect concurrent growth.
+func (r contextReader) readDatabase(size int64, sum io.Writer) ([]byte, error) {
+	if size < 0 || size > 256<<20 {
+		return nil, errInvalidGeoMMDB
 	}
-	return r.r.Read(p)
+	if err := r.ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw := make([]byte, size+1)
+	n, err := io.ReadFull(io.TeeReader(r, sum), raw)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		return nil, err
+	}
+	if int64(n) != size {
+		return nil, diag.New("diagnostic.geo.changed", "GEO data changed during validation")
+	}
+	return raw[:n], nil
 }

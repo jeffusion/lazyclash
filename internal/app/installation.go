@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"debug/buildinfo"
@@ -28,18 +29,37 @@ func randomID() string {
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 func fileDigest(path string) (string, error) {
+	return fileDigestContext(context.Background(), path)
+}
+
+func fileDigestContext(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	return hashContents(f)
+	return hashContents(contextReader{ctx, f})
 }
 
 func hashContents(r io.Reader) (string, error) {
 	h := sha256.New()
-	_, err := io.Copy(h, r)
-	return hex.EncodeToString(h.Sum(nil)), err
+	if _, err := io.Copy(h, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	// Check cancellation between chunks even with a large caller buffer.
+	return r.r.Read(p[:min(len(p), 64<<10)])
 }
 
 // The managed unit runs this local binary. Mihomo's /version endpoint
