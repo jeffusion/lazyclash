@@ -65,6 +65,7 @@ type snapshotObservation struct {
 	versionErr error
 	proxies    map[string]controller.Proxy
 	proxyErr   error
+	groupOrder []string
 	groups     []controller.Group
 	members    controller.ProxyMembers
 	membersErr error
@@ -112,7 +113,7 @@ func (r *snapshotObservation) fetch(ctx context.Context, client controller.Clien
 		r.proxies, r.proxyErr = client.Proxies(directory)
 	}
 	if r.proxyErr == nil {
-		r.groups = controller.ProxyGroups(r.proxies)
+		r.groups = controller.ProxyGroups(r.proxies, r.groupOrder...)
 		if len(r.groups) > 0 {
 			r.members, r.membersErr = readProxyMembers(directory, client, r.proxies)
 		}

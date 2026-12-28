@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,6 +313,54 @@ func TestSnapshotGroupsAndMetadataShareOneObservation(t *testing.T) {
 	}
 	if groups := controller.ProxyGroups(snapshot.Proxies); len(groups) != len(snapshot.Groups) {
 		t.Fatal("metadata and group observations differ")
+	}
+}
+
+func TestSnapshotUsesAppliedProxyGroupOrder(t *testing.T) {
+	a, svc := installedApp(t)
+	path := fixtureFile(t, "groups.yaml", []byte(`proxy-groups:
+  - {name: 🚀 Main, type: select, proxies: [DIRECT]}
+  - {name: Missing, type: select, proxies: [DIRECT]}
+  - {name: Auto, type: select, proxies: [DIRECT]}
+rules: ['MATCH,🚀 Main']
+`))
+	if err := addTestSubscription(t.Context(), a, "ordered", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Apply(t.Context(), "ordered"); err != nil {
+		t.Fatal(err)
+	}
+	svc.active = true
+	a.HTTP = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/proxies":
+			return proxyTestResponse(r, `{"proxies":{
+				"Auto":{"type":"Selector","all":["DIRECT"]},
+				"GLOBAL":{"type":"Selector","all":["Auto","🚀 Main"]},
+				"Extra":{"type":"Selector","all":[]},
+				"🚀 Main":{"type":"Selector","now":"Auto","all":["DIRECT","Auto"]}
+			}}`), nil
+		case "/configs":
+			return proxyTestResponse(r, `{"mode":"rule"}`), nil
+		case "/providers/proxies":
+			return proxyTestResponse(r, `{"providers":{}}`), nil
+		default:
+			return proxyTestResponse(r, `{"version":"v1.19.33"}`), nil
+		}
+	})}
+	s, err := a.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, g := range s.Groups {
+		names = append(names, g.Name)
+	}
+	if !slices.Equal(names, []string{"🚀 Main", "Auto", "Extra", "GLOBAL"}) {
+		t.Fatalf("unexpected group order: %v", names)
+	}
+	if g := s.Groups[0]; g.Now != "Auto" || !slices.Equal(g.All, []string{"DIRECT", "Auto"}) {
+		t.Fatalf("lost live selection or member order: %+v", g)
 	}
 }
 

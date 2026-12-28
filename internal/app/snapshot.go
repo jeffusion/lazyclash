@@ -114,6 +114,7 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 					query = &snapshotObservation{
 						source: out.Source, configSHA: m.SHA, binarySHA: m.BinarySHA,
 						controllerRevision: string(revision), revisions: revisions,
+						groupOrder:       m.groupOrder,
 						deferPortDisable: out.startingWithMixedPort(),
 					}
 					client = a.client(m, out.Service.PID)
