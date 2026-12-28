@@ -22,10 +22,16 @@ type TUNImpact struct {
 }
 
 func NativeTUNImpact(autoRoute bool, dnsMode string) TUNImpact {
-	return TUNImpact{
-		ManualRoutes: !autoRoute,
-		SystemDNS:    dnsMode == "native" || dnsMode == "hijack" || dnsMode == "" && autoRoute,
+	// Mihomo logs an unrecognized DNS mode and falls back to the same
+	// default as an omitted mode. Keep the original YAML for the core.
+	systemDNS := autoRoute
+	switch dnsMode {
+	case "native", "hijack":
+		systemDNS = true
+	case "disabled":
+		systemDNS = false
 	}
+	return TUNImpact{ManualRoutes: !autoRoute, SystemDNS: systemDNS}
 }
 
 func tunImpact(t map[string]any) TUNImpact {

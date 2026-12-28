@@ -195,6 +195,8 @@ func TestTUNImpactPreviewAndReadbackUseTheSameDNSDefaults(t *testing.T) {
 		{"auto-route: false, dns-mode: native, dns-hijack: []", true, true, true},
 		{"dns-mode: hijack, dns-hijack: []", false, true, true},
 		{"dns-mode: disabled, dns-hijack: []", false, false, false},
+		{"dns-mode: unknown, dns-hijack: []", false, true, true},
+		{"dns-mode: unknown, auto-route: false, dns-hijack: []", true, false, false},
 		{"dns-mode: disabled, dns-hijack: [any:53]", false, false, true},
 	} {
 		raw := []byte("tun: {enable: false, " + tc.fields + "}")
@@ -204,6 +206,43 @@ func TestTUNImpactPreviewAndReadbackUseTheSameDNSDefaults(t *testing.T) {
 		testutil.NoError(t, err)
 		if view.TUNImpact.ManualRoutes != tc.manual || view.TUNImpact.SystemDNS != tc.system || cfg.NeedsDNS() != tc.resolver {
 			t.Fatalf("%q: preview=%+v resolver=%v", tc.fields, view.TUNImpact, cfg.NeedsDNS())
+		}
+	}
+}
+
+func TestTUNEquivalentOverrideValuesDoNotWarn(t *testing.T) {
+	opts := buildOptions("mode: rule")
+	opts.Overrides = []byte(`tun:
+  stack: gVisor
+  device: Meta
+  route-exclude-address: ["fd00:0000::/8", "192.0.2.0/24"]
+  dns-hijack: ["tcp://any:53", "any:53"]
+`)
+	opts.TUNSettings = TUNSettings{
+		Stack: "gvisor", Device: "meta",
+		RouteExcludeAddress: new([]string{"192.0.2.0/24", "fd00::/8"}),
+		DNSHijack:           new([]string{"any:53", "tcp://any:53"}),
+	}
+	_, report, err := BuildWithReport(opts)
+	testutil.NoError(t, err)
+	if !slices.Equal(report.Managed, []string{"tun.device"}) {
+		t.Fatalf("only device names differed: %v", report.Managed)
+	}
+	if report.Ownership["tun.stack"].Effective != EditSourceSettings || report.TUNFields["stack"] != "gvisor" {
+		t.Fatal("equivalent values must retain the selected source")
+	}
+}
+
+func TestTUNReadbackNormalizesPrefixesWithoutLosingHostOrPrefixLength(t *testing.T) {
+	request := TUNConfig{Inet6Address: []string{"fd00:0000:0000:0000::1/126"}, RouteExcludeAddress: []string{"2001:0db8::/32"}}
+	actual := TUNConfig{Inet6Address: []string{"fd00::1/126"}, RouteExcludeAddress: []string{"2001:db8::/32"}}
+	if !request.Matches(actual) {
+		t.Error("rejected equivalent IPv6 prefix spellings")
+	}
+	for _, address := range []string{"fd00::2/126", "fd00::1/127"} {
+		actual.Inet6Address = []string{address}
+		if request.Matches(actual) {
+			t.Errorf("accepted a different interface address %s", address)
 		}
 	}
 }

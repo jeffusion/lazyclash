@@ -1,6 +1,7 @@
 package mihomo
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -49,7 +50,28 @@ func sameTUNList(expected, actual []string) bool {
 	if expected == nil {
 		return true
 	}
-	a, b := slices.Clone(expected), slices.Clone(actual)
+	return equalTUNEntries(slices.Clone(expected), slices.Clone(actual))
+}
+
+// GET /configs serializes netip.Prefix values in canonical form. Do not
+// mask away the address bits of an interface or normalize rule-set names.
+func sameTUNPrefixes(expected, actual []string) bool {
+	if expected == nil {
+		return true
+	}
+	canonical := func(values []string) []string {
+		out := slices.Clone(values)
+		for i, value := range out {
+			if prefix, err := netip.ParsePrefix(value); err == nil {
+				out[i] = prefix.String()
+			}
+		}
+		return out
+	}
+	return equalTUNEntries(canonical(expected), canonical(actual))
+}
+
+func equalTUNEntries(a, b []string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)
@@ -66,8 +88,8 @@ func (t TUNConfig) Matches(actual TUNConfig) bool {
 		(t.Table == 0 || t.Table == actual.Table) && (t.Rule == 0 || t.Rule == actual.Rule) &&
 		(t.Fallback == 0 || t.Fallback == actual.Fallback) &&
 		sameTUNList(t.RouteAddressSet, actual.RouteAddressSet) && sameTUNList(t.RouteExcludeAddressSet, actual.RouteExcludeAddressSet) &&
-		sameTUNList(t.DNSHijack, actual.DNSHijack) && sameTUNList(t.Inet6Address, actual.Inet6Address) &&
-		sameTUNList(t.RouteAddress, actual.RouteAddress) && sameTUNList(t.RouteExcludeAddress, actual.RouteExcludeAddress)
+		sameTUNList(t.DNSHijack, actual.DNSHijack) && sameTUNPrefixes(t.Inet6Address, actual.Inet6Address) &&
+		sameTUNPrefixes(t.RouteAddress, actual.RouteAddress) && sameTUNPrefixes(t.RouteExcludeAddress, actual.RouteExcludeAddress)
 }
 
 func (t TUNConfig) NeedsDNS() bool {

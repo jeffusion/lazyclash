@@ -93,6 +93,29 @@ type instancePolicy struct {
 	tunFields               map[string]any
 }
 
+// Compare the values Mihomo will use. An explicit empty list suppresses
+// native defaults, and must remain distinct from an absent or null field.
+func sameTUNOverride(input map[string]any, key string, effective any) bool {
+	switch key {
+	case "stack":
+		raw, ok := input[key].(string)
+		stack, pinned := effective.(string)
+		return ok && pinned && strings.EqualFold(raw, stack)
+	case "dns-hijack", "route-exclude-address":
+		if list, pinned := effective.([]string); pinned {
+			raw, ok := stringReferences(input, key)
+			if !ok || input[key] == nil {
+				return false
+			}
+			if key == "route-exclude-address" {
+				return sameTUNPrefixes(raw, list)
+			}
+			return sameTUNList(raw, list)
+		}
+	}
+	return reflect.DeepEqual(input[key], effective)
+}
+
 func (p instancePolicy) describe(cfg, global, local map[string]any, report *ConfigEditView) {
 	report.Ownership = make(map[string]FieldOwnership)
 	record := func(path string, owner EditSource, conflict bool) {
@@ -159,14 +182,7 @@ func (p instancePolicy) describe(cfg, global, local map[string]any, report *Conf
 		case !definesField(cfg, path):
 			owner = EditSourceNative
 		}
-		if values, ok := v.([]string); ok {
-			list := make([]any, len(values))
-			for i, s := range values {
-				list[i] = s
-			}
-			v = list
-		}
-		record(path, owner, !reflect.DeepEqual(input[key], v))
+		record(path, owner, !sameTUNOverride(input, key, v))
 	}
 	dns, _ := cfg["dns"].(map[string]any)
 	for _, key := range []string{dnsEnableKey, "enhanced-mode", ipv6Key, "nameserver", "default-nameserver"} {
