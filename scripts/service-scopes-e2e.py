@@ -24,6 +24,12 @@ import time
 import uuid
 
 
+# Keep the literal HTTP targets distinct from the DNS fixture's answers.
+# redir-host can turn an address back into the queried name across reloads.
+TUN_HTTP_V4 = "203.0.113.78"
+TUN_HTTP_V6 = "2001:db8::78"
+
+
 def run(command, success=True, timeout=480, env=None):
     result = subprocess.run([str(x) for x in command], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=timeout, env=env)
@@ -492,7 +498,7 @@ def check_tun_family(instance, fixture, dns, has_ipv6):
     # Exercise real HTTP clients under three accounts. The targets belong to
     # documentation prefixes. Only the local HTTP proxy fixture can answer.
     for uid, prefix in ((os.getuid(), []), (0, ["sudo", "-n"]), (65534, ["sudo", "-n", "-u", "nobody"])):
-        for addr in ("203.0.113.77", "2001:db8::77"):
+        for addr in (TUN_HTTP_V4, TUN_HTTP_V6):
             route = run(["/usr/sbin/ip", "-j", "route", "get", addr, "uid", uid], success=None)
             selected = route.returncode == 0 and json.loads(route.stdout)[0]["dev"] == device
             if ":" in addr and not has_ipv6:
@@ -503,7 +509,7 @@ def check_tun_family(instance, fixture, dns, has_ipv6):
             previous = len(fixture.connects)
             response = run([*prefix, "curl", "--noproxy", "*", "-fsS", "--max-time", "20", f"http://{host}/"])
             assert response.stdout == b"lazyclash-scope-fixture\n"
-            assert host + ":80" in fixture.connects[previous:]
+            assert host + ":80" in fixture.connects[previous:], (uid, device, addr, "missing CONNECT")
     check_tun_dns(dns)
     assert socket.inet_pton(socket.AF_INET6, "2001:db8::77") in tun_dns_query(28)
     family = "dual-stack" if has_ipv6 else "IPv4-only"

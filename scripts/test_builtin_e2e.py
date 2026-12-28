@@ -1,5 +1,7 @@
 """Exercise built-in acceptance checks without changing a real launch or grant."""
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import signal
@@ -10,6 +12,20 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("builtin_e2e", Path(__file__).with_name("builtin-e2e.py"))
 builtin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builtin)
+
+
+class TrafficTests(unittest.TestCase):
+    def test_repeated_http_requires_a_new_connect_and_a_new_dns_probe(self):
+        host = builtin.scopes.TUN_HTTP_V4
+        fixture = SimpleNamespace(connects=[host + ":80"])
+        dns = object()
+        with patch.object(builtin, "request") as request, patch.object(builtin.scopes, "check_tun_dns") as probe:
+            with self.assertRaises(AssertionError):
+                builtin.check_tun_http_dns(fixture, dns)
+            probe.assert_not_called()
+            request.side_effect = lambda addr, port, _: fixture.connects.append(f"{addr}:{port}")
+            builtin.check_tun_http_dns(fixture, dns)
+            probe.assert_called_once_with(dns)
 
 
 class GrantTests(unittest.TestCase):
@@ -47,6 +63,27 @@ class GrantTests(unittest.TestCase):
 
 
 class CandidateCapabilityTests(unittest.TestCase):
+    def test_live_grant_loss_requires_a_test_login_running_the_approved_inode(self):
+        user = SimpleNamespace(ssh=SimpleNamespace(user="fixture"), data=Path("/test"))
+        digest = hashlib.sha256(b"").hexdigest()
+        for uid, owner, nlink, inode, approved in (
+                (0, 0, 1, 1, digest), (1001, 1001, 1, 1, digest), (1001, 0, 2, 1, digest),
+                (1001, 0, 1, 2, digest), (1001, 0, 1, 1, "different")):
+            fd = os.open(os.devnull, os.O_RDONLY)
+            observed = SimpleNamespace(st_dev=5, st_ino=inode, st_uid=owner, st_nlink=nlink)
+            live = SimpleNamespace(st_dev=5, st_ino=1)
+            with self.subTest(uid=uid, owner=owner, links=nlink, inode=inode, sha=approved), \
+                    patch.object(builtin.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=uid)), \
+                    patch.object(os, "readlink", return_value="old"), patch.object(os, "open", return_value=fd), \
+                    patch.object(os, "fstat", return_value=observed), patch.object(Path, "stat", return_value=live), \
+                    patch.object(Path, "read_bytes", return_value=json.dumps({"sha256": approved}).encode()), \
+                    patch.object(os, "removexattr", create=True) as remove:
+                with self.assertRaises(AssertionError):
+                    builtin.check_live_grant_loss(user, (321, 123))
+                remove.assert_not_called()
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
     def test_only_the_approved_new_inode_may_lose_its_capability(self):
         original = SimpleNamespace(st_dev=5, st_ino=1)
         receipt = SimpleNamespace(read_bytes=lambda: b'{"sha256":"approved"}')

@@ -179,8 +179,10 @@ class Instance:
         if not self.data.exists():
             return
         self.cli("core", "stop")
-        if self.ssh and self.status()["Capabilities"]["tun_authorized"]:
-            password_action(self, "tun", "revoke")
+        if self.ssh:
+            capabilities = self.status()["Capabilities"]
+            if capabilities["tun_authorized"] or capabilities.get("tun_needs_repair"):
+                password_action(self, "tun", "revoke")
         self.cli("core", "uninstall", "--yes")
         assert not self.data.exists()
         shutil.rmtree(self.home)
@@ -224,15 +226,10 @@ def request(host, port, target):
 
 
 def check_tun_http_dns(fixture, dns):
-    request("203.0.113.77", 80, "/through-tun")
-    assert "203.0.113.77:80" in fixture.connects
-    packet = bytes.fromhex("123401000001000000000000") + b"\x05probe\x07invalid\x00\x00\x01\x00\x01"
-    with socket.socket(type=socket.SOCK_DGRAM) as conn:
-        conn.settimeout(8)
-        conn.sendto(packet, ("203.0.113.53", 53))
-        reply, _ = conn.recvfrom(4096)
-        assert reply[:2] == packet[:2] and socket.inet_aton("203.0.113.77") in reply
-    assert dns.queries > 0
+    previous = len(fixture.connects)
+    request(scopes.TUN_HTTP_V4, 80, "/through-tun")
+    assert scopes.TUN_HTTP_V4 + ":80" in fixture.connects[previous:]
+    scopes.check_tun_dns(dns)
 
 
 def check_rejected_candidate(instance, binaries, port, target):
@@ -444,6 +441,50 @@ def authorize_user_tun(user, cancel):
         terminal.cleanup()
 
 
+def edit_tun_device(user, name):
+    # Exercise a real editor and its confirmation. Read back the persisted
+    # overrides separately so defaults copied from the preview fail the test.
+    before = user.assert_identity()
+    generation = os.readlink(user.data / "current")
+    terminal = Terminal(user.command(tty=True), columns=160, rows=45)
+    try:
+        terminal.wait("Built-in Supervisor", timeout=120)
+        terminal.wait("Host TUN", timeout=120)
+        terminal.settle()
+        x, y = terminal.screen.require_text("Proxy Settings")
+        terminal.click(terminal.screen.cells[y].index("›", x), y)
+        terminal.click_settings_gear("Host TUN")
+        terminal.wait("Saved switch", timeout=120)
+        terminal.wait("Device name", timeout=120)
+        terminal.settle()
+        if name:
+            terminal.key(b"\r")
+            terminal.wait("Use value", timeout=60)
+            terminal.key(b"\x15" + name.encode() + b"\r")
+            terminal.wait_absent("Use value", timeout=60)
+            terminal.wait(name)
+        else:
+            assert terminal.screen.setting_control("Device name", "Instance setting")
+            terminal.key(b"r")
+            terminal.wait_absent("Follow config for all fields", timeout=60)
+        terminal.settle()
+        terminal.click_text("[Save]")
+        terminal.wait("Review network changes", timeout=60)
+        terminal.wait("›[Back to edit]")
+        terminal.key(b"\t\r")
+        terminal.wait_absent("Review network changes", timeout=60)
+        terminal.wait_until(lambda: os.readlink(user.data / "current") != generation
+                            and not (user.home / "apply-pending.json").exists(),
+                            "No committed TUN settings generation", timeout=240)
+        editor = json.loads(user.use_case("tun", "settings").stdout)
+        assert editor["Settings"] == ({"device": name} if name else {})
+        terminal.settle()
+        terminal.exit()
+    finally:
+        terminal.cleanup()
+    assert user.assert_identity() == before and not user.status()["TUN"]
+
+
 def check_failed_authorization(user):
     # Fail in the native activation hook, after the image and service
     # registration have changed. The original proxy must be restored.
@@ -451,7 +492,7 @@ def check_failed_authorization(user):
     run(["ip", "tuntap", "add", "dev", name, "mode", "tun"])
     index = socket.if_nametoindex(name)
     try:
-        user.use_case("tun", "set", "device=" + name)
+        edit_tun_device(user, name)
         generation = os.readlink(user.data / "current")
         password_action(user, "tun", "grant", expected_error=name)
         status = user.ready()
@@ -466,7 +507,8 @@ def check_failed_authorization(user):
     finally:
         assert socket.if_nametoindex(name) == index
         run(["ip", "tuntap", "del", "dev", name, "mode", "tun"])
-    user.use_case("tun", "set", "device")
+    edit_tun_device(user, None)
+    report("SSH settings pinned and released one field while preserving the PID and saved switch")
     report("A conflicting device rolled the first grant back to the original unprivileged proxy")
 
 
@@ -519,6 +561,38 @@ def check_failed_authorized_upgrade(user, upgrade, version):
     return running
 
 
+def check_live_grant_loss(user, current):
+    # A removed file capability does not change the running process. Only
+    # touch the identified, approved binary of the temporary SSH login.
+    uid = pwd.getpwnam(user.ssh.user).pw_uid
+    binary = Path("/var/lib/lazyclash/cores") / str(uid) / "mihomo"
+    receipt = binary.with_name("approval.json")
+    generation = os.readlink(user.data / "current")
+    with os.fdopen(os.open(binary, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC), "rb") as core:
+        original = os.fstat(core.fileno())
+        digest = hashlib.sha256(core.read()).hexdigest()
+        if (uid == 0 or original.st_uid or original.st_nlink != 1
+                or not os.path.samestat(original, Path(f"/proc/{current[0]}/exe").stat())
+                or digest != json.loads(receipt.read_bytes())["sha256"]):
+            raise AssertionError("Refusing to change a core outside the live test installation")
+        capability = os.getxattr(core.fileno(), "security.capability")
+        os.removexattr(core.fileno(), "security.capability")
+    scopes.enable_tun(user, success=False)
+    status = user.ready()
+    assert status and status["TUN"] and status["TUNActual"] and status["TUNError"]
+    assert not status["Capabilities"]["tun_authorized"] and status["Capabilities"]["tun_needs_repair"]
+    assert (status["Service"]["PID"], status["Service"]["supervisor_pid"]) == current
+    assert os.readlink(user.data / "current") == generation
+    assert os.path.samestat(binary.stat(), original) and "security.capability" not in os.listxattr(binary)
+    password_action(user, "tun", "grant")
+    renewed = user.assert_identity(tun=True)
+    assert renewed[0] != current[0] and not os.path.samestat(binary.stat(), original)
+    assert os.getxattr(binary, "security.capability") == capability
+    assert json.loads(receipt.read_bytes())["sha256"] == digest
+    report("A lost file grant left the active tunnel intact and required explicit reauthorization")
+    return renewed
+
+
 def check_user_tun(user, root, upgrade):
     check_failed_authorization(user)
     before = user.assert_identity()
@@ -529,6 +603,7 @@ def check_user_tun(user, root, upgrade):
     assert user.status()["Capabilities"]["tun_authorized"]
     current = user.assert_identity(tun=True)
     assert current != before
+    current = check_live_grant_loss(user, current)
     # No tty is attached during these daily switches.
     for _ in range(2):
         scopes.enable_tun(root, success=False)
@@ -562,6 +637,61 @@ def check_user_tun(user, root, upgrade):
     assert not (Path("/var/lib/lazyclash/cores") / uid).exists()
     assert not (Path("/var/lib/lazyclash/owners") / uid).exists()
     report("User TUN over SSH passed cancellation, authorization, hot switching, supervisor loss and revocation")
+
+
+def check_interrupted_tun_activation(root, peer):
+    # Hold a verified fixture core while its manager journals the API
+    # request. Only a pidfd targets the core. The manager is a direct child.
+    pid, _ = root.assert_identity()
+    peer_identity = peer.assert_identity()
+    generation = os.readlink(root.data / "current")
+    journal = root.home / "apply-pending.json"
+    assert not journal.exists() and resources_released(root)
+    command = root.command("tun", "on", "--scope", "host", "--confirm-host", fixture=True)
+    with os.fdopen(os.pidfd_open(pid), "rb", buffering=0) as core:
+        assert os.path.samestat(Path(f"/proc/{pid}/exe").stat(), (root.data / "mihomo").stat())
+        signal.pidfd_send_signal(core.fileno(), signal.SIGSTOP)
+        try:
+            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as manager:
+                def in_flight():
+                    if manager.poll() is not None:
+                        raise AssertionError("TUN operation ended before sending the API request")
+                    try:
+                        state = json.loads(journal.read_bytes())
+                    except FileNotFoundError:
+                        return False
+                    if state.get("reloading", {}).get("pid") == pid:
+                        return state["tun_change"]["operation"]
+                    return False
+
+                try:
+                    operation = wait(in_flight, timeout=180)
+                finally:
+                    if manager.poll() is None:
+                        manager.kill()
+                    manager.wait(timeout=30)
+                assert manager.returncode == -signal.SIGKILL
+            scopes.enable_tun(peer, success=False)
+            blocked = peer.ready()
+            assert blocked and blocked["TUNOccupied"] and not blocked["TUNActual"]
+            owner = blocked["TUNOwner"]
+            assert owner["pid"] == pid and owner["operation"] == operation and owner["phase"] == "preparing"
+            assert journal.exists()
+            report("Interrupted API request kept its journal and blocked another instance")
+        finally:
+            signal.pidfd_send_signal(core.fileno(), signal.SIGCONT)
+    # The request may already be queued. Recover the exact previous
+    # generation, and prove the original process cannot finish it later.
+    restored = wait(root.ready, timeout=240)
+    assert restored["Service"]["PID"] != pid and restored["Capabilities"]["tun_authorized"]
+    assert not restored["TUN"] and restored["TUNActual"] is False
+    assert os.readlink(root.data / "current") == generation and not journal.exists()
+    assert resources_released(root) and not Path("/sys/class/net/Handoff2").exists()
+    scopes.enable_tun(peer)
+    assert peer.assert_identity(tun=True) == peer_identity
+    peer.use_case("tun", "off")
+    assert resources_released(peer)
+    report("Lost API reply recovered the original policy before the peer acquired TUN")
 
 
 def check_native_handoff(temp, stack, binaries, first, root, fixture):
@@ -643,6 +773,7 @@ def check_native_handoff(temp, stack, binaries, first, root, fixture):
         final = instance.ready()
         assert final["RunningVersion"] == versions[i] and final["Capabilities"]["tun_authorized"]
     report("Two ordinary accounts and root handed off without replacing a core, supervisor or grant")
+    check_interrupted_tun_activation(root, first)
 
 
 def exercise(args, temp, stack):
