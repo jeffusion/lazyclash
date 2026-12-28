@@ -453,7 +453,16 @@ def edit_tun_device(user, name):
         terminal.settle()
         x, y = terminal.screen.require_text("Proxy Settings")
         terminal.click(terminal.screen.cells[y].index("›", x), y)
-        terminal.click_settings_gear("Host TUN")
+        # Opening the card scrolls Settings to its first network row.
+        # A gear position in an intermediate frame can belong to another row.
+        terminal.wait("Enter Terminal Proxy Settings", timeout=60)
+        terminal.key(b"\x1b[B")
+        terminal.wait_absent("Enter Terminal Proxy Settings", timeout=60)
+        terminal.settle()
+        if "Enter TUN Settings" not in terminal.screen.text():
+            terminal.key(b"\x1b[B")
+        terminal.wait("Enter TUN Settings", timeout=60)
+        terminal.key(b"\r")
         terminal.wait("Saved switch", timeout=120)
         terminal.wait("Device name", timeout=120)
         terminal.settle()
