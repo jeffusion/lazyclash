@@ -16,8 +16,15 @@ func Crop(s string, w int) string {
 	return ansi.Truncate(s, w, "…")
 }
 func Pad(s string, w int) string {
-	s = Crop(s, w)
-	return s + strings.Repeat(" ", max(0, w-ansi.StringWidth(s)))
+	if w <= 0 {
+		return ""
+	}
+	width := ansi.StringWidth(s)
+	if width > w {
+		s = Crop(s, w)
+		width = ansi.StringWidth(s)
+	}
+	return s + strings.Repeat(" ", max(0, w-width))
 }
 func Wrap(s string, w int) string {
 	if w <= 0 {
@@ -51,8 +58,9 @@ func Overlay(base, box string, x, y, width, height int) string {
 }
 
 func PutRows(rows []string, x, y int, s string, width int) {
-	for i, line := range strings.Split(s, "\n") {
-		row := y + i
+	row := y - 1
+	for line := range strings.SplitSeq(s, "\n") {
+		row++
 		if row < 0 || row >= len(rows) || x >= width {
 			continue
 		}
@@ -62,7 +70,10 @@ func PutRows(rows []string, x, y int, s string, width int) {
 		if end <= start {
 			continue
 		}
-		fragment := Slice(line, start-x, end-x)
+		fragment := line
+		if start != x || end-x != lineWidth {
+			fragment = Slice(line, start-x, end-x)
+		}
 		left := Slice(rows[row], 0, start)
 		right := Slice(rows[row], end, width)
 		rows[row] = left + fragment + right
@@ -76,24 +87,50 @@ func Slice(s string, start, end int) string {
 		return ""
 	}
 	fragment := ansi.Cut(s, start, end)
-	// ansi.Cut retains a whole grapheme intersected by its left edge. Find that
-	// first printable cluster, remove it, and pad its visible cells in place.
-	if overhang := start - ansi.StringWidth(ansi.Cut(s, 0, start)); overhang > 0 {
-		remaining := fragment
-		var state byte
-		for len(remaining) > 0 {
-			_, width, consumed, next := ansi.DecodeSequence(remaining, state, nil)
-			state, remaining = next, remaining[consumed:]
-			if width > 0 {
-				fragment = strings.Repeat(" ", max(0, min(end-start, width-overhang))) + ansi.Cut(fragment, width, ansi.StringWidth(fragment))
-				break
-			}
-		}
+	// Cut keeps a glyph crossing the left edge and drops one crossing the
+	// right. Replace either glyph inside its original style so a partial
+	// cell keeps the background of the card underneath an overlay.
+	n := ansi.StringWidth(fragment)
+	if start > 0 && ansi.StringWidth(ansi.Cut(s, 0, start)) < start ||
+		n < end-start && ansi.StringWidth(s) > end {
+		fragment = ansi.Cut(blankCrossingGlyphs(s, start, end), start, end)
+	} else if n == end-start {
+		return fragment
 	}
 	return Pad(fragment, end-start)
 }
 
+func blankCrossingGlyphs(s string, start, end int) string {
+	var out strings.Builder
+	var state byte
+	x, from := 0, 0
+	for i := 0; i < len(s) && x < end; {
+		_, width, consumed, next := ansi.DecodeSequence(s[i:], state, nil)
+		if x < start && x+width > start || x+width > end {
+			out.WriteString(s[from:i])
+			out.WriteString(strings.Repeat(" ", width))
+			from = i + consumed
+		}
+		x, i, state = x+width, i+consumed, next
+	}
+	if from == 0 {
+		return s
+	}
+	out.WriteString(s[from:])
+	return out.String()
+}
+
 func Clean(s string) string {
+	// Hosts, ports and identifiers are usually already printable ASCII.
+	for i := range len(s) {
+		if s[i] < ' ' || s[i] > '~' {
+			return cleanControls(s)
+		}
+	}
+	return s
+}
+
+func cleanControls(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
