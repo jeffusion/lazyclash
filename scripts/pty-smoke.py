@@ -40,10 +40,14 @@ def wait_install_actions(terminal):
     terminal.wait("Start core")
 
 
-def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
-    def status():
-        return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=15))
+def installed_status(instance):
+    # The wizard may still be refreshing the newly registered systemd unit
+    # while the CLI inspects it. Use the same deadline as the PTY startup
+    # check on an emulated guest. Never repeat an installation or start.
+    return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=120))
 
+
+def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
     terminal.click_text("Start core")
     terminal.wait("Start port conflict")
     terminal.wait(str(occupied_port))
@@ -53,7 +57,7 @@ def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
         raise AssertionError("Start conflict did not focus Cancel\n" + terminal.screen.text())
     terminal.key(b"\r")
     terminal.wait_absent("Start port conflict")
-    observed = status()
+    observed = installed_status(instance)
     if observed["MixedPort"] != occupied_port or observed["Service"]["Active"]:
         raise AssertionError("Cancel changed the stored port or started the service")
 
@@ -79,7 +83,7 @@ def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
         expected = int(match.group(1))
         terminal.click_text("Use this port and start")
     terminal.wait("Running", timeout=120)
-    observed = status()
+    observed = installed_status(instance)
     if (not observed["Service"]["Active"] or observed["Service"]["PID"] <= 0
             or observed["MixedPort"] != expected or expected == occupied_port):
         raise AssertionError("Started service or stored port did not match the selected port")
@@ -246,15 +250,11 @@ def main():
                 subprocess.run(instance.fixture("settings", "ports", "--mixed-port", str(args.mixed_port)), check=True,
                                capture_output=True, timeout=30)
 
-                def service_status():
-                    result = subprocess.run(instance.product("status", "--json"), check=True, capture_output=True, timeout=15)
-                    return json.loads(result.stdout)["Service"]
-
-                if service_status()["Active"]:
+                if installed_status(instance)["Service"]["Active"]:
                     raise AssertionError("Installation started the service before the explicit Start core action")
                 terminal.click_text("Start core")
                 terminal.wait("Running", timeout=120)
-                active = service_status()
+                active = installed_status(instance)["Service"]
                 if not active["Active"] or active["PID"] <= 0:
                     raise AssertionError("Start core did not start the dedicated service")
             else:
