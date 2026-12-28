@@ -261,7 +261,7 @@ func (a *App) trackedReload(ctx context.Context, expected service.Status, p *pen
 
 // If Mihomo lost a response, its handler can still be parsing the superseded
 // configuration outside its apply mutex. A subsequent successful PUT alone
-// cannot settle that race. Fence only that process using systemd try-restart,
+// cannot settle that race. Fence only that process using try-restart,
 // which is a no-op for an inactive unit. Completed requests roll back in place.
 func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw *[]byte, stopRequested bool) error {
 	status, err := a.profileServiceStatus(ctx)
@@ -324,6 +324,11 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 	if err := a.Service.Action(ctx, "try-restart"); err != nil {
 		return err
 	}
+	// The builtin manager starts asynchronously. Wait only for a launch we
+	// requested, then verify identity again before trusting the new PID.
+	if err := a.waitForSupervisor(ctx); err != nil {
+		return err
+	}
 	after, err := a.profileServiceStatus(ctx)
 	if err != nil {
 		return err
@@ -337,7 +342,7 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 	if profileProcess(after) == profileProcess(status) {
 		return diag.New("diagnostic.profile.reloadProcessUnconfirmed", "could not confirm the old reload process exited; recovery remains pending")
 	}
-	if err := a.waitReady(ctx, m); err != nil {
+	if err := a.waitCoreReady(ctx, m); err != nil {
 		return err
 	}
 	if p.ModePatch {

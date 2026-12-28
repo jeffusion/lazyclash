@@ -175,15 +175,25 @@ func waitBuiltinActivation(ctx context.Context, inspect func(context.Context) (s
 	}
 }
 
-func (a *App) waitReady(ctx context.Context, m manifest) error {
-	if b, ok := a.Service.(*service.Builtin); ok {
-		if err := waitBuiltinActivation(ctx, b.Inspect); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return diag.New("diagnostic.runtime.supervisorTimeout", "The built-in supervisor did not finish starting Mihomo. Check the service status before retrying: %w", err)
-			}
-			return err
-		}
+func (a *App) waitForSupervisor(ctx context.Context) error {
+	if a.backendName() != service.BuiltinBackend {
+		return nil
 	}
+	err := waitBuiltinActivation(ctx, a.Service.Inspect)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return diag.New("diagnostic.runtime.supervisorTimeout", "The built-in supervisor did not finish starting Mihomo. Check the service status before retrying: %w", err)
+	}
+	return err
+}
+
+func (a *App) waitReady(ctx context.Context, m manifest) error {
+	if err := a.waitForSupervisor(ctx); err != nil {
+		return err
+	}
+	return a.waitCoreReady(ctx, m)
+}
+
+func (a *App) waitCoreReady(ctx context.Context, m manifest) error {
 	ctx, cancel := context.WithTimeout(ctx, coreReadyTimeout)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
