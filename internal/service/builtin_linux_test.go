@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -108,7 +109,7 @@ func TestBuiltinRejectsPIDReuseAndUnownedSupervisor(t *testing.T) {
 	}
 	expired, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if err := stopOrphan(expired, builtinState{Core: id, Invocation: newToken()}); err == nil {
+	if err := (&Builtin{}).stopOrphan(expired, builtinState{Core: id, Invocation: newToken()}); err == nil {
 		t.Fatal("accepted foreign process as orphan")
 	}
 	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
@@ -167,6 +168,32 @@ func TestBuiltinPreservesRunInOtherNetworkNamespace(t *testing.T) {
 	}
 }
 
+func TestBuiltinCleanStopAfterNetworkNamespaceExit(t *testing.T) {
+	b := installBuiltinFixture(t)
+	reg, _, err := b.registration()
+	testutil.NoError(t, err)
+	boot, pidns, _, err := namespaceIdentity()
+	testutil.NoError(t, err)
+	s := builtinState{Instance: reg.Instance, Token: newToken(), Boot: boot, PIDNamespace: pidns,
+		NetNamespace: "net:[0]", State: "inactive", Result: "success", Invocation: newToken()}
+	var raw []byte
+	testutil.NoError(t, b.writeState(s, &raw))
+	if err := b.Recover(t.Context()); err == nil {
+		t.Fatal("lost pending cleanup in another network namespace")
+	}
+	s.Invocation = ""
+	testutil.NoError(t, b.writeState(s, &raw))
+	st, err := b.Inspect(t.Context())
+	testutil.NoError(t, err)
+	if st.State != "inactive" || st.Active {
+		t.Fatalf("unexpected inactive state: %+v", st)
+	}
+	testutil.NoError(t, b.Recover(t.Context()))
+	if _, err := b.read(b.statePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("retained completed state: %v", err)
+	}
+}
+
 func TestBuiltinRemovalRechecksRegistrationAfterLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := installBuiltinFixture(t)
@@ -196,4 +223,31 @@ func TestBuiltinRemovalRechecksRegistrationAfterLock(t *testing.T) {
 		}
 		testutil.NoError(t, b.Verify(t.Context(), b.bin(), b.config(), b.data()))
 	})
+}
+
+func TestBuiltinExitedSessionLeaderWithSurvivingChild(t *testing.T) {
+	// A privileged exec can outlive the supervisor. Keep a member of the
+	// session alive by pipe until the test exits, without signaling any PID.
+	reader, writer, err := os.Pipe()
+	testutil.NoError(t, err)
+	defer reader.Close()
+	defer writer.Close()
+	cmd := exec.Command("sh", "-c", `cat <&3 >/dev/null 2>&1 & echo $!`)
+	cmd.ExtraFiles = []*os.File{reader}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	output, err := cmd.Output()
+	testutil.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	testutil.NoError(t, err)
+	child, err := procIdentity(pid)
+	testutil.NoError(t, err)
+	if child.Session != cmd.Process.Pid {
+		t.Fatal("expected a surviving session")
+	}
+	fd, err := openIdentity(processIdentity{PID: child.Session, Session: child.Session, Start: 1})
+	if fd >= 0 {
+		unix.Close(fd)
+		t.Fatal("session ID was confused with a live supervisor")
+	}
+	testutil.NoError(t, err)
 }

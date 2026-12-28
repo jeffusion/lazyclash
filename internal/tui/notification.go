@@ -28,7 +28,8 @@ type notificationOperation struct {
 	Key, Page, Context string
 	Dialog             bool
 	Inline             bool
-	profileImport      bool // Progress belongs to the import button and saved card.
+	pendingKey         string // Optional directional state for a two-way control.
+	profileImport      bool   // Progress belongs to the import button and saved card.
 	profileID          string
 	standaloneFailure  bool
 	nodeReadback       <-chan struct{} // Closed after the authenticated write, before the dashboard recheck.

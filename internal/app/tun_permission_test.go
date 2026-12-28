@@ -1,0 +1,173 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nelvko/lazyclash/internal/diag"
+	"github.com/nelvko/lazyclash/internal/service"
+	"github.com/nelvko/lazyclash/internal/service/tun"
+	"github.com/nelvko/lazyclash/internal/testutil"
+)
+
+func TestTUNPermissionJournalPreservesUnpublishedGrantAndRejectsDifferentTargets(t *testing.T) {
+	a, svc := installedApp(t)
+	attachTUN(t, a, svc)
+	m, base, err := a.loadCurrent()
+	testutil.NoError(t, err)
+	next := m
+	next.networkAdmin, next.TUN = true, true
+	cfg, err := a.tunConfig(t.Context(), &next, base.raw)
+	testutil.NoError(t, err)
+	tx, err := a.stageApply(base.target, next, cfg, nil)
+	testutil.NoError(t, err)
+	defer tx.discard()
+	bin, _, _ := a.paths()
+	info, err := os.Lstat(bin)
+	testutil.NoError(t, err)
+	j := permissionJournal{
+		Old: tx.Old, New: tx.New, OldGuard: tx.OldGuard, NewGuard: tx.NewGuard, PlainIdentity: removalIdentity(info),
+		After: true, Phase: "requested", Request: tun.Change{Approval: a.tunApproval(next), Operation: tun.NewOperation()},
+	}
+	path := filepath.Join(a.Home, permissionJournalName)
+	writeJournal := func(input permissionJournal) []byte {
+		t.Helper()
+		buf, err := json.Marshal(input)
+		testutil.NoError(t, err)
+		testutil.NoError(t, os.WriteFile(path, buf, 0600))
+		return buf
+	}
+	for name, modify := range map[string]func(*permissionJournal){
+		"phase":                        func(p *permissionJournal) { p.Phase = "accepted" },
+		"instance":                     func(p *permissionJournal) { p.Request.Instance = strings.Repeat("c", 24) },
+		"previous":                     func(p *permissionJournal) { p.Request.Previous = p.Request.SHA256 },
+		"receipt":                      func(p *permissionJournal) { p.Request.Operation = "" },
+		"grant direction":              func(p *permissionJournal) { p.Request.Revoke = true },
+		"grant with removal":           func(p *permissionJournal) { p.Removing = true },
+		"tampered previous generation": func(p *permissionJournal) { p.OldGuard = p.NewGuard },
+		"recovery invocation":          func(p *permissionJournal) { p.Request.Recover = true },
+		"size":                         func(p *permissionJournal) { p.Request.Size = 10 },
+		"digest":                       func(p *permissionJournal) { p.Request.SHA256 = strings.Repeat("4", 64) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := j
+			modify(&changed)
+			buf := writeJournal(changed)
+			if err := a.recoverPermission(t.Context(), buf); err == nil {
+				t.Fatal("accepted inconsistent permission journal")
+			}
+			if string(read(t, path)) != string(buf) || len(svc.actions) != 0 {
+				t.Fatal("changed state during a rejected recovery")
+			}
+		})
+	}
+	raw := writeJournal(j)
+	testutil.NoError(t, a.recoverPermission(t.Context(), raw))
+	current, err := os.Lstat(bin)
+	testutil.NoError(t, err)
+	record, err := service.ReadInstance(filepath.Dir(bin))
+	testutil.NoError(t, err)
+	if !os.SameFile(info, current) || record.Network || len(svc.actions) > 0 {
+		t.Fatal("interrupted authorization changed the original installation")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("completed recovery retained the pending journal")
+	}
+}
+
+func TestTUNPermissionRemovalStaysBoundToReviewedAccess(t *testing.T) {
+	a, svc := installedApp(t)
+	m, _, err := a.load()
+	testutil.NoError(t, err)
+	observed := manifestSettings(m)
+	observed.networkAdmin = !m.networkAdmin
+	if err := a.RemoveInstalledCore(t.Context(), observed); err == nil || len(svc.actions) > 0 {
+		t.Fatal("uninstall crossed a permission change")
+	}
+	_, _, err = a.load()
+	testutil.NoError(t, err)
+}
+
+func TestTUNRemovalPreflightAllowsOnlyTheManagedBootCopy(t *testing.T) {
+	a, _ := installedApp(t)
+	m, _, err := a.load()
+	testutil.NoError(t, err)
+	base := filepath.Join(a.Home, "installation")
+	write(t, service.BootPath(base), []byte("tun: {enable: false}\n"))
+	if _, err = a.removalTree(m, nil); err == nil {
+		t.Fatal("ordinary removal claimed an unrelated boot file")
+	}
+	_, err = a.inspectRemovalTree(m, nil, true)
+	testutil.NoError(t, err)
+	write(t, filepath.Join(base, "unrelated"), []byte("preserve"))
+	if _, err = a.inspectRemovalTree(m, nil, true); err == nil {
+		t.Fatal("revocation would commit before noticing an unexpected file")
+	}
+}
+
+func TestTUNImageFailureRequiresAdministratorReview(t *testing.T) {
+	image := filepath.Join(t.TempDir(), "mihomo")
+	approved := []byte("approved image")
+	m := manifest{BinarySHA: digest(approved), networkAdmin: true}
+	for _, cause := range []string{"binaryUnavailable", "binaryModified", "binaryRegular"} {
+		switch cause {
+		case "binaryModified":
+			testutil.NoError(t, os.WriteFile(image, []byte("replacement"), 0700))
+		case "binaryRegular":
+			testutil.NoError(t, os.Remove(image))
+			testutil.NoError(t, os.Mkdir(image, 0700))
+		}
+		err := m.verifyCoreImage(t.Context(), image)
+		var issue *diag.Error
+		if !errors.As(err, &issue) || issue.Code != "diagnostic.tun.coreImage" {
+			t.Fatalf("missing approval context for %s: %v", cause, err)
+		}
+		var detail *diag.Error
+		if !errors.As(issue.Args[0].(error), &detail) || detail.Code != "diagnostic.installation."+cause {
+			t.Fatalf("lost underlying cause for %s: %v", cause, err)
+		}
+	}
+	testutil.NoError(t, os.Remove(image))
+	testutil.NoError(t, os.WriteFile(image, approved, 0700))
+	testutil.NoError(t, m.verifyCoreImage(t.Context(), image))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.verifyCoreImage(ctx, image); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation reported as an invalid image: %v", err)
+	}
+}
+
+func TestPermissionRollbackStopsOnlyVerifiedReplacement(t *testing.T) {
+	a, svc := installedApp(t)
+	svc.active = true
+	original, err := svc.Inspect(t.Context())
+	testutil.NoError(t, err)
+	j := permissionJournal{Active: true, Process: profileProcess(original)}
+	got, err := a.stopPermissionReplacement(t.Context(), j)
+	testutil.NoError(t, err)
+	if !got.Active || len(svc.actions) != 0 {
+		t.Fatalf("stopped original service: %v", svc.actions)
+	}
+
+	j.Process.Started++
+	svc.verifyErr = errors.New("service registration changed")
+	if _, err := a.stopPermissionReplacement(t.Context(), j); !errors.Is(err, svc.verifyErr) || len(svc.actions) != 0 {
+		t.Fatalf("acted on unverified registration: %v, %v", svc.actions, err)
+	}
+	svc.verifyErr = nil
+	got, err = a.stopPermissionReplacement(t.Context(), j)
+	testutil.NoError(t, err)
+	if !serviceStopped(got) || len(svc.actions) != 1 || svc.actions[0] != "stop" {
+		t.Fatalf("replacement survived rollback: %+v, %v", got, svc.actions)
+	}
+	_, err = a.stopPermissionReplacement(t.Context(), j)
+	testutil.NoError(t, err)
+	if len(svc.actions) != 1 {
+		t.Fatalf("recovery repeated the stop: %v", svc.actions)
+	}
+}

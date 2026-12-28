@@ -58,7 +58,7 @@ func (opts BuildOptions) applyListeners(cfg configDocument, fields map[string]an
 			case map[any]any:
 				kind = entry["type"]
 			}
-			if kind == "tun" {
+			if value, ok := kind.(string); ok && strings.EqualFold(strings.TrimSpace(value), "tun") {
 				return diag.New("diagnostic.config.tunListener", "this profile contains a TUN listener; managed TUN must be explicitly authorized in lazyclash settings")
 			}
 		}
@@ -79,11 +79,7 @@ func (opts BuildOptions) applyListeners(cfg configDocument, fields map[string]an
 		dns[dnsListenKey] = ""
 	}
 
-	// Listener fields reset unmanaged TUN settings before any explicit grant.
-	if opts.TUN {
-		return cfg.enableTUN(opts.ServiceName, opts.TUNIPv4Only)
-	}
-	return nil
+	return opts.applyTUN(cfg)
 }
 
 func ValidMode(mode string) bool {
@@ -165,7 +161,7 @@ func BinaryVersion(ctx context.Context, bin string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := SafeExecutable(bin); err != nil {
+	if err := checkProbeExecutable(bin); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -176,7 +172,7 @@ func BinaryVersion(ctx context.Context, bin string) (string, error) {
 	}
 	out := &limitedOutput{limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = out, out
-	err = cmd.Run()
+	err = runProbe(cmd)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -205,7 +201,7 @@ func Validate(ctx context.Context, bin, config, data string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := SafeExecutable(bin); err != nil {
+	if err := checkProbeExecutable(bin); err != nil {
 		return err
 	}
 	return runValidation(ctx, data, func(ctx context.Context, out *validationOutput) error {
@@ -218,7 +214,7 @@ func Validate(ctx context.Context, bin, config, data string) error {
 		// calling shell configures a wider allowlist for its own Mihomo processes.
 		cmd.Env = append(cmd.Environ(), "CLASH_CONFIG_STRING=", "SKIP_SAFE_PATH_CHECK=", "SAFE_PATHS=")
 		cmd.Stdout, cmd.Stderr = out, out
-		if err := cmd.Run(); err != nil {
+		if err := runProbe(cmd); err != nil {
 			return engineValidationError(out.diagnostic.String())
 		}
 		return nil

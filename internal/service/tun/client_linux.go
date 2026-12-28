@@ -2,176 +2,304 @@ package tun
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"os"
-	"os/exec"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/process"
-	"github.com/nelvko/lazyclash/internal/service/internal/syscmd"
+	"github.com/nelvko/lazyclash/internal/store"
 )
 
-func peerUID(conn *net.UnixConn) (int, error) {
-	raw, err := conn.SyscallConn()
+func (c *Client) Check(ctx context.Context) error {
+	if err := c.VerifyAuthorization(); err != nil {
+		return err
+	}
+	owner, err := Current()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	var cred *unix.Ucred
-	var sockErr error
-	if err := raw.Control(func(fd uintptr) { cred, sockErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }); err != nil {
-		return 0, err
+	if owner.PID != 0 && !c.Owns(owner) {
+		return &OccupiedError{owner}
 	}
-	if sockErr != nil {
-		return 0, sockErr
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return int(cred.Uid), nil
+	return CheckDevice()
 }
 
-func wake(ctx context.Context) error {
-	if err := trustedFile(helperPath, true); err != nil {
-		return err
+func (c *Client) acquire(ctx context.Context) error {
+	if c.lock != nil || !c.Identity.valid() {
+		return errors.New("invalid or nested TUN operation")
 	}
-	if os.Geteuid() == 0 {
-		return startBuiltinWorker(ctx, 0)
-	}
-	sudo, err := syscmd.LookPath("sudo")
+	r, err := localRegistry()
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, sudo, "-n", "--", helperPath, "__tun", "wake")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("start user TUN worker with its saved authorization: %w", err)
+	if err := trustedDir(r.directory, false); err != nil {
+		return err
+	}
+	f, err := lockNamespace(ctx)
+	if err != nil {
+		return err
+	}
+	c.registry = r
+	c.lock = f
+	if !ValidOperation(c.Operation) {
+		c.Operation = NewOperation()
 	}
 	return nil
 }
 
-func dial(ctx context.Context) (*net.UnixConn, error) {
-	path := socketPath(os.Geteuid())
-	d := net.Dialer{}
-	conn, err := d.DialContext(ctx, "unix", path)
-	if err != nil && !usingSystemd() && (errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ECONNREFUSED)) {
-		if err := wake(ctx); err != nil {
-			return nil, err
-		}
-		conn, err = d.DialContext(ctx, "unix", path)
+func (c *Client) Lock(ctx context.Context, pid int, invocation string, cfg mihomo.TUNConfig) error {
+	if err := c.acquire(ctx); err != nil {
+		return err
 	}
+	owner, err := c.registry.find()
 	if err != nil {
-		return nil, fmt.Errorf("connect to TUN worker: %w", err)
+		c.Unlock()
+		return err
 	}
-	sock := conn.(*net.UnixConn)
-	uid, err := peerUID(sock)
-	if err != nil || uid != 0 {
-		sock.Close()
-		return nil, errors.New("untrusted TUN worker socket")
-	}
-	return sock, nil
+	c.expected, c.current, c.pid = cfg, owner, pid
+	c.invocationHash = invocationHash(invocation)
+	return nil
 }
 
-func (c Client) call(ctx context.Context, verb string, pid int) (response, error) {
-	var result response
-	if !c.valid() {
-		return result, errors.New("invalid TUN installation or operation identity")
+func (c *Client) Prepare(ctx context.Context) error {
+	if c.lock == nil {
+		return errors.New("TUN lock required for activation")
 	}
-	if !c.Authorized() {
-		return result, errors.New("user TUN authorization is missing or expired")
+	if err := c.VerifyAuthorization(); err != nil {
+		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if os.Geteuid() == 0 && (verb == "check" || verb == "prepare") {
-		if err := c.ensureRoot(ctx); err != nil {
-			return result, err
+	if err := VerifyProcess(c.pid, c.CoreUID, true); err != nil {
+		return err
+	}
+	st, err := process.ReadStat(c.pid)
+	if err != nil {
+		return err
+	}
+	old := c.current
+	p := resources(c.expected)
+	if !c.expected.AutoRoute && c.expected.Inet6Address == nil {
+		// Omitted addresses mean native defaults, unlike an explicit [].
+		p.Table = c.expected.Table
+		if p.Table == 0 {
+			p.Table = 2022
 		}
+		p.IPv6 = true
 	}
-	r := c.identity()
-	r.Verb = verb
-	if pid != 0 {
-		stat, err := process.ReadStat(pid)
+	o := Owner{Identity: c.Identity, UID: os.Geteuid(), PID: c.pid, StartTicks: st.StartTicks,
+		Namespace: c.registry.namespace, Boot: c.registry.boot, Operation: c.Operation, Phase: Preparing, Resources: p, InvocationHash: c.invocationHash}
+	if old.PID != 0 {
+		if !c.Owns(old) || old.PID != c.pid || old.StartTicks != st.StartTicks {
+			return &OccupiedError{old}
+		}
+		if o.InvocationHash != "" && old.InvocationHash != "" && o.InvocationHash != old.InvocationHash {
+			return errors.New("service launch changed during TUN activation")
+		}
+		if o.InvocationHash == "" {
+			o.InvocationHash = old.InvocationHash
+		}
+		o.Previous, err = old.previousFor(p)
 		if err != nil {
-			return result, err
+			return err
 		}
-		r.PID, r.StartTicks = pid, stat.StartTicks
+		if err := old.checkRuleOwnership(); err != nil {
+			return err
+		}
 	}
-	sock, err := dial(ctx)
-	if err != nil {
-		return result, err
-	}
-	defer sock.Close()
-	stop := context.AfterFunc(ctx, func() { sock.Close() })
-	defer stop()
-	deadline, _ := ctx.Deadline()
-	if err := sock.SetDeadline(deadline); err != nil {
-		return result, err
-	}
-	if err := json.NewEncoder(sock).Encode(r); err != nil {
-		return result, err
-	}
-	if err := json.NewDecoder(io.LimitReader(sock, 4096)).Decode(&result); err != nil {
-		return result, fmt.Errorf("read TUN worker response: %w", err)
-	}
-	if result.Error != "" {
-		return result, errors.New(result.Error)
-	}
-	return result, nil
-}
-
-func (c Client) Check(ctx context.Context) error {
-	_, err := c.call(ctx, "check", 0)
-	return err
-}
-func (c Client) Prepare(ctx context.Context) error {
-	_, err := c.call(ctx, "prepare", 0)
-	return err
-}
-func (c Client) Commit(ctx context.Context, pid int) error {
-	out, err := c.call(ctx, "commit", pid)
+	c.existingLinks, err = old.checkDevice(p.Device)
 	if err != nil {
 		return err
 	}
-	if !out.Active {
-		return errors.New("TUN worker did not publish the routes")
+	if p.Table != 0 && (old.Table != p.Table || old.Rule != p.Rule || old.Fallback != p.Fallback) {
+		state, err := p.inspectRoutes()
+		if err != nil {
+			return err
+		}
+		if err := state.checkConflicts(old, p); err != nil {
+			return err
+		}
 	}
-	// Test the actual caller's route and the gVisor stack. This TCP DNS
-	// handshake sends no name or DNS payload to an external resolver.
-	d := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(subnet4.Addr().Next().String(), "53"))
-	if err != nil {
-		return fmt.Errorf("TUN TCP handshake failed: %w", err)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	defer conn.Close()
-	if !conn.LocalAddr().(*net.TCPAddr).IP.Equal(net.IP(subnet4.Addr().AsSlice())) {
-		return errors.New("TUN probe did not use the managed route")
-	}
-	return nil
-}
-func (c Client) Active(ctx context.Context, pid int) (bool, error) {
-	out, err := c.call(ctx, "status", pid)
-	return out.Active, err
-}
-func (c Client) Withdraw(ctx context.Context) error {
-	_, err := c.call(ctx, "withdraw", 0)
-	return err
-}
-func (c Client) Release(ctx context.Context) error {
-	_, err := c.call(ctx, "release", 0)
-	return err
+	return c.publish(o)
 }
 
-// Avoid activating a worker for an ordinary stop. Prepared operations also
-// have a bounded lifetime and a dead core is independently detected by pidfd.
-func (c Client) Cleanup(ctx context.Context) error {
-	r, err := mihomo.ManagedTUN(c.Service)
+func (c *Client) Commit(ctx context.Context, pid int, cfg mihomo.TUNConfig) error {
+	o := c.current
+	if c.lock == nil || !c.Owns(o) || o.Phase != Preparing || o.Operation != c.Operation || pid != o.PID {
+		return errors.New("lost TUN operation ownership")
+	}
+	if !c.expected.Matches(cfg) {
+		return errors.New("Mihomo did not apply the requested TUN settings")
+	}
+	if err := VerifyProcess(pid, c.CoreUID, true); err != nil {
+		return err
+	}
+	alive, err := o.alive()
+	if err != nil || !alive {
+		return errors.New("Mihomo changed during the TUN operation")
+	}
+	p := resources(cfg)
+	index, err := p.verifyLink(&cfg)
 	if err != nil {
 		return err
 	}
-	if _, err := net.InterfaceByName(r.Device); err != nil || !c.Authorized() {
+	if name, existed := c.existingLinks[index]; existed {
+		return deviceConflict(name)
+	}
+	p.NativeName = c.expected.Device == ""
+	p.Index = index
+	state, err := p.inspectRoutes()
+	if err != nil {
+		return err
+	}
+	if err := state.verify(p); err != nil {
+		return err
+	}
+	if old := o.Previous; old != nil {
+		if old.Device != p.Device && old.Device != "" {
+			if err := old.linkGone(); err != nil {
+				return err
+			}
+		}
+		if old.Table != 0 && (old.Table != p.Table || old.Rule != p.Rule || old.Fallback != p.Fallback) {
+			obsolete, err := old.inspectRoutes()
+			if err != nil {
+				return err
+			}
+			if err := obsolete.checkRetired(*old, p); err != nil {
+				return err
+			}
+		}
+	}
+	o.Resources = p
+	o.Previous = nil
+	o.Phase = Active
+	o.RulesDigest = state.fingerprint()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.publish(o)
+}
+
+func (c *Client) Active(ctx context.Context, pid int) (bool, error) {
+	o, err := Current()
+	if err != nil {
+		return false, err
+	}
+	if o.PID == 0 {
+		return false, nil
+	}
+	if !c.Owns(o) {
+		return false, &OccupiedError{o}
+	}
+	if o.Phase != Active || o.PID != pid {
+		return false, errors.New("TUN ownership is not committed for this core")
+	}
+	if err := VerifyProcess(pid, c.CoreUID, true); err != nil {
+		return false, err
+	}
+	if _, err := o.verifyLink(nil); err != nil {
+		return false, err
+	}
+	state, err := o.inspectRoutes()
+	if err != nil {
+		return false, err
+	}
+	if err := state.verify(o.Resources); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (c *Client) Withdraw(ctx context.Context) error {
+	if c.lock == nil {
+		return errors.New("TUN lock required before deactivation")
+	}
+	o := c.current
+	if o.PID == 0 || !c.Owns(o) {
+		return nil
+	} // saved, dormant policy
+	if o.PID != c.pid {
+		return errors.New("TUN belongs to another core process")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := o.checkRuleOwnership(); err != nil {
+		return err
+	}
+	o.Operation = c.Operation
+	o.Phase = Closing
+	return c.publish(o)
+}
+
+func (c *Client) Release(ctx context.Context) error {
+	if c.lock == nil {
+		return errors.New("TUN lock required before release")
+	}
+	o := c.current
+	if o.PID == 0 || !c.Owns(o) {
 		return nil
 	}
-	return c.Release(ctx)
+	if o.PID != c.pid {
+		return errors.New("cannot release another TUN process")
+	}
+	timeout, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for {
+		err := o.released()
+		if err == nil {
+			return c.publish(Owner{})
+		}
+		select {
+		case <-timeout.Done():
+			return err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// Cleanup is called after the manager has reaped the service. A damaged
+// configuration is not needed to identify an orphaned reservation.
+func (c *Client) Cleanup(ctx context.Context, completed string) error {
+	if !c.Granted {
+		return nil
+	}
+	if err := c.acquire(ctx); err != nil {
+		return err
+	}
+	defer c.Unlock()
+	o, raw, err := c.registry.read(os.Geteuid())
+	if err != nil || raw == nil {
+		return err
+	}
+	if !c.Owns(o) {
+		return nil
+	}
+	if o.Boot == c.registry.boot {
+		live, err := o.alive()
+		if err != nil {
+			return err
+		}
+		if live {
+			return errors.New("Mihomo is still running. TUN ownership retained")
+		}
+		if err := o.afterExit(completed); err != nil {
+			if cleanupErr := o.cleanSystemRules(); cleanupErr != nil {
+				return &ResidualError{errors.Join(err, cleanupErr)}
+			}
+			if err := o.afterExit(completed); err != nil {
+				return &ResidualError{err}
+			}
+		}
+	}
+	return store.Remove(c.registry.path(o.UID), raw)
 }

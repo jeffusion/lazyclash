@@ -109,7 +109,7 @@ func (w *builtinWatch) run(ctx context.Context) error {
 			return err
 		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := w.service.runHook(cleanup, "cleanup", w.state.Invocation)
+		err := w.service.invokeHook(cleanup, "cleanup", w.state.Invocation, lastError == nil && w.state.ExitCode == 0)
 		cancel()
 		if err != nil {
 			w.state.State, w.state.Result = "failed", "cleanup-failed"

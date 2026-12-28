@@ -89,13 +89,20 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		}
 	case "bypass.lan", "bypass.refresh":
 		label = m.Locale.T(p.Focus)
-	case "tun.revoke":
-		label = m.Locale.T("tun.revoke")
+	case "tun.revoke", "tun.retry", "tun.clear", "tun.reauthorize":
+		label = m.Locale.T(p.Focus)
+	case "tun.reset":
+		label = m.Locale.T("tun.settings.reset")
+	case "tun.follow":
+		label = m.Locale.T("tun.settings.follow")
 	case "ports.apply":
 		label = m.Locale.T(p.ApplyLabelKey())
 	case "ports.retry":
 		label = m.Locale.T("ports.retry")
 	default:
+		if p.Kind == "tun" && strings.HasPrefix(p.Focus, "tun.field.") {
+			return m.Locale.T("tun.settings.shortcut")
+		}
 		if p.Kind == "proxy" && strings.HasSuffix(p.Focus, ".random") {
 			label = m.Locale.T("access.randomPort")
 		}

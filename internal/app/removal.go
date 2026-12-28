@@ -23,13 +23,13 @@ func (a *App) RemoveCore(ctx context.Context) error {
 
 // RemoveInstalledCore removes the installation shown when the user reviewed the action.
 func (a *App) RemoveInstalledCore(ctx context.Context, observed RuntimeSettings) error {
-	return a.removeCore(ctx, &observed.installationID)
+	return a.removeCore(ctx, &observed)
 }
 
-func (a *App) removeCore(ctx context.Context, observedID *string) error {
+func (a *App) removeCore(ctx context.Context, observed *RuntimeSettings) error {
 	return a.lockedAfterRecovery(ctx, func(removedID string) error {
 		if removedID != "" {
-			if observedID != nil && *observedID != removedID {
+			if observed != nil && observed.installationID != removedID {
 				return removalSelectionChanged()
 			}
 			return nil
@@ -38,7 +38,7 @@ func (a *App) removeCore(ctx context.Context, observedID *string) error {
 			return err
 		}
 		m, _, err := a.load()
-		if observedID == nil && a.installationAbsent(err) {
+		if observed == nil && a.installationAbsent(err) {
 			if a.userBinding != "" && a.backendName() == service.SystemdBackend {
 				return a.removeOrphanRegistration(ctx)
 			}
@@ -47,8 +47,29 @@ func (a *App) removeCore(ctx context.Context, observedID *string) error {
 		if err != nil {
 			return err
 		}
-		if observedID != nil && *observedID != m.ID {
+		if observed != nil && (observed.installationID != m.ID || observed.networkAdmin != m.networkAdmin) {
 			return removalSelectionChanged()
+		}
+		if m.networkAdmin {
+			current, base, status, err := a.loadManaged(ctx)
+			if err != nil {
+				return err
+			}
+			if current.ID != m.ID {
+				return removalSelectionChanged()
+			}
+			if err := a.changePermission(ctx, current, base, status, true, true); err != nil {
+				return err
+			}
+			if status.Active {
+				if err := a.reconcileManagedDesktop(ctx, 0); err != nil {
+					return err
+				}
+			}
+			m, _, err = a.load()
+			if err != nil {
+				return err
+			}
 		}
 		registration, err := a.Service.Registration()
 		if err != nil {
@@ -184,6 +205,10 @@ func (a *App) removeOrphanRegistration(ctx context.Context) error {
 }
 
 func (a *App) removalTree(owner manifest, staleSocket os.FileInfo) (map[string]string, error) {
+	return a.inspectRemovalTree(owner, staleSocket, false)
+}
+
+func (a *App) inspectRemovalTree(owner manifest, staleSocket os.FileInfo, revoking bool) (map[string]string, error) {
 	base := filepath.Join(a.Home, "installation")
 	tree, err := installationTreeWithSocket(base, staleSocket)
 	if err != nil {
@@ -208,6 +233,8 @@ func (a *App) removalTree(owner manifest, staleSocket os.FileInfo) (map[string]s
 	for path, kind := range tree {
 		switch {
 		case path == "." || path == "mihomo" || path == "current" || path == "runtime" || path == "generations" || strings.HasPrefix(path, "runtime/"):
+		case revoking && path == filepath.Base(service.BootPath(base)) && strings.HasPrefix(kind, "file:"):
+			// This private bootstrap copy is retired by the permission journal.
 		case path == "lazyclash" && owner.LifecycleSHA != "" && kind == "file:"+owner.LifecycleSHA:
 		case path == service.InstanceFile:
 			// Checked above along with the generation history identity.

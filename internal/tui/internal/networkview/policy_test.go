@@ -265,3 +265,20 @@ func TestTerminalAvailabilityAndBypassKeepReleaseAvailable(t *testing.T) {
 	s.TerminalProxy.State = "syncing"
 	check("dashboard.network.syncing")
 }
+
+func TestTUNPendingDirectionKeepsTheConfirmedPosition(t *testing.T) {
+	v := State{Locale: i18n.New(i18n.Chinese), Overview: true}
+	v.Snapshot.Installed = true
+	v.Snapshot.Capabilities.TUN.Supported = true
+	v.Snapshot.Service.Active = true
+	for _, key := range []string{"tun.enabling", "tun.disabling"} {
+		wasOn := key == "tun.disabling"
+		v.PendingOperation = key
+		v.Snapshot.TUN = !wasOn
+		v.Snapshot.TUNActual = &wasOn
+		c := v.TUNStatus()
+		if v.CanEditTUN() || !c.Toggle.Pending || c.Toggle.On != wasOn || c.Message != v.Locale.T(key) {
+			t.Errorf("incorrect %s status: %+v", key, c)
+		}
+	}
+}

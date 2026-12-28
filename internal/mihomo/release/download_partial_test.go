@@ -84,11 +84,11 @@ func TestReleaseRetryResumesOnlyMatchingBytes(t *testing.T) {
 				var sizes []int64
 				dest := filepath.Join(t.TempDir(), "mihomo")
 				// Use a different staging location for each attempt, as InstallCore does.
-				err := Download(t.Context(), dest, checkpoint, r, cfg, func(p download.Progress) {
+				err := downloadWithDigest(t.Context(), dest, checkpoint, r, cfg, func(p download.Progress) {
 					if p.Stage == "download" {
 						sizes = append(sizes, p.Downloaded)
 					}
-				})
+				}, testDigest(body))
 				return sizes, err
 			}
 			sizes, err := attempt()
@@ -136,7 +136,7 @@ func TestReleasePartialIsScopedAndCancelledDownloadsDiscardIt(t *testing.T) {
 	})}
 	attempt := func(url, v string) {
 		t.Helper()
-		if err := transferRelease(t.Context(), dest, url, r.Size, v, client, nil, cache); err == nil {
+		if err := transferRelease(t.Context(), dest, url, r.Size, v, client, nil, cache, skipArchiveCheck); err == nil {
 			t.Fatal("accepted incomplete transfer")
 		}
 	}
@@ -152,7 +152,7 @@ func TestReleasePartialIsScopedAndCancelledDownloadsDiscardIt(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := transferRelease(ctx, dest, source, r.Size, r.Version, client, nil, cache); !errors.Is(err, context.Canceled) {
+	if err := transferRelease(ctx, dest, source, r.Size, r.Version, client, nil, cache, skipArchiveCheck); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}
 	if _, err := os.Stat(cache); !errors.Is(err, os.ErrNotExist) {

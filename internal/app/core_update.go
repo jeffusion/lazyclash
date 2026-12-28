@@ -23,6 +23,7 @@ type CoreUpdateCheck struct {
 	CheckedAt           time.Time           `json:"checkedAt"`
 	InstalledError      string              `json:"installedError,omitempty"`
 	InstalledDiagnostic error               `json:"-"`
+	NetworkAuthorized   bool                `json:"networkAuthorized,omitempty"`
 	guard, seal         string
 }
 
@@ -120,7 +121,8 @@ func (a *App) observeCoreVersion(ctx context.Context) CoreUpdateCheck {
 		return check
 	}
 	check.Status = mihomo.UpdateIncomparable
-	raw, _ := json.Marshal([]string{m.ID, generation, m.BinarySHA, m.SHA, check.InstalledVersion})
+	check.NetworkAuthorized = m.networkAdmin
+	raw, _ := json.Marshal([]any{m.ID, generation, m.BinarySHA, m.SHA, check.InstalledVersion, m.networkAdmin})
 	check.guard = digest(raw)
 	return check
 }

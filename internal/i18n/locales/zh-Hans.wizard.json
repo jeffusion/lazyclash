@@ -1,8 +1,8 @@
 {
-  "wizard.verification.no_signature": "未验证独立的上游摘要或签名。",
-  "wizard.verification.download": "HTTPS 下载由 TLS 保护；安装时完整解压 gzip、检查压缩包完整性及可执行文件版本。",
+  "wizard.verification.no_signature": "压缩包 SHA-256 来自内置的版本摘要或直连 GitHub API，未验证签名。",
+  "wizard.verification.download": "HTTPS 下载由 TLS 保护。安装时校验 SHA-256、完整解压 gzip、检查压缩包完整性和可执行文件版本。",
   "wizard.verification": "验证方式",
-  "wizard.local.verification": "本地可执行文件；通过 -v 检查其版本。",
+  "wizard.local.verification": "本地可执行文件通过 -v 检查版本。自定义内核用于虚拟网卡时需要管理员明确批准。",
   "wizard.manage.title": "Mihomo",
   "wizard.manual_install": "更换版本…",
   "wizard.download_install": "下载并安装",
@@ -111,7 +111,7 @@
   "wizard.disk_space": "磁盘可用空间",
   "wizard.disk_unknown": "未知；无法可靠确定",
   "wizard.permissions": "权限",
-  "wizard.permissions_current": "当前用户；不提权",
+  "wizard.permissions_current": "当前用户，无需提权",
   "wizard.download_source": "下载方式",
   "wizard.connection_proxy": "连接代理",
   "wizard.binary_source": "可执行文件来源",
@@ -241,5 +241,7 @@
   "ports.replaceKey": "旧 API 密钥将失效。使用旧密钥的客户端需要更新。",
   "ports.portChange": "%s → %s。手动配置代理的客户端需要更新端口。",
   "ports.bindChange": "新连接将使用 %s。",
-  "ports.updateCredentials": "使用这个账号的客户端需要更新凭据。"
+  "ports.updateCredentials": "使用这个账号的客户端需要更新凭据。",
+  "wizard.permissions_authorized": "更换内核需要管理员重新批准 CAP_NET_ADMIN。",
+  "wizard.authorized_boundary": "保留虚拟网卡开关。验证通过后，运行中的内核会重启，已停止的内核保持停止。"
 }

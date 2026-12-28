@@ -347,7 +347,7 @@ func TestAcceleratedInstallRoutesVersionAndAllFileRequestsThroughOnePrefix(t *te
 	testutil.NoError(t, err)
 	testutil.NoError(t, resolver.TestFile(t.Context(), resolved, cfg))
 	dest := filepath.Join(t.TempDir(), "mihomo")
-	testutil.NoError(t, Download(t.Context(), dest, "", resolved, cfg, nil))
+	testutil.NoError(t, downloadWithDigest(t.Context(), dest, "", resolved, cfg, nil, testDigest(archive)))
 	var requests []string
 	for len(requestPaths) > 0 {
 		requests = append(requests, <-requestPaths)

@@ -2,18 +2,18 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/service/tun"
+	"github.com/nelvko/lazyclash/internal/store"
 )
 
 type tunTransition struct {
@@ -37,21 +37,15 @@ func (a *App) SetTUN(ctx context.Context, enabled bool) error {
 // TUNReview identifies the instance and process behind the confirmation.
 // It contains no secret and grants no permissions.
 type TUNReview struct {
-	Scope, Generation string
-	Running           bool
-	InstallHelper     bool
-	Source            ConfigSource
+	Scope, Generation       string
+	Running                 bool
+	Authorized, NeedsRepair bool
+	Source                  ConfigSource
 }
 
 func (s Snapshot) TUNReview() TUNReview {
 	return TUNReview{Scope: s.Capabilities.TUNScope, Generation: s.Generation, Running: s.Service.Active,
-		InstallHelper: s.Capabilities.TUNNeedsInstall, Source: s.Source}
-}
-
-// AuthorizationError interprets the foreground command using the operation
-// that was confirmed before handing the terminal to sudo.
-func (r TUNReview) AuthorizationError(err error) error {
-	return tun.AuthorizationError(err, r.InstallHelper)
+		Authorized: s.Capabilities.TUNAuthorized, NeedsRepair: s.Capabilities.TUNNeedsRepair, Source: s.Source}
 }
 
 func (a *App) checkTUNReview(review TUNReview, m manifest, generation string, status service.Status) error {
@@ -88,15 +82,30 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 			if err := a.checkTUNReview(*review, m, base.target, status); err != nil {
 				return err
 			}
+			if enabled && (!review.Authorized || review.NeedsRepair) {
+				return diag.New("diagnostic.runtime.tunAuthorization", "Authorize TUN for this user before enabling it.")
+			}
 		}
 		if m.TUN == enabled {
+			if enabled {
+				control, err := a.networkFor(m.ID, "", m.tunIPv4Only)
+				if err != nil {
+					return err
+				}
+				if err := control.VerifyAuthorization(); err != nil {
+					return err
+				}
+			}
 			if status.Active {
 				cfg, err := a.client(m, status.PID).Configuration(ctx)
 				if err != nil {
 					return fmt.Errorf("cannot confirm the running TUN state: %w", err)
 				}
 				if cfg.TUN != enabled {
-					return fmt.Errorf("running TUN differs from saved policy; restart the service")
+					if enabled {
+						return a.restoreSavedTUN(ctx, m, base, status)
+					}
+					return errors.New("unexpected unmanaged TUN listener. Restart the managed service")
 				}
 				if enabled {
 					network, err := a.networkFor(m.ID, "", a.activeTUNIPv4Only(m))
@@ -126,8 +135,8 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 			return err
 		}
 		if enabled {
-			if !c.Authorized() {
-				return diag.New("diagnostic.runtime.tunAuthorization", "Authorize TUN for this user before enabling it.")
+			if err := c.VerifyAuthorization(); err != nil {
+				return err
 			}
 			// A refused activation must leave an ordinary running proxy alone.
 			// Prepare rechecks ownership under the namespace lock after validation.
@@ -214,23 +223,24 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 		if err := tx.begin(); err != nil {
 			return err
 		}
+		defer c.Unlock()
 		rollback := func(cause error) error {
+			c.Unlock()
 			cleanup, cancel := cleanupContext()
 			defer cancel()
 			return errors.Join(cause, tx.restore(cleanup))
 		}
 		if status.Active {
+			cfg, err := mihomo.ReadTUNConfig(nextConfig)
+			if err != nil {
+				return errors.Join(err, tx.cancelBeforePublish())
+			}
+			if err := c.Lock(ctx, status.PID, status.Invocation, cfg); err != nil {
+				return errors.Join(err, tx.cancelBeforePublish())
+			}
 			if err := stageTUNNetwork(ctx, c, enabled); err != nil {
-				if !enabled {
-					// Withdrawal may already have removed part of a live policy.
-					return rollback(err)
-				}
-				// Preparation cannot publish routes. Nothing has been sent to
-				// Mihomo yet, so a compensating reload would disrupt a working
-				// proxy. A lost worker response is also bounded by its lease.
-				cleanup, cancel := cleanupContext()
-				defer cancel()
-				return errors.Join(err, c.Cleanup(cleanup), tx.cancelBeforePublish())
+				// The API has not been contacted. The old listener is intact.
+				return errors.Join(err, tx.cancelBeforePublish())
 			}
 		} else if enabled {
 			if err := c.Check(ctx); err != nil {
@@ -241,7 +251,7 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 			return rollback(err)
 		}
 		if status.Active {
-			if err := a.applyTUNReady(ctx, c, nextManifest, status, &tx.pending, &tx.raw); err != nil {
+			if err := a.applyTUNReady(ctx, c, nextManifest, status, &tx.pending, &tx.raw, base.raw, nextConfig); err != nil {
 				return rollback(err)
 			}
 		} else if err := a.checkProfileProcess(ctx, status); err != nil {
@@ -259,8 +269,8 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 }
 
 func (a *App) tunConfig(ctx context.Context, next *manifest, raw []byte) ([]byte, error) {
-	// Rebuild dns.enable and the fallback upstreams only from deployed inputs.
-	if built, err := a.buildAppliedRecipe(ctx, *next); err == nil {
+	built, err := a.buildAppliedRecipe(ctx, *next)
+	if err == nil {
 		next.EditNotices = built.notices
 		return built.config, nil
 	}
@@ -268,7 +278,14 @@ func (a *App) tunConfig(ctx context.Context, next *manifest, raw []byte) ([]byte
 	if !next.TUN {
 		return mihomo.WithoutTUN(raw)
 	}
-	return mihomo.WithTUN(raw, a.Name, next.tunIPv4Only)
+	if next.Build == nil {
+		return mihomo.EffectiveListeners(mihomo.BuildOptions{
+			Base: raw, Controller: next.Controller, Secret: next.Secret, Listeners: next.Listeners,
+			MixedPort: next.Port, ProxyUsers: next.proxyUsers, AccessRules: &next.accessRules,
+			TUN: true, TUNIPv4Only: next.tunIPv4Only, TUNSettings: next.TUNSettings,
+		})
+	}
+	return nil, err
 }
 
 // The first check is made on hot activation. Cold starts, including manager
@@ -285,7 +302,11 @@ func (a *App) readTUNFamily() (ipv4Only, found bool) {
 	if a.tunDeviceFamily != nil {
 		return a.tunDeviceFamily(a.Name)
 	}
-	return tun.DeviceIPv4Only(a.Name)
+	o, err := tun.Current()
+	if err != nil || o.Service != a.Name || o.UID != os.Geteuid() || o.Phase != tun.Active {
+		return false, false
+	}
+	return tun.DeviceIPv4Only(o.Device)
 }
 
 // Never probe through a live queue. The network may have changed since
@@ -299,7 +320,7 @@ func (a *App) activeTUNIPv4Only(m manifest) bool {
 
 // A restart on a different network can select a different family from the
 // immutable generation. Keep that choice for subsequent reloads, including
-// GEO guard payloads. The common case continues to use Mihomo's -f path.
+// GEO guard payloads. A user-specified address list always wins.
 func (a *App) resolveTUNConfig(ctx context.Context, m manifest, payload []byte) ([]byte, error) {
 	only := a.activeTUNIPv4Only(m)
 	if only == m.tunIPv4Only {
@@ -315,259 +336,89 @@ func (a *App) resolveTUNConfig(ctx context.Context, m manifest, payload []byte) 
 		}
 		payload = deployed.raw
 	}
+	if m.Build != nil {
+		// A generated [] looks identical to an authored [] in the active
+		// YAML. Inspect the original layers with automatic addressing off.
+		m.TUN = false
+		ordinary, err := a.buildRecipe(*m.Build, m)
+		if err != nil {
+			return nil, err
+		}
+		fields, err := mihomo.ReadTUNConfig(ordinary)
+		if err != nil {
+			return nil, err
+		}
+		if fields.Inet6Address != nil {
+			return payload, nil
+		}
+	}
 	return mihomo.WithTUNFamily(payload, only)
 }
 
 type tunControl interface {
-	Authorized() bool
+	VerifyAuthorization() error
 	Check(context.Context) error
+	Lock(context.Context, int, string, mihomo.TUNConfig) error
+	Unlock()
 	Prepare(context.Context) error
-	Commit(context.Context, int) error
+	Commit(context.Context, int, mihomo.TUNConfig) error
 	Active(context.Context, int) (bool, error)
 	Withdraw(context.Context) error
 	Release(context.Context) error
-	Cleanup(context.Context) error
-}
-
-func (a *App) tunClient(id, operation string) (tun.Client, error) {
-	record, err := service.ReadInstance(filepath.Join(a.Home, "installation"))
-	if err != nil {
-		return tun.Client{}, err
-	}
-	if record.ID != id || record.Backend != a.backendName() {
-		return tun.Client{}, errors.New("TUN installation changed")
-	}
-	c := tun.NewClient(a.Name, id, record.TUNKey)
-	if operation != "" {
-		c.Operation = operation
-	}
-	return c, nil
+	Cleanup(context.Context, string) error
 }
 
 func (a *App) networkFor(id, operation string, ipv4Only bool) (tunControl, error) {
 	if a.tunNetwork != nil {
 		return a.tunNetwork(id, operation, ipv4Only)
 	}
-	c, err := a.tunClient(id, operation)
-	c.IPv4Only = ipv4Only
-	return c, err
-}
-
-// Authorization runs on the user's terminal, outside the instance lock.
-// A subsequent SetObservedTUN always rechecks the installation and actual grant.
-func (a *App) TUNAuthorization(ctx context.Context, revoke bool, review TUNReview) (*exec.Cmd, error) {
-	var cmd *exec.Cmd
-	err := a.locked(ctx, func() error {
-		if a.serviceCapabilities().TUNScope != "uid" || os.Geteuid() == 0 {
-			return errors.New("TUN authorization requires a user instance")
-		}
-		m, generation, err := a.load()
-		if err != nil {
-			return err
-		}
-		status, err := a.Service.Inspect(ctx)
-		if err != nil {
-			return err
-		}
-		if err := a.checkTUNReview(review, m, generation, status); err != nil {
-			return err
-		}
-		if revoke && m.TUN {
-			return errors.New("turn off TUN before revoking its authorization")
-		}
-		c, err := a.tunClient(m.ID, "")
-		if err != nil {
-			return err
-		}
-		if c.Authorized() != revoke {
-			return nil
-		}
-		cmd, err = c.AuthorizationCommand(ctx, revoke, review.InstallHelper)
-		return err
-	})
-	return cmd, err
-}
-
-func (a *App) checkTUNConflict(ctx context.Context, m manifest) error {
-	only, found := a.readTUNFamily()
-	if !found {
-		only = a.detectTUNIPv4Only(ctx, m)
-	}
-	c, err := a.networkFor(m.ID, "", only)
+	record, err := service.ReadInstance(filepath.Join(a.Home, "installation"))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.Check(ctx)
+	if record.ID != id || record.Backend != a.backendName() {
+		return nil, errors.New("TUN installation changed")
+	}
+	uid, err := a.coreUID()
+	if err != nil {
+		return nil, err
+	}
+	c := &tun.Client{Approval: tun.Approval{Identity: tun.Identity{Service: a.Name, Instance: id}}, CoreUID: uid, Operation: operation, Granted: record.Network}
+	if record.Network && os.Geteuid() != 0 {
+		// A damaged generation can still be stopped via its stable
+		// installation identity. It cannot authorize a new activation.
+		if m, err := a.readApprovalManifest(); err == nil && m.ID == id {
+			c.Approval = a.tunApproval(m)
+		}
+	}
+	return c, nil
+}
+
+func (a *App) tunApproval(m manifest) tun.Approval {
+	return tun.Approval{Identity: tun.Identity{Service: a.Name, Instance: m.ID}, Version: m.Version, Asset: m.CoreAsset, SHA256: m.BinarySHA}
+}
+
+func (a *App) readApprovalManifest() (manifest, error) {
+	var m manifest
+	base := filepath.Join(a.Home, "installation")
+	target, err := os.Readlink(filepath.Join(base, "current"))
+	if err != nil {
+		return m, err
+	}
+	if !generationName.MatchString(target) {
+		return m, errors.New("invalid generation")
+	}
+	raw, err := store.Read(filepath.Join(base, target, "manifest.json"))
+	if err != nil {
+		return m, err
+	}
+	err = json.Unmarshal(raw, &m)
+	return m, err
 }
 
 func stageTUNNetwork(ctx context.Context, c tunControl, enabled bool) error {
 	if enabled {
 		return c.Prepare(ctx)
 	}
-	if c.Authorized() {
-		return c.Withdraw(ctx)
-	}
-	return nil
-}
-
-// The new generation contains both listener and DNS policy. Mihomo's live
-// reload consumes the same file as a cold start. A recorded in-flight request
-// is fenced by the existing hot recovery protocol if the reply is lost.
-func (a *App) applyTUNReady(ctx context.Context, c tunControl, m manifest, status service.Status, p *pending, raw *[]byte) error {
-	client := a.client(m, status.PID)
-	if err := a.trackedReload(ctx, status, p, raw, func() (bool, error) { return client.Reload(ctx) }); err != nil {
-		return err
-	}
-	if err := a.checkProfileProcess(ctx, status); err != nil {
-		return err
-	}
-	if err := a.waitTUNAPI(ctx, m, status.PID); err != nil {
-		return err
-	}
-	if m.TUN {
-		if err := c.Commit(ctx, status.PID); err != nil {
-			return err
-		}
-	} else if c.Authorized() {
-		if err := c.Release(ctx); err != nil {
-			return err
-		}
-	}
-	if err := a.waitReady(ctx, m); err != nil {
-		return err
-	}
-	return a.checkProfileProcess(ctx, status)
-}
-
-// Both managers call these hooks independently of an interactive client.
-// They must not acquire the application lock held by a start/restart command.
-func (a *App) ServiceLifecycle(ctx context.Context, action string) error {
-	if action == "exec-core" {
-		return a.execSupervisedCore(ctx)
-	}
-	if err := a.requireService(); err != nil {
-		return err
-	}
-	if (a.systemService() != nil) != (os.Geteuid() == 0) {
-		return errors.New("service instance and execution identity differ")
-	}
-	if err := a.verifyService(ctx); err != nil {
-		return err
-	}
-	operation := os.Getenv("INVOCATION_ID")
-	if action == "cleanup" {
-		id, err := a.lifecycleIdentity()
-		if err != nil {
-			return err
-		}
-		if a.systemService() != nil {
-			if err := trustedRootFile(filepath.Join(a.Home, "installation", "lazyclash")); err != nil {
-				return err
-			}
-		}
-		c, err := a.networkFor(id, operation, false)
-		if err != nil {
-			return err
-		}
-		return c.Cleanup(ctx)
-	}
-	m, deployed, err := a.loadCurrent()
-	if err != nil {
-		return err
-	}
-	switch action {
-	case "prepare":
-		if err := a.checkControlSocket(ctx); err != nil {
-			return err
-		}
-	case "ready":
-	default:
-		return errors.New("invalid service lifecycle action")
-	}
-	if !m.TUN {
-		return nil
-	}
-	var only bool
-	if action == "prepare" {
-		only = a.detectTUNIPv4Only(ctx, m)
-	} else {
-		only = a.activeTUNIPv4Only(m)
-	}
-	c, err := a.networkFor(m.ID, operation, only)
-	if err != nil {
-		return err
-	}
-	if action == "prepare" {
-		return c.Prepare(ctx)
-	}
-	status, err := a.Service.Inspect(ctx)
-	if err != nil {
-		return err
-	}
-	if status.PID <= 1 {
-		return errors.New("missing TUN core PID")
-	}
-	if err := a.waitTUNAPI(ctx, m, status.PID); err != nil {
-		return err
-	}
-	if only != m.tunIPv4Only {
-		// A cold start initially reads the immutable -f generation. Apply the
-		// detected family before the worker can publish any routes.
-		if _, err := a.client(m, status.PID).ApplyPayload(ctx, deployed.raw); err != nil {
-			return err
-		}
-		if err := a.waitTUNAPI(ctx, m, status.PID); err != nil {
-			return err
-		}
-	}
-	return c.Commit(ctx, status.PID)
-}
-
-func (a *App) execSupervisedCore(ctx context.Context) error {
-	backend, ok := a.Service.(*service.Builtin)
-	if !ok {
-		return errors.New("the core launcher requires a builtin installation")
-	}
-	if err := service.AwaitCoreLaunch(); err != nil {
-		return err
-	}
-	_, _, err := a.load()
-	if err != nil {
-		return err
-	}
-	bin, config, data := a.paths()
-	if err := a.Service.Verify(ctx, bin, config, data); err != nil {
-		return err
-	}
-	// A crash can leave the owned socket name behind. Mihomo replaces an
-	// unconnected socket, but must never unlink a live or unrelated endpoint.
-	if _, err := a.inspectControlSocket(ctx, false); err != nil {
-		return err
-	}
-	uid, gid := os.Geteuid(), os.Getegid()
-	if s := a.systemService(); s != nil {
-		uid, gid, err = s.Identity()
-		if err != nil {
-			return err
-		}
-	}
-	return service.ExecSupervisedCore(backend.ServiceScope(), uid, gid, bin, config, data)
-}
-
-// Mihomo exposes the TUN interface before its stack initialization completes.
-// The post-start hook observes the final API state before the backend marks it active.
-func (a *App) waitTUNAPI(ctx context.Context, m manifest, pid int) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	for {
-		cfg, err := a.client(m, pid).Configuration(ctx)
-		if err == nil && cfg.TUN == m.TUN {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("Mihomo TUN API did not become ready: %w", ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+	return c.Withdraw(ctx)
 }

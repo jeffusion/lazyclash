@@ -11,6 +11,7 @@ import (
 )
 
 type networkMsg struct {
+	tun                app.TUNEditor
 	id                 uint64
 	kind               string
 	coreReview         *app.CoreRestartConfirmation
@@ -33,6 +34,10 @@ func (m *Model) loadNetwork() tea.Cmd {
 	m.network.Step, m.network.Problem, m.network.Cancelling = "loading", "", false
 	m.message = m.tr("ports.loading_message")
 	return tea.Batch(func() tea.Msg {
+		if kind == "tun" {
+			editor, err := backend.(tunSettingsBackend).GetTUNSettings(ctx)
+			return networkMsg{id: id, kind: "load", tun: editor, generation: generation, err: err}
+		}
 		if kind == "auth" {
 			users, passwords, err := backend.GetProxyAuthEditor(ctx, snapshotSettings, generation)
 			return networkMsg{id: id, kind: "load", auth: users, passwords: passwords, generation: generation, err: err}

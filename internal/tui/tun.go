@@ -2,12 +2,11 @@ package tui
 
 import (
 	"context"
-	"errors"
-	"os/exec"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nelvko/lazyclash/internal/app"
+	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
@@ -21,16 +20,17 @@ type tunConfirmation struct {
 	enable, reviewedMismatch bool
 	user, authorize, revoke  bool
 	review                   app.TUNReview
+	impact                   mihomo.TUNImpact
 }
 
 func (m *Model) newTUNConfirmation(enabled bool) tunConfirmation {
 	s := m.snapshot
-	user := s.Capabilities.TUNScope == "uid"
-	return tunConfirmation{enable: enabled, user: user, authorize: user && enabled && !s.Capabilities.TUNAuthorized, review: s.TUNReview()}
+	user := s.Capabilities.Scope == "user"
+	return tunConfirmation{enable: enabled, impact: s.TUNImpact, user: user, authorize: enabled && !s.Capabilities.TUNAuthorized, review: s.TUNReview()}
 }
 
 func (m *Model) tunAction(enabled bool) tea.Cmd {
-	if m.busy || m.quitting || !m.tunAvailable() || enabled == m.snapshot.TUN {
+	if m.busy || m.quitting || !m.tunAvailable() || enabled == m.snapshot.TUN && !m.canRetryTUN(enabled) {
 		return nil
 	}
 	change := m.newTUNConfirmation(enabled)
@@ -55,9 +55,18 @@ func (m *Model) tunAvailable() bool {
 
 func (m *Model) applyTUN(change tunConfirmation) tea.Cmd {
 	backend := m.backend
-	return m.begin(m.tr("tun.applying"), m.tr("tun.saved"), func(ctx context.Context) error {
+	pending := "tun.enabling"
+	if !change.enable {
+		pending = "tun.disabling"
+	}
+	label := m.tr(pending)
+	if !change.review.Running {
+		label = m.tr("tun.applying")
+		pending = ""
+	}
+	return m.begin(label, m.tr("tun.saved"), func(ctx context.Context) error {
 		return backend.SetObservedTUN(ctx, change.enable, change.review)
-	}, notificationOperation{Key: "tun", Context: m.tr("tun.title")})
+	}, notificationOperation{Key: "tun", Context: m.tr("tun.title"), pendingKey: pending})
 }
 
 func (m *Model) tunConfirmationAction(id string) tea.Cmd {
@@ -74,10 +83,10 @@ func (m *Model) tunConfirmationAction(id string) tea.Cmd {
 	}
 	change := m.tunConfirm
 	m.form, m.tunFocus, m.tunConfirm = "", "", tunConfirmation{}
-	if id == "tun.cancel" || !m.tunAvailable() || !change.revoke && change.enable == m.snapshot.TUN {
+	if id == "tun.cancel" || !m.tunAvailable() || !change.revoke && change.enable == m.snapshot.TUN && !m.canRetryTUN(change.enable) {
 		return nil
 	}
-	if change.review != m.snapshot.TUNReview() || change.revoke && m.snapshot.TUN {
+	if change.review != m.snapshot.TUNReview() {
 		m.prepareNotification("tun", m.tr("tun.title"))
 		m.failure = m.tr("tun.changed")
 		return nil
@@ -99,13 +108,7 @@ func (c tunConfirmation) action() string {
 		return "tun.revoke"
 	}
 	if c.authorize {
-		if c.review.InstallHelper {
-			return "tun.install_grant"
-		}
 		return "tun.grant"
-	}
-	if c.enable && c.user {
-		return "tun.enable_user"
 	}
 	if c.enable {
 		return "tun.enable"
@@ -119,14 +122,12 @@ func (m *Model) tunConfirmationBlock() (int, layout.Block) {
 		return width, layout.Block{}
 	}
 	title, scope := "tun.confirm_title", "tun.confirm_host"
-	if m.tunConfirm.user {
-		title, scope = "tun.confirm_user", "tun.confirm_uid"
-	}
 	if !m.tunConfirm.enable {
 		title = "tun.confirm_disable"
-		if m.tunConfirm.user {
-			title = "tun.disable_user"
-		}
+		scope = "tun.disable_impact"
+	}
+	if m.tunConfirm.authorize {
+		title = "tun.grant_title"
 	}
 	impact := m.tunImpact(m.tunConfirm.review.Running)
 	if m.tunConfirm.enable && m.tunConfirm.review.Running {
@@ -137,16 +138,22 @@ func (m *Model) tunConfirmationBlock() (int, layout.Block) {
 	}
 	details := []string{theme.Render(m.tr(scope), theme.Warning, modalBackground, false)}
 	if m.tunConfirm.authorize {
-		if m.tunConfirm.review.InstallHelper {
-			verify := "tun.verify_release"
-			if version.IsDev() {
-				verify = "tun.trust_build"
-			}
-			details = append(details,
-				theme.Render(m.tr("tun.confirm_install"), theme.Warning, modalBackground, false),
-				theme.Render(m.tr(verify), theme.Warning, modalBackground, false))
-		} else {
-			details = append(details, theme.Render(m.tr("tun.confirm_grant"), theme.Warning, modalBackground, false))
+		permission := "tun.grant_root"
+		if m.tunConfirm.user {
+			permission = "tun.confirm_grant"
+		}
+		details = append(details, theme.Render(m.tr(permission), theme.Warning, modalBackground, false))
+		if m.tunConfirm.user && version.IsDev() {
+			details = append(details, theme.Render(m.tr("tun.trust_build"), theme.Warning, modalBackground, false))
+		}
+		impact = m.tr("tun.grant_impact")
+	}
+	if m.tunConfirm.enable && !m.tunConfirm.revoke {
+		if m.tunConfirm.impact.ManualRoutes {
+			details = append(details, theme.Render(m.tr("tun.settings.manual"), theme.Warning, modalBackground, false))
+		}
+		if m.tunConfirm.impact.SystemDNS {
+			details = append(details, theme.Render(m.tr("tun.settings.nativeDNS"), theme.Warning, modalBackground, false))
 		}
 	}
 	details = append(details, theme.Render(impact, theme.Foreground, modalBackground, false))
@@ -167,76 +174,26 @@ func (m *Model) renderTUNConfirmation(base string) (string, []layout.Region) {
 	return m.paintConfirmation(base, width, b)
 }
 
-type tunAuthorizationBackend interface {
-	TUNAuthorization(context.Context, bool, app.TUNReview) (*exec.Cmd, error)
+func (m *Model) canRetryTUN(enabled bool) bool {
+	s := m.snapshot
+	return enabled && (s.Capabilities.TUNNeedsRepair || s.Service.Active && s.TUNActual != nil && !*s.TUNActual)
 }
 
-type tunAuthorizationMsg struct {
-	id      uint64
-	change  tunConfirmation
-	command *exec.Cmd
-	err     error
+type tunAuthorizationBackend interface {
+	TUNAuthorization(context.Context, bool, app.TUNReview) error
 }
 
 func (m *Model) authorizeTUN(change tunConfirmation) tea.Cmd {
 	backend, ok := m.backend.(tunAuthorizationBackend)
 	if !ok {
-		m.failure = m.tr("tun.no_helper")
+		m.failure = m.tr("tun.unavailable")
 		return nil
 	}
-	key := "tun"
+	key, summary := "tun", "tun.saved"
 	if change.revoke {
-		key = "tun-auth"
+		key, summary = "tun-auth", "tun.revoked"
 	}
-	ctx := m.newJob("tun-auth", notificationOperation{Key: key, Context: m.tr("tun.title")})
-	id := m.id
-	m.message = m.tr("tun.authorizing")
-	return tea.Batch(func() tea.Msg {
-		cmd, err := backend.TUNAuthorization(ctx, change.revoke, change.review)
-		return tunAuthorizationMsg{id: id, change: change, command: cmd, err: err}
-	}, m.spinner.Tick)
-}
-
-func (m *Model) finishTUNAuthorization(msg tunAuthorizationMsg) tea.Cmd {
-	if msg.id != m.id || m.job != "tun-auth" {
-		return nil
-	}
-	if msg.err == nil && msg.command != nil && !m.quitting && m.opCtx.Err() == nil {
-		return m.execAuthorization(msg.command, func(err error) tea.Msg {
-			return tunAuthorizationMsg{id: msg.id, change: msg.change, err: err}
-		})
-	}
-	if msg.err == nil {
-		msg.err = m.opCtx.Err()
-	}
-	if msg.err != nil || m.quitting {
-		msg.err = msg.change.review.AuthorizationError(msg.err)
-		return func() tea.Msg { return resultMsg{id: msg.id, err: msg.err} }
-	}
-	change := msg.change
-	// A successful install is the one expected difference after sudo.
-	change.review.InstallHelper = false
-	backend := m.backend
-	summary := m.tr("tun.saved")
-	if change.revoke {
-		summary = m.tr("tun.revoked")
-	}
-	changed := errors.New(m.tr("tun.changed"))
-	unconfirmed := errors.New(m.tr("diagnostic.runtime.tunDenied"))
-	return m.begin(m.tr("tun.applying"), summary, func(ctx context.Context) error {
-		s, err := backend.Snapshot(ctx)
-		if err != nil {
-			return err
-		}
-		if s.Capabilities.TUNScope != "uid" || s.Capabilities.TUNAuthorized == change.revoke {
-			return unconfirmed
-		}
-		if change.revoke {
-			return nil
-		}
-		if !s.Installed || s.TUNReview() != change.review || s.TUN {
-			return changed
-		}
-		return backend.SetObservedTUN(ctx, true, change.review)
-	}, m.notification.operation)
+	return m.begin(m.tr("tun.authorizing"), m.tr(summary), func(ctx context.Context) error {
+		return backend.TUNAuthorization(ctx, change.revoke, change.review)
+	}, notificationOperation{Key: key, Context: m.tr("tun.title")})
 }

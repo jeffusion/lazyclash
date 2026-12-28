@@ -1,9 +1,16 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/diag"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 )
 
 func TestSnapshotTUNRoutingFailureLeavesActualUnknown(t *testing.T) {
@@ -64,5 +71,39 @@ func TestSnapshotTUNRequiresConfigsAndRouting(t *testing.T) {
 				t.Fatalf("diagnostics: api=%q mode=%q tun=%q", s.APIError, s.Mode.Error, s.TUNError)
 			}
 		})
+	}
+}
+
+func TestColdTUNFailureDoesNotRetainPeerOrControllerText(t *testing.T) {
+	a := &App{Home: t.TempDir()}
+	path := filepath.Join(a.Home, "tun-status.json")
+	for _, tc := range []struct {
+		failure error
+		code    string
+	}{
+		{diag.New("diagnostic.tun.dns", "untrusted-content"), "diagnostic.tun.restoreDNS"},
+		{diag.New("diagnostic.tun.ruleInUse", "untrusted-content"), "diagnostic.tun.restoreConflict"},
+		{diag.New("diagnostic.tun.missingDevice", "untrusted-content"), "diagnostic.tun.restoreDevice"},
+		{errors.New("untrusted-content"), "diagnostic.tun.restoreFailed"},
+	} {
+		if err := a.saveTUNFailure(42, "target", tc.failure); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || strings.Contains(string(b), "untrusted-content") {
+			t.Fatalf("unsafe failure record: %v", err)
+		}
+		var f tunFailure
+		var diagnostic *diag.Error
+		if err = json.Unmarshal(b, &f); err != nil || f.PID != 42 || f.Generation != "target" || !errors.As(f.diagnostic(), &diagnostic) || diagnostic.Code != tc.code {
+			t.Fatalf("failure did not retain a localizable reason: %v %v", err, f)
+		}
+	}
+	if err := a.saveTUNFailure(42, "target", &tun.OccupiedError{Owner: tun.Owner{PID: 1234}}); err != nil {
+		t.Fatal(err)
+	}
+	assertMissing(t, path)
+	if strings.Contains((tunFailure{Reason: "untrusted-content"}).diagnostic().Error(), "untrusted-content") {
+		t.Fatal("displayed untrusted text from status file")
 	}
 }

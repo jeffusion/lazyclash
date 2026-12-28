@@ -41,7 +41,7 @@ func TestRootDownloadChecksVersionAsDedicatedIdentity(t *testing.T) {
 	release.Size = int64(archive.Len())
 	ctx := mihomo.WithIdentity(t.Context(), 65534, 65534)
 	dest := filepath.Join(dir, "mihomo")
-	testutil.NoError(t, Download(ctx, dest, "", release, download.Config{Method: download.MethodAccelerated, Prefix: server.URL}, nil))
+	testutil.NoError(t, downloadWithDigest(ctx, dest, "", release, download.Config{Method: download.MethodAccelerated, Prefix: server.URL}, nil, testDigest(archive.Bytes())))
 	info, err := os.Stat(dest)
 	testutil.NoError(t, err)
 	stat := info.Sys().(*syscall.Stat_t)

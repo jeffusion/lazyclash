@@ -15,13 +15,32 @@ import (
 	"github.com/nelvko/lazyclash/internal/mihomo"
 )
 
-// Download can save an interrupted transfer between attempts.
-// The caller owns partialPath in its private instance directory and serializes
-// access under the installation lock. An empty path disables retention.
-func Download(ctx context.Context, dest, partialPath string, release Info, cfg download.Config, progress func(download.Progress)) error {
+type Downloader struct {
+	// PartialPath belongs to the instance, under its installation lock.
+	// An empty path disables download resumption.
+	PartialPath string
+	// Metadata is for offline fixtures. Never use a configured proxy or
+	// accelerator here. Privileged installation independently verifies bytes.
+	Metadata *http.Client
+}
+
+func (d Downloader) Download(ctx context.Context, dest string, release Info, cfg download.Config, progress func(download.Progress)) error {
 	if err := validRelease(release); err != nil {
 		return err
 	}
+	official := d.Metadata
+	if official == nil {
+		official = officialClient()
+		defer official.CloseIdleConnections()
+	}
+	sum, err := archiveDigest(ctx, official, release)
+	if err != nil {
+		return err
+	}
+	return downloadWithDigest(ctx, dest, d.PartialPath, release, cfg, progress, sum)
+}
+
+func downloadWithDigest(ctx context.Context, dest, partialPath string, release Info, cfg download.Config, progress func(download.Progress), sum string) error {
 	client, err := download.NewClient(cfg, 5*time.Minute)
 	if err != nil {
 		return err
@@ -31,10 +50,10 @@ func Download(ctx context.Context, dest, partialPath string, release Info, cfg d
 	if err != nil {
 		return err
 	}
-	return transferRelease(ctx, dest, source, release.Size, release.Version, client, progress, partialPath)
+	return transferRelease(ctx, dest, source, release.Size, release.Version, client, progress, partialPath, func(r io.Reader) error { return checkArchive(r, sum) })
 }
 
-func transferRelease(ctx context.Context, dest string, source string, expectedSize int64, expectedVersion string, client *http.Client, progress func(download.Progress), partialPath string) error {
+func transferRelease(ctx context.Context, dest string, source string, expectedSize int64, expectedVersion string, client *http.Client, progress func(download.Progress), partialPath string, verify func(io.Reader) error) error {
 	report := func(p download.Progress) {
 		if progress != nil {
 			progress(p)
@@ -143,6 +162,12 @@ func transferRelease(ctx context.Context, dest string, source string, expectedSi
 	if _, err = archive.Seek(archiveStart, io.SeekStart); err != nil {
 		return err
 	}
+	if err := verify(archive); err != nil {
+		return err
+	}
+	if _, err = archive.Seek(archiveStart, io.SeekStart); err != nil {
+		return err
+	}
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
 		return diag.New("diagnostic.download.invalidArchive", "Mihomo release archive is invalid")
@@ -155,7 +180,6 @@ func transferRelease(ctx context.Context, dest string, source string, expectedSi
 	}
 	defer os.Remove(out.Name())
 	defer out.Close()
-	const binaryLimit = 128 << 20
 	extracted, err := io.Copy(out, io.LimitReader(gz, binaryLimit+1))
 	if ctx.Err() != nil {
 		return ctx.Err()

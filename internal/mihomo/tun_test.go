@@ -1,112 +1,13 @@
 package mihomo
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
+	"bytes"
+	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
-
-func TestTUNRequiresManagedAuthorizationAndUsesPrivateResources(t *testing.T) {
-	raw, err := Build(buildOptions(DefaultProfile))
-	testutil.NoError(t, err)
-	first, err := ManagedTUN("lazyclash-first")
-	testutil.NoError(t, err)
-	second, _ := ManagedTUN("lazyclash-second")
-	if first == second || len(first.Device) > 15 || first.Rule+10 >= 32766 {
-		t.Fatalf("invalid resource allocation: %+v %+v", first, second)
-	}
-	enabled, err := WithTUN(raw, "lazyclash-first", false)
-	testutil.NoError(t, err)
-	cfg, err := decodeConfig(enabled)
-	testutil.NoError(t, err)
-	tun := cfg["tun"].(map[string]any)
-	if tun["device"] != first.Device || tun["iproute2-table-index"] != nil || tun["iproute2-rule-index"] != nil || tun["stack"] != "gvisor" || tun["auto-route"] != false || tun["auto-redirect"] != false || tun["dns-mode"] != "disabled" {
-		t.Fatalf("unexpected TUN policy: %#v", tun)
-	}
-	disabled, err := WithoutTUN(enabled)
-	testutil.NoError(t, err)
-	if applied, err := ReadAppliedConfig(disabled, "", GeneralSettings{}); err != nil || applied.TUN {
-		t.Fatalf("disable TUN: %v %v", applied.TUN, err)
-	}
-	if _, err := WithTUN(raw, "../../foreign", false); err == nil {
-		t.Fatal("invalid service identity accepted")
-	}
-}
-
-func TestBuildPreservesExplicitTUNPolicyAcrossProfileBuild(t *testing.T) {
-	raw, err := Build(BuildOptions{Base: []byte("tun: {enable: false, device: foreign}\nrules: [\"MATCH,DIRECT\"]\n"), Controller: "127.0.0.1:9097", Secret: "test-secret", MixedPort: 7897, Mode: "direct", TUN: true, ServiceName: "lazyclash-test"})
-	testutil.NoError(t, err)
-	if applied, err := ReadAppliedConfig(raw, "", GeneralSettings{}); err != nil || !applied.TUN {
-		t.Fatalf("TUN lost during build: %v %v", applied.TUN, err)
-	}
-	if mode, err := ConfigMode(raw); err != nil || mode != "direct" {
-		t.Fatalf("mode lost during build: %q %v", mode, err)
-	}
-}
-
-func TestTUNIPv4OnlyAcrossRewrites(t *testing.T) {
-	opts := buildOptions("ipv6: true\ndns: {enable: false, ipv6: true, enhanced-mode: fake-ip}\ntun: {enable: true, inet6-address: ['2001:db8::1/126']}")
-	opts.TUN, opts.TUNIPv4Only, opts.ServiceName = true, true, "lazyclash-test"
-	opts.General = DefaultGeneralSettings()
-	opts.General.IPv6 = "on"
-	opts.Overrides = []byte("ipv6: true\n")
-	raw, report, err := BuildWithReport(opts)
-	testutil.NoError(t, err)
-	if report.Ownership["ipv6"].Effective != EditSourceSettings || report.Ownership["dns.enable"].Effective != EditSourceTUN {
-		t.Fatal("incorrect TUN ownership in preview")
-	}
-	check := func(raw []byte, enabled, only bool) {
-		t.Helper()
-		applied, err := ReadAppliedConfig(raw, "", opts.General)
-		testutil.NoError(t, err)
-		cfg, err := decodeConfig(raw)
-		testutil.NoError(t, err)
-		tun := cfg["tun"].(map[string]any)
-		dns := cfg["dns"].(map[string]any)
-		if applied.TUN != enabled || applied.TUNIPv4Only != (enabled && only) || cfg["ipv6"] != (opts.General.IPv6 == "on") {
-			t.Fatal("TUN and effective IPv6 settings disagree")
-		}
-		if dns["ipv6"] != true || enabled && dns["enable"] != true {
-			t.Fatal("TUN changed the inherited DNS preference or disabled DNS")
-		}
-		addresses, present := tun["inet6-address"].([]any)
-		if present != enabled || (tun["inet4-address"] != nil) != enabled {
-			t.Fatal("missing explicit managed address family")
-		}
-		if enabled && (only && len(addresses) != 0 || !only && (len(addresses) != 1 || addresses[0] != TUNIPv6)) {
-			t.Fatal("wrong managed IPv6 addresses")
-		}
-	}
-	check(raw, true, true)
-	opts.General.LogLevel = "warning"
-	opts.General.IPv6 = "off"
-	raw, err = WithGeneralSettings(raw, opts.General)
-	testutil.NoError(t, err)
-	check(raw, true, true)
-	opts.Base = raw
-	raw, err = EffectiveListeners(opts)
-	testutil.NoError(t, err)
-	check(raw, true, true)
-	raw, err = WithTUN(raw, opts.ServiceName, false)
-	testutil.NoError(t, err)
-	check(raw, true, true)
-	opts.General.IPv6 = "on"
-	raw, err = WithGeneralSettings(raw, opts.General)
-	testutil.NoError(t, err)
-	raw, err = WithTUNFamily(raw, false)
-	testutil.NoError(t, err)
-	check(raw, true, false)
-	raw, err = WithTUN(raw, opts.ServiceName, true)
-	testutil.NoError(t, err)
-	check(raw, true, true)
-	raw, err = WithoutTUN(raw)
-	testutil.NoError(t, err)
-	check(raw, false, true)
-	opts.TUN = false
-	raw, err = Build(opts)
-	testutil.NoError(t, err)
-	check(raw, false, true)
-}
 
 func TestTUNIPv4OnlyRequiresExplicitEmptyIPv6Addresses(t *testing.T) {
 	for _, tc := range []struct {
@@ -137,7 +38,7 @@ func TestTUNIPv4OnlyKeepsIndependentIPv6Settings(t *testing.T) {
 	for _, global := range []string{"on", "off"} {
 		for _, dns := range []string{"on", "off"} {
 			opts := buildOptions("dns: {enable: true, enhanced-mode: fake-ip}")
-			opts.TUN, opts.TUNIPv4Only, opts.ServiceName = true, true, "lazyclash-test"
+			opts.TUN, opts.TUNIPv4Only = true, true
 			opts.General = DefaultGeneralSettings()
 			opts.General.IPv6 = global
 			opts.DNSOverride = DNSOverride{Enabled: true, IPv6: dns}
@@ -148,6 +49,161 @@ func TestTUNIPv4OnlyKeepsIndependentIPv6Settings(t *testing.T) {
 			if cfg["ipv6"] != (global == "on") || cfg["dns"].(map[string]any)["ipv6"] != (dns == "on") {
 				t.Errorf("IPv4-only TUN overrode global=%s, DNS=%s", global, dns)
 			}
+		}
+	}
+}
+
+func TestTUNSettingsFollowNativeLayers(t *testing.T) {
+	opts := buildOptions(`tun:
+  enable: false
+  stack: system
+  mtu: 1400
+  auto-route: true
+  include-uid: [1001]
+  future-option: {keep: 1}
+`)
+	opts.GlobalOverride = []byte("tun: {enable: true, stack: mixed, device: MyTun, mtu: 9000, future-option: {extra: 2}}\n")
+	opts.Overrides = []byte("tun: {stack: gvisor, auto-redirect: false, dns-hijack: ['any:53']}\n")
+	opts.TUNSettings = TUNSettings{MTU: 1500, AutoRedirect: new(false), DNSHijack: new([]string{})}
+	raw, report, err := BuildWithReport(opts)
+	testutil.NoError(t, err)
+	plain, err := Build(opts)
+	testutil.NoError(t, err)
+	if !bytes.Equal(raw, plain) || !slices.Equal(report.Managed, []string{"tun.dns-hijack", "tun.enable", "tun.mtu"}) {
+		t.Fatalf("preview or conflicts differ: %v", report.Managed)
+	}
+	cfg, err := decodeConfig(raw)
+	testutil.NoError(t, err)
+	want := map[string]any{"device": "MyTun", "enable": false, "stack": "gvisor", "mtu": 1500, "auto-route": true, "auto-redirect": false, "dns-hijack": []any{}, "include-uid": []any{1001}, "future-option": map[string]any{"keep": 1, "extra": 2}}
+	if !reflect.DeepEqual(cfg["tun"], want) {
+		t.Fatalf("merged TUN: %#v", cfg["tun"])
+	}
+	for field, source := range map[string]EditSource{"enable": EditSourceTUN, "stack": EditSourceOverlay, "device": EditSourceGlobalOverlay, "mtu": EditSourceSettings, "auto-route": EditSourceBase, "include-uid": EditSourceBase, "strict-route": EditSourceNative} {
+		if got := report.Ownership["tun."+field].Effective; got != source {
+			t.Errorf("%s source %q want %q", field, got, source)
+		}
+	}
+	opts.TUNSettings, err = opts.TUNSettings.With("mtu", nil)
+	testutil.NoError(t, err)
+	if v := builtConfig(t, opts)["tun"].(map[string]any)["mtu"]; v != 9000 {
+		t.Fatalf("restoring one field lost global value %v", v)
+	}
+	opts.TUN = true
+	opts.TUNSettings = TUNSettings{}
+	_, report, err = BuildWithReport(opts)
+	testutil.NoError(t, err)
+	if len(report.Managed) != 0 || report.TUNFields["enable"] != true {
+		t.Fatalf("equal switch flagged as conflict: %v", report.Managed)
+	}
+}
+
+func TestNativeTUNDoesNotSupplyDeviceRoutingStackOrDNSUpstreams(t *testing.T) {
+	opts := buildOptions("mode: rule")
+	opts.TUN = true
+	cfg := builtConfig(t, opts)
+	if !reflect.DeepEqual(cfg["tun"], map[string]any{"enable": true}) || !reflect.DeepEqual(cfg["dns"], map[string]any{"enable": true, "listen": ""}) {
+		t.Fatalf("unexpected defaults: %#v %#v", cfg["tun"], cfg["dns"])
+	}
+	opts.TUNIPv4Only = true
+	tun := builtConfig(t, opts)["tun"].(map[string]any)
+	if list, ok := tun["inet6-address"].([]any); !ok || len(list) != 0 {
+		t.Fatalf("unavailable IPv6 not suppressed: %#v", tun)
+	}
+	opts.TUNIPv4Only = false
+	opts.Base = []byte("tun: {dns-hijack: [], dns-mode: disabled, inet6-address: []}")
+	cfg = builtConfig(t, opts)
+	if cfg["dns"].(map[string]any)["enable"] != false || cfg["tun"].(map[string]any)["inet6-address"] == nil {
+		t.Fatal("explicit empty lists were lost")
+	}
+	opts.Base = []byte("tun: {inet6-address: ['2001:db8::1/126']}")
+	cfg = builtConfig(t, opts)
+	if cfg["tun"].(map[string]any)["inet6-address"].([]any)[0] != "2001:db8::1/126" {
+		t.Fatal("explicit IPv6 address lost")
+	}
+	opts.TUNIPv4Only = true
+	if _, err := Build(opts); err == nil {
+		t.Fatal("unusable explicit IPv6 address accepted")
+	}
+}
+
+func TestTUNSwitchOnlyRequiresNoCoupledChanges(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		only bool
+	}{
+		{"mode: rule", false},
+		{"dns: {enable: true, nameserver: [192.0.2.1]}", true},
+		{"tun: {dns-hijack: [], dns-mode: disabled}", true},
+	} {
+		opts := buildOptions(tc.src)
+		off, err := Build(opts)
+		testutil.NoError(t, err)
+		opts.TUN = true
+		on, err := Build(opts)
+		testutil.NoError(t, err)
+		if TUNSwitchOnly(off, on) != tc.only || TUNSwitchOnly(on, off) != tc.only || TUNSwitchOnly(on, on) {
+			t.Errorf("patch decision for %s", tc.src)
+		}
+		opts.TUNIPv4Only = true
+		v4, err := Build(opts)
+		testutil.NoError(t, err)
+		if TUNSwitchOnly(off, v4) {
+			t.Fatal("changing address family needs full reload")
+		}
+	}
+}
+
+func TestTUNSettingInput(t *testing.T) {
+	for _, key := range TUNSettingKeys() {
+		value := map[string]string{"device": "UserTun", "mtu": "1500", "stack": "gVisor", "dns-mode": "native", "dns-hijack": "any:53, tcp://any:53", "route-exclude-address": "10.0.0.0/8\nfd00::/8"}[key]
+		if value == "" {
+			value = "off"
+		}
+		s, err := (TUNSettings{}).With(key, &value)
+		testutil.NoError(t, err)
+		if fields := s.Fields(); len(fields) != 1 || fields[key] == nil {
+			t.Errorf("edit %v: %v", key, fields)
+		}
+		s, err = s.With(key, nil)
+		testutil.NoError(t, err)
+		if len(s.Fields()) != 0 {
+			t.Errorf("release %v", key)
+		}
+	}
+	for key, val := range map[string]string{"device": "foo/bar", "stack": "other", "mtu": "3", "dns-mode": "unknown", "dns-hijack": "not a host", "route-exclude-address": "10.0.0.1", "auto-route": "no", "enable": "true"} {
+		if _, err := (TUNSettings{}).With(key, &val); err == nil {
+			t.Errorf("accepted invalid %s", key)
+		}
+	}
+	for _, src := range []string{"tun: {file-descriptor: 3}", "tun: {auto-route: false, auto-redirect: true}", "tun: []", "listeners: [{type: TUN}]"} {
+		opts := buildOptions(src)
+		opts.TUN = true
+		if _, err := Build(opts); err == nil {
+			t.Errorf("accepted invalid tun layer %s", src)
+		}
+	}
+}
+
+func TestTUNImpactPreviewAndReadbackUseTheSameDNSDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		fields                   string
+		manual, system, resolver bool
+	}{
+		{"", false, true, true},
+		{"dns-hijack: []", false, true, true},
+		{"auto-route: false, dns-hijack: []", true, false, false},
+		{"auto-route: false, dns-mode: native, dns-hijack: []", true, true, true},
+		{"dns-mode: hijack, dns-hijack: []", false, true, true},
+		{"dns-mode: disabled, dns-hijack: []", false, false, false},
+		{"dns-mode: disabled, dns-hijack: [any:53]", false, false, true},
+	} {
+		raw := []byte("tun: {enable: false, " + tc.fields + "}")
+		view, err := ReadAppliedConfig(raw, "", DefaultGeneralSettings())
+		testutil.NoError(t, err)
+		cfg, err := ReadTUNConfig(raw)
+		testutil.NoError(t, err)
+		if view.TUNImpact.ManualRoutes != tc.manual || view.TUNImpact.SystemDNS != tc.system || cfg.NeedsDNS() != tc.resolver {
+			t.Fatalf("%q: preview=%+v resolver=%v", tc.fields, view.TUNImpact, cfg.NeedsDNS())
 		}
 	}
 }

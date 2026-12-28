@@ -90,6 +90,13 @@ func SharesNetworkNamespace(pid int) bool {
 	return sameFile(namespacePath(0, NetworkNamespace), namespacePath(pid, NetworkNamespace))
 }
 
+// ExecutableAccess distinguishes inaccessible procfs links from a
+// positively identified executable mismatch.
+func ExecutableAccess(pid int) error {
+	_, err := os.Stat(filepath.Join(processDir(pid), "exe"))
+	return err
+}
+
 func RunsExecutable(pid int, executable string) bool {
 	return sameFile(executable, filepath.Join(processDir(pid), "exe"))
 }

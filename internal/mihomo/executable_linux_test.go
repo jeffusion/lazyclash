@@ -3,15 +3,17 @@
 package mihomo
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestFileCapabilityRejectedBeforeExecution(t *testing.T) {
@@ -34,5 +36,31 @@ func TestFileCapabilityRejectedBeforeExecution(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("capability-bearing executable ran before rejection")
+	}
+}
+
+func TestProbeIsolatesNoNewPrivilegesFromInteractiveAuthorization(t *testing.T) {
+	// Read the calling thread's actual flag. Older kernels can have prctl
+	// support without reporting NoNewPrivs in /proc/self/status.
+	flag := func() int {
+		v, err := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
+		testutil.NoError(t, err)
+		return v
+	}
+	const child = "LAZYCLASH_TEST_PROBE_CHILD"
+	if os.Getenv(child) == "1" {
+		if flag() != 1 {
+			t.Fatal("version and validation probes must set no_new_privs")
+		}
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	before := flag()
+	cmd := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestProbeIsolatesNoNewPrivilegesFromInteractiveAuthorization$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	testutil.NoError(t, runProbe(cmd))
+	if flag() != before {
+		t.Fatal("a probe changed privilege acquisition on the caller's thread")
 	}
 }

@@ -181,5 +181,6 @@
   "settings.tcpConcurrent.tooltip": "同时连接域名解析出的所有 IP，使用最先连接成功的地址。\ntcp-concurrent",
   "settings.tab.access.compact": "端口",
   "settings.tab.network.compact": "连接/DNS",
-  "settings.tab.resources.compact": "运行"
+  "settings.tab.resources.compact": "运行",
+  "settings.removeGrant": "同时撤销本实例的虚拟网卡授权，普通用户需通过 sudo 确认。自行启动的副本可能仍持有权限，直到进程退出。"
 }

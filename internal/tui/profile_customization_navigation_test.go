@@ -68,7 +68,7 @@ func TestProfileCustomizationWorkspaceLayoutAndFocus(t *testing.T) {
 			}
 
 			focus := []string{overrides.PreviewPrefix + "source", overrides.PreviewPrefix + "effective",
-				overrides.PreviewPrefix + "diff", overrides.PreviewPrefix + "diagnostics", overrides.DocumentID}
+				overrides.PreviewPrefix + "diff", overrides.PreviewPrefix + "diagnostics", overrides.PreviewPrefix + "tun", overrides.DocumentID}
 			if tc.wide {
 				focus = append(rail, focus...)
 			} else {

@@ -42,14 +42,11 @@ func (a *App) SetCoreSetting(ctx context.Context, key, value string) error {
 		if err != nil {
 			return err
 		}
-		replaceTUN := false
-		if m.TUN && key == "ipv6" {
-			// A disabled global IPv6 setting also disables Mihomo's IPv6
-			// listener. Keep the worker's addresses and routes in sync.
-			current := a.activeTUNIPv4Only(m)
+		reloadTUN := m.TUN && key == "ipv6"
+		if reloadTUN {
 			m.tunIPv4Only = a.detectTUNIPv4Only(ctx, m)
-			replaceTUN = current != m.tunIPv4Only
-			cfg, err = mihomo.WithTUNFamily(cfg, m.tunIPv4Only)
+			m.changedFamily = true
+			cfg, err = a.tunConfig(ctx, &m, cfg)
 			if err != nil {
 				return err
 			}
@@ -73,8 +70,8 @@ func (a *App) SetCoreSetting(ctx context.Context, key, value string) error {
 			return a.publishProfileGeneration(ctx, base.target, m, cfg, status, generationUpdate{apply: controller.Client.Reload}, candidate)
 		}
 		change := generationUpdate{apply: controller.ConfigUpdateForSetting(key, next)}
-		if replaceTUN {
-			change.apply = nil
+		if reloadTUN {
+			change.apply = controller.Client.Reload
 		}
 		return a.publishProfileRefreshUpdate(ctx, base.target, m, cfg, candidate, change)
 	})

@@ -285,12 +285,25 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 				if err := a.Service.Action(ctx, "stop"); err != nil {
 					return err
 				}
-				return c.Cleanup(ctx)
+				return c.Cleanup(ctx, "")
 			}
+			_, deployed, errRead := a.loadCurrent()
+			if errRead != nil {
+				return errRead
+			}
+			cfg, errRead := mihomo.ReadTUNConfig(deployed.raw)
+			if errRead != nil {
+				return errRead
+			}
+			if err := c.Lock(ctx, status.PID, status.Invocation, cfg); err != nil {
+				return err
+			}
+			defer c.Unlock()
 			if err := stageTUNNetwork(ctx, c, m.TUN); err != nil {
 				return err
 			}
-			err = a.applyTUNReady(ctx, c, m, status, p, raw)
+			err = a.applyTUNReady(ctx, c, m, status, p, raw, nil, deployed.raw)
+			c.Unlock()
 		} else if p.ModePatch {
 			err = a.restoreRunningMode(ctx, m, status, p, raw)
 		} else if p.ListenerPatch {

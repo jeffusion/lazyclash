@@ -98,7 +98,9 @@
   "customization.empty": "没有条目。",
   "customization.managed": "%s · %s → 客户端设置",
   "customization.managed_tun": "%s · %s → TUN 强制开启",
-  "customization.managed_tun_default": "%s · %s → TUN 补充默认值",
+  "customization.managed_tun_switch": "%s · %s → 虚拟网卡开关",
+  "customization.managed_tun_field": "%s · %s → 实例设置 (%s)",
+  "customization.managed_tun_automatic": "%s · %s → 自动检测",
   "customization.notices": "有 %d 条诊断消息，可打开配置诊断查看",
   "customization.dirty": "有未保存的更改",
   "customization.keys": "↑↓ 浏览 · Enter 选择 · Tab 操作 · Esc 返回",
@@ -170,5 +172,8 @@
   "customization.preview_short.source": "原文",
   "customization.preview_short.effective": "最终",
   "customization.preview_short.diff": "差异",
-  "customization.preview_short.diagnostics": "诊断"
+  "customization.preview_short.diagnostics": "诊断",
+  "customization.preview.tun": "TUN 来源",
+  "customization.preview_short.tun": "TUN",
+  "customization.origin.tun": "虚拟网卡开关"
 }

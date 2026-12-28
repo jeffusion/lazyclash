@@ -158,7 +158,7 @@ func (m *Model) runCoreInstall(operation ...notificationOperation) tea.Cmd {
 		publish()
 	}
 	inline := m.wizard.Inline
-	run := func() tea.Msg {
+	run := withPermissionTerminal(ctx, func(ctx context.Context) tea.Msg {
 		defer close(updates)
 		var result app.InstallResult
 		var upgraded app.CoreUpgradeResult
@@ -185,7 +185,7 @@ func (m *Model) runCoreInstall(operation ...notificationOperation) tea.Cmd {
 			err = errors.Join(err, diag.New("diagnostic.wizard_refresh", "refresh dashboard: %w", se))
 		}
 		return wizardMsg{id: id, kind: kind, result: result, installCommitted: installCommitted, upgradeResult: upgraded, snapshot: s, hasSnapshot: se == nil, refreshError: se, progress: finalProgress.progress, transfers: finalProgress.transfers, err: err}
-	}
+	})
 	return tea.Batch(run, waitProgress(m.ctx, updates), m.spinner.Tick)
 }
 

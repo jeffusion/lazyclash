@@ -34,7 +34,12 @@ func (s *tunService) ServiceScope() service.Scope { return s.scope }
 
 type testNetwork struct{ *tunService }
 
-func (n testNetwork) Authorized() bool { return !n.unauthorized }
+func (n testNetwork) VerifyAuthorization() error {
+	if n.unauthorized {
+		return errors.New("not authorized")
+	}
+	return nil
+}
 func (n testNetwork) event(event string) error {
 	n.events = append(n.events, event)
 	if n.fail == event {
@@ -47,9 +52,11 @@ func (n testNetwork) event(event string) error {
 	return nil
 }
 
-func (n testNetwork) Check(context.Context) error   { return n.event("check") }
-func (n testNetwork) Prepare(context.Context) error { return n.event("prepare") }
-func (n testNetwork) Commit(context.Context, int) error {
+func (n testNetwork) Check(context.Context) error                             { return n.event("check") }
+func (n testNetwork) Prepare(context.Context) error                           { return n.event("prepare") }
+func (testNetwork) Lock(context.Context, int, string, mihomo.TUNConfig) error { return nil }
+func (testNetwork) Unlock()                                                   {}
+func (n testNetwork) Commit(context.Context, int, mihomo.TUNConfig) error {
 	if err := n.event("commit"); err != nil {
 		return err
 	}
@@ -66,8 +73,8 @@ func (n testNetwork) Withdraw(context.Context) error {
 	return nil
 }
 
-func (n testNetwork) Release(context.Context) error     { n.policy = false; return n.event("release") }
-func (n testNetwork) Cleanup(ctx context.Context) error { return n.Release(ctx) }
+func (n testNetwork) Release(context.Context) error               { n.policy = false; return n.event("release") }
+func (n testNetwork) Cleanup(ctx context.Context, _ string) error { return n.Release(ctx) }
 
 func attachTUN(t *testing.T, a *App, base *fakeService) *tunService {
 	t.Helper()
@@ -79,7 +86,7 @@ func attachTUN(t *testing.T, a *App, base *fakeService) *tunService {
 		if r.URL.Path != "/configs" {
 			return previous.RoundTrip(r)
 		}
-		if r.Method == http.MethodPut {
+		if r.Method == http.MethodPut || r.Method == http.MethodPatch {
 			if err := (testNetwork{s}).event("reload"); err != nil {
 				return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
 			}
@@ -226,7 +233,7 @@ func TestTUNTransactionRollsBackNetworkAndGeneration(t *testing.T) {
 				t.Fatalf("rollback lost old runtime: %v %v events=%v actions=%v", err, loadErr, s.events, s.actions)
 			}
 			if failure == "prepare" || failure == "cancel" {
-				if !reflect.DeepEqual(s.events, []string{"check", "prepare", "release"}) {
+				if !reflect.DeepEqual(s.events, []string{"check", "prepare"}) {
 					t.Fatalf("failed preparation touched the controller: %v", s.events)
 				}
 			}
@@ -240,7 +247,8 @@ func TestTUNInterruptedRecoveryHonorsStop(t *testing.T) {
 	s := attachTUN(t, a, base)
 	m, old, _ := a.load()
 	_, config, _ := a.paths()
-	raw, err := mihomo.WithTUN(read(t, config), a.Name, false)
+	m.TUN = true
+	raw, err := a.tunConfig(t.Context(), &m, read(t, config))
 	testutil.NoError(t, err)
 	m.TUN = true
 	next, err := a.writeGeneration(filepath.Join(a.Home, "installation"), m, raw)
@@ -261,7 +269,7 @@ func TestTUNInterruptedRecoveryHonorsStop(t *testing.T) {
 	}
 }
 
-func TestTUNReadinessWaitsForCoreStackInitialization(t *testing.T) {
+func TestBootReadinessWaitsForCoreStackInitialization(t *testing.T) {
 	for _, ready := range []bool{true, false} {
 		a, _ := runningApp(t)
 		reads := 0
@@ -271,7 +279,7 @@ func TestTUNReadinessWaitsForCoreStackInitialization(t *testing.T) {
 				reads++
 				body = `{"mode":"rule","tun":{"enable":false}}`
 				if ready && reads >= 2 {
-					body = `{"mode":"rule","tun":{"enable":true}}`
+					body = `{"mode":"rule","tun":{"enable":false,"inet4-address":["198.18.0.1/30"]}}`
 				}
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
@@ -280,7 +288,7 @@ func TestTUNReadinessWaitsForCoreStackInitialization(t *testing.T) {
 		m, _, err := a.load()
 		testutil.NoError(t, err)
 		m.TUN = true
-		err = a.waitReady(ctx, m)
+		err = a.waitBootAPI(ctx, m, 12345)
 		cancel()
 		if (err == nil) != ready || reads < 2 {
 			t.Fatalf("TUN stack was reported ready prematurely: %v reads=%d ready=%v", err, reads, ready)
@@ -392,12 +400,16 @@ func TestObservedTUNChecksReviewedIdentityBeforeActivation(t *testing.T) {
 	testutil.NoError(t, err)
 	status, err := s.Inspect(t.Context())
 	testutil.NoError(t, err)
-	review := TUNReview{Scope: "uid", Generation: generation, Running: true, Source: processIdentity(m.ID, status).config(generation)}
-	for _, change := range []string{"scope", "generation", "instance", "pid", "start"} {
+	review := TUNReview{Scope: "host", Generation: generation, Authorized: true, Running: true, Source: processIdentity(m.ID, status).config(generation)}
+	for _, change := range []string{"scope", "generation", "instance", "pid", "start", "grant", "repair"} {
 		stale := review
 		switch change {
+		case "grant":
+			stale.Authorized = false
+		case "repair":
+			stale.NeedsRepair = true
 		case "scope":
-			stale.Scope = "host"
+			stale.Scope = "uid"
 		case "generation":
 			stale.Generation += "x"
 		case "instance":
@@ -508,7 +520,7 @@ func TestTUNReloadUsesPreparedDeviceAfterNetworkChange(t *testing.T) {
 	}
 }
 
-func TestTUNGlobalIPv6ChangeRestartsAndRollsBack(t *testing.T) {
+func TestTUNGlobalIPv6ChangeReloadsAndRollsBack(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		a, base := installedApp(t)
 		s := attachTUN(t, a, base)
@@ -518,25 +530,18 @@ func TestTUNGlobalIPv6ChangeRestartsAndRollsBack(t *testing.T) {
 		s.active, s.policy = true, true
 		_, original, err := a.load()
 		testutil.NoError(t, err)
-		injected := errors.New("test restart failed")
 		if fail {
-			s.actionHook = func(ctx context.Context, action string) error {
-				if action == "restart" {
-					s.actionHook = nil
-					return injected
-				}
-				return nil
-			}
+			s.fail = "reload"
 		}
 		err = a.SetCoreSetting(ctx, "ipv6", "off")
-		if fail && !errors.Is(err, injected) || !fail && err != nil {
-			t.Fatalf("restart result: %v", err)
+		if (err != nil) != fail {
+			t.Fatalf("reload result: %v", err)
 		}
 		m, target, err := a.load()
 		testutil.NoError(t, err)
 		if !m.TUN || m.tunIPv4Only == fail || (original == target) != fail || !s.active ||
-			len(s.actions) == 0 || s.actions[0] != "restart" {
-			t.Fatalf("inconsistent restart: failure=%t actions=%v", fail, s.actions)
+			len(s.actions) != 0 {
+			t.Fatalf("inconsistent reload: failure=%t actions=%v", fail, s.actions)
 		}
 		assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 	}

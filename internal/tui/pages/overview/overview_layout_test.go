@@ -329,7 +329,11 @@ func TestOverviewNetworkSummarizesHostTUNWithOneStatus(t *testing.T) {
 					t.Fatal("missing TUN row")
 				}
 				control, _ := o.Switch("tun.toggle")
-				track := widget.Switch{On: tc.policy, Disabled: !control.Enabled(), Pending: control.Pending}
+				observed := tc.policy
+				if tc.actual != nil && tc.service == "active" {
+					observed = *tc.actual
+				}
+				track := widget.Switch{On: observed, Disabled: !control.Enabled(), Pending: control.Pending}
 				slider := strings.TrimRight(ansi.Strip(track.View(o.switchOptions("tun.toggle", ""))), " ")
 				line := strings.TrimRight(ansi.Strip(card.Lines[y]), " ")
 				if !strings.HasSuffix(line, slider) {

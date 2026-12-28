@@ -12,16 +12,16 @@ type Capability struct {
 }
 
 type Capabilities struct {
-	Scope           string     `json:"scope"`
-	Backend         string     `json:"backend,omitempty"`
-	Runtime         Capability `json:"runtime"`
-	Autostart       Capability `json:"autostart"`
-	TUN             Capability `json:"tun"`
-	TUNScope        string     `json:"tun_scope,omitempty"`
-	TUNAuthorized   bool       `json:"tun_authorized"`
-	TUNNeedsInstall bool       `json:"tun_needs_install,omitempty"`
-	TUNLiveSwitch   bool       `json:"tun_live_switch"`
-	SystemProxy     Capability `json:"system_proxy"`
+	Scope          string     `json:"scope"`
+	Backend        string     `json:"backend,omitempty"`
+	Runtime        Capability `json:"runtime"`
+	Autostart      Capability `json:"autostart"`
+	TUN            Capability `json:"tun"`
+	TUNScope       string     `json:"tun_scope,omitempty"`
+	TUNAuthorized  bool       `json:"tun_authorized"`
+	TUNNeedsRepair bool       `json:"tun_needs_repair,omitempty"`
+	TUNLiveSwitch  bool       `json:"tun_live_switch"`
+	SystemProxy    Capability `json:"system_proxy"`
 }
 
 type autostartService interface {
@@ -44,9 +44,9 @@ func (a *App) serviceCapabilities() Capabilities {
 	}
 	if s, ok := a.Service.(interface{ ServiceScope() service.Scope }); ok {
 		c.TUN = Capability{Supported: true}
-		c.TUNScope, c.TUNLiveSwitch = "uid", true
+		c.TUNScope, c.TUNLiveSwitch = "host", true
 		if s.ServiceScope() == service.System {
-			c.Scope, c.TUNScope, c.TUNAuthorized = "system", "host", true
+			c.Scope = "system"
 		}
 	}
 	if a.Service == nil {

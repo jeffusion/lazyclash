@@ -16,14 +16,14 @@ import (
 // instance policy. Keep only a digest of private resolver addresses in the index.
 func (m manifest) validationStamp(global profile.Override) string {
 	stamp := global.ValidationStamp()
-	if !m.DNSOverride.Enabled && !m.TUN {
+	if !m.DNSOverride.Enabled && !m.TUN && m.TUNSettings == (mihomo.TUNSettings{}) {
 		return stamp
 	}
 	dns := m.DNSOverride
 	if !dns.Enabled {
 		dns = mihomo.DNSOverride{}
 	}
-	raw, _ := json.Marshal([]any{stamp, dns, m.TUN, m.TUN && m.tunIPv4Only})
+	raw, _ := json.Marshal([]any{stamp, dns, m.TUN, m.TUN && m.tunIPv4Only, m.TUNSettings})
 	return digest(raw)
 }
 

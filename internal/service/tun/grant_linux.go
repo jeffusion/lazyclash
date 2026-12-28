@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,32 +12,21 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/nelvko/lazyclash/internal/diag"
+	"github.com/nelvko/lazyclash/internal/mihomo"
+	"github.com/nelvko/lazyclash/internal/mihomo/release"
 	"github.com/nelvko/lazyclash/internal/service/internal/syscmd"
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
-const (
-	helperPath = "/usr/local/libexec/lazyclash-tun"
-	grantDir   = "/etc/lazyclash/tun-grants"
-	socketDir  = "/run/lazyclash-tun"
-	unitDir    = "/etc/systemd/system"
-)
-
-var hexDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-type grantRecord struct {
-	Account, Key, Instance, Service string
-}
-
-func hash(s string) string       { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
-func grantPath(uid int) string   { return filepath.Join(grantDir, strconv.Itoa(uid)+".json") }
-func socketPath(uid int) string  { return filepath.Join(socketDir, strconv.Itoa(uid)+".sock") }
-func sudoersPath(uid int) string { return "/etc/sudoers.d/lazyclash-tun-" + strconv.Itoa(uid) }
+func hash(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 
 func parseUID(id string) (int, error) {
 	n, err := strconv.ParseUint(id, 10, 32)
@@ -66,7 +56,7 @@ func sudoUID() (int, error) {
 	return uid, nil
 }
 
-// Check each parent before descending. None of the paths used by the helper
+// Check each parent before descending. None of the paths used by the privileged entry
 // come from a request. In particular sudo must never execute a home install.
 func trustedDir(path string, create bool) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -79,7 +69,11 @@ func trustedDir(path string, create bool) error {
 	}
 	fi, err := os.Lstat(path)
 	if create && errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(path, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := os.Mkdir(path, 0755); err == nil {
+			if err := os.Chmod(path, 0755); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrExist) {
 			return err
 		}
 		fi, err = os.Lstat(path)
@@ -107,327 +101,395 @@ func trustedFile(path string, executable bool) error {
 	return nil
 }
 
-func storedGrant(uid int) (grantRecord, error) {
-	var g grantRecord
-	path := grantPath(uid)
+type receipt struct {
+	Approval
+	Account   string `json:"account"`
+	Operation string `json:"operation"`
+}
+
+func receiptFor(uid int) (receipt, error) {
+	return receiptAt(uid, filepath.Dir(mihomo.ProtectedCore(uid)))
+}
+
+func receiptAt(uid int, dir string) (receipt, error) {
+	var r receipt
+	path := filepath.Join(dir, "approval.json")
 	if err := trustedFile(path, false); err != nil {
-		return g, err
+		return r, err
 	}
 	raw, err := store.Read(path)
 	if err != nil {
-		return g, err
-	}
-	if json.Unmarshal(raw, &g) != nil || !hexDigest.MatchString(g.Account) || !hexDigest.MatchString(g.Key) || !validID.MatchString(g.Instance) || !validName(g.Service) {
-		return g, errors.New("invalid user TUN grant")
-	}
-	return g, nil
-}
-
-func readGrant(uid int) (grantRecord, error) {
-	g, err := storedGrant(uid)
-	if err != nil {
-		return g, err
+		return r, err
 	}
 	identity, err := account(uid)
-	if err != nil || g.Account != identity {
-		return grantRecord{}, errors.New("user TUN grant has expired")
+	if err != nil || json.Unmarshal(raw, &r) != nil || !r.Identity.valid() || !hexDigest.MatchString(r.SHA256) ||
+		!ValidOperation(r.Operation) || identity != r.Account {
+		return receipt{}, errors.New("network authorization does not match the installed account")
 	}
-	return g, nil
+	return r, nil
 }
 
-func (g grantRecord) matches(r request) bool {
-	return g.Instance == r.Instance && g.Service == r.Service && g.Key == hash(r.Key)
+// The caller separately checks the executable digest against the manifest.
+func (a Approval) Check(uid int) error {
+	if uid == 0 {
+		return errors.New("system core authorization is provided by its service manager")
+	}
+	r, err := receiptFor(uid)
+	if err != nil || r.Approval != a {
+		return diag.New("diagnostic.tun.binding", "The TUN grant no longer matches the user, installation or core. Authorize TUN again.")
+	}
+	return mihomo.CheckApprovedExecutable(mihomo.ProtectedCore(uid), uid)
 }
 
-func (c Client) Authorized() bool {
+func (a Approval) verifySource(ctx context.Context, uid int) error {
+	if !mihomo.ValidVersionToken(a.Version) || !hexDigest.MatchString(a.SHA256) {
+		return errors.New("invalid core approval")
+	}
+	if a.Asset != "" {
+		return release.VerifyOfficialCore(ctx, a.Version, a.Asset, a.SHA256)
+	}
+	if release.KnownCore(a.Version, a.SHA256) {
+		return nil
+	}
+	// Use the administrator's terminal. Neither redirected input, a command
+	// argument nor a writable manifest can approve a custom privileged image.
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return errors.New("a custom core requires explicit approval on an administrator terminal")
+	}
+	defer tty.Close()
+	fmt.Fprintf(tty, "\nCustom Mihomo %s for UID %d (%s)\nSHA-256  %s\nGrant CAP_NET_ADMIN to this image for host-wide network control?\nType authorize to approve [cancel] ", a.Version, uid, a.Service, a.SHA256)
+	answer, err := bufio.NewReader(io.LimitReader(tty, 32)).ReadString('\n')
+	if err != nil || strings.TrimSpace(answer) != "authorize" {
+		return errors.New("custom core authorization cancelled")
+	}
+	return ctx.Err()
+}
+
+// Begin stages a single protected replacement. sudo reads passwords only
+// from its controlling terminal. The pipe carries binary bytes and one
+// commit decision. No user path is opened by the privileged process.
+func (r Change) Begin(ctx context.Context, source string) (Permission, error) {
+	if !r.Identity.valid() || !ValidOperation(r.Operation) {
+		return nil, errors.New("invalid network permission request")
+	}
 	if os.Geteuid() == 0 {
-		return true
-	}
-	g, err := readGrant(os.Geteuid())
-	return err == nil && g.matches(c.identity()) && trustedFile(helperPath, true) == nil
-}
-
-// A damaged or writable helper must never trigger an automatic replacement.
-func authorizationPath() (string, error) {
-	if err := trustedFile(helperPath, true); err == nil {
-		return helperPath, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", diag.New("diagnostic.runtime.tunUnsafe", "The existing TUN helper or its parent directory is unsafe. Ask an administrator to check ownership and permissions.")
-	}
-	for _, installed := range []string{"/usr/local/bin/lazyclash", "/usr/bin/lazyclash"} {
-		if trustedFile(installed, true) == nil {
-			return installed, nil
+		if !r.Revoke {
+			if err := r.verifySource(ctx, 0); err != nil {
+				return nil, err
+			}
+			if err := ensureOwnerDirectory(0); err != nil {
+				return nil, err
+			}
 		}
+		return localPermission{}, nil
 	}
-	return "", nil
-}
-
-func NeedsBootstrap() bool {
-	path, err := authorizationPath()
-	return err == nil && path == ""
-}
-
-func (c Client) AuthorizationCommand(ctx context.Context, revoke, allowInstall bool) (*exec.Cmd, error) {
-	if os.Geteuid() == 0 || !c.valid() {
-		return nil, errors.New("invalid user TUN authorization")
+	var file *os.File
+	if !r.Revoke {
+		var err error
+		file, err = os.Open(source)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		stat, err := file.Stat()
+		if err != nil || !stat.Mode().IsRegular() {
+			return nil, errors.New("invalid core for authorization")
+		}
+		r.Size = stat.Size()
+	}
+	if !r.valid() {
+		return nil, errors.New("invalid TUN grant or image size")
 	}
 	sudo, err := syscmd.LookPath("sudo")
 	if err != nil {
 		return nil, err
 	}
-	path, err := authorizationPath()
+	// After staging, cancellation is a rollback decision, not a signal to
+	// kill sudo while the old file is in its private backup directory.
+	cmd, err := r.approvalCommand(context.WithoutCancel(ctx), sudo)
 	if err != nil {
 		return nil, err
 	}
-	if path == "" {
-		if revoke || !allowInstall {
-			return nil, diag.New("diagnostic.runtime.tunChanged", "The installation or running core changed. Review TUN again.")
-		}
-		return c.bootstrapCommand(ctx, sudo)
-	}
-	verb := "grant"
-	if revoke {
-		verb = "revoke"
-	}
-	return exec.CommandContext(ctx, sudo, "--", path, "__tun", verb, c.Service, c.Instance, hash(c.Key)), nil
-}
-
-// Only a root invocation or a sudo-approved, administrator-protected
-// installation may publish this image. Never overwrite a different helper.
-func installHelper() error {
-	if err := trustedFile(helperPath, true); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	dir := filepath.Dir(helperPath)
-	if err := trustedDir(dir, true); err != nil {
-		return err
-	}
-	src, err := os.Open("/proc/self/exe")
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer src.Close()
-	dst, err := os.CreateTemp(dir, ".lazyclash-tun-*")
+	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer os.Remove(dst.Name())
-	defer dst.Close()
-	if _, err := io.Copy(dst, src); err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if err := dst.Chmod(0755); err != nil {
-		return err
+	if err := cmd.Start(); err != nil {
+		return nil, err
 	}
-	if err := dst.Sync(); err != nil {
-		return err
+	if file != nil {
+		_, err = io.CopyN(in, file, r.Size)
 	}
-	if err := dst.Close(); err != nil {
-		return err
+	var ready [6]byte
+	if err == nil {
+		_, err = io.ReadFull(out, ready[:])
 	}
-	return os.Link(dst.Name(), helperPath)
-}
-
-const socketUnit = `[Unit]
-Description=lazyclash TUN socket for UID %i
-
-[Socket]
-ListenStream=/run/lazyclash-tun/%i.sock
-SocketUser=%i
-SocketMode=0600
-DirectoryMode=0755
-RemoveOnStop=yes
-
-[Install]
-WantedBy=sockets.target
-`
-
-const workerUnit = `[Unit]
-Description=lazyclash TUN worker for UID %i
-
-[Service]
-Type=exec
-UMask=0077
-ExecStart=` + helperPath + ` __tun serve %i
-ExecStopPost=` + helperPath + ` __tun cleanup %i
-RuntimeDirectory=lazyclash
-RuntimeDirectoryMode=0700
-RuntimeDirectoryPreserve=yes
-CapabilityBoundingSet=CAP_NET_ADMIN
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-DevicePolicy=closed
-DeviceAllow=/dev/net/tun rw
-RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
-TimeoutStopSec=20s
-`
-
-func usingSystemd() bool {
-	info, err := os.Stat("/run/systemd/system")
-	return err == nil && info.IsDir()
-}
-
-func control(ctx context.Context, args ...string) error {
-	bin, err := syscmd.LookPath("systemctl")
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = adminEnv
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("systemctl %s: %w", args, err)
-	}
-	return nil
-}
-
-var adminEnv = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "HOME=/"}
-
-func fixedFile(path, content string, mode os.FileMode, remove bool) error {
-	if err := trustedDir(filepath.Dir(path), false); err != nil {
-		return err
-	}
-	err := trustedFile(path, false)
-	if errors.Is(err, os.ErrNotExist) {
-		if remove {
-			return nil
+	if err != nil || string(ready[:]) != "ready\n" {
+		in.Close()
+		if waitErr := cmd.Wait(); waitErr != nil {
+			return nil, AuthorizationError(waitErr)
 		}
-		return store.Replace(path, []byte(content), nil, mode)
+		return nil, errors.Join(err, errors.New("incomplete network authorization"))
 	}
-	if err != nil {
-		return err
-	}
-	raw, err := store.Read(path)
-	if err != nil {
-		return err
-	}
-	if string(raw) != content {
-		return fmt.Errorf("refusing to replace changed TUN activation file %s", path)
-	}
-	if remove {
-		return store.Remove(path, raw)
-	}
-	return nil
+	return &foregroundApproval{cmd: cmd, in: in}, nil
 }
 
-func activation(ctx context.Context, uid int, enable bool) error {
-	if !usingSystemd() {
-		if uid == 0 {
-			return nil
-		}
-		// The only passwordless operation takes no arguments, derives the UID
-		// from sudo and cannot grant, revoke or supply any network policy.
-		line := fmt.Sprintf("#%d ALL=(root) NOPASSWD: NOSETENV: %s __tun wake\n", uid, helperPath)
-		return fixedFile(sudoersPath(uid), line, 0440, !enable)
-	}
-	unit := "lazyclash-tun@" + strconv.Itoa(uid)
-	if !enable {
-		if err := control(ctx, "disable", "--now", unit+".socket"); err != nil {
-			return err
-		}
-		return control(ctx, "stop", unit+".service")
-	}
-	for _, file := range []struct{ name, content string }{{"service", workerUnit}, {"socket", socketUnit}} {
-		if err := fixedFile(filepath.Join(unitDir, "lazyclash-tun@."+file.name), file.content, 0644, false); err != nil {
-			return err
-		}
-	}
-	if err := control(ctx, "daemon-reload"); err != nil {
-		return err
-	}
-	if uid == 0 {
-		return control(ctx, "start", unit+".socket")
-	}
-	return control(ctx, "enable", "--now", unit+".socket")
+type foregroundApproval struct {
+	cmd *exec.Cmd
+	in  io.WriteCloser
 }
 
-func (c Client) ensureRoot(ctx context.Context) error {
-	if os.Geteuid() != 0 {
-		return errors.New("host TUN requires root")
+func (p *foregroundApproval) Finish(commit bool) error {
+	var writeErr error
+	if commit {
+		_, writeErr = p.in.Write([]byte{1})
 	}
-	if err := installHelper(); err != nil {
-		return err
-	}
-	if usingSystemd() {
-		if _, err := os.Lstat(socketPath(0)); errors.Is(err, os.ErrNotExist) {
-			return activation(ctx, 0, true)
-		}
-	}
-	return nil
+	p.in.Close()
+	return errors.Join(writeErr, p.cmd.Wait())
 }
 
-func manageGrant(ctx context.Context, verb, name, id, digest string) error {
+func runApproval(ctx context.Context, raw string) error {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || len(raw) > 2048 {
+		return errors.New("invalid administrator invocation")
+	}
 	uid, err := sudoUID()
 	if err != nil {
 		return err
 	}
-	if !validName(name) || !validID.MatchString(id) || !hexDigest.MatchString(digest) {
-		return errors.New("invalid TUN authorization request")
+	pid, err := strconv.Atoi(os.Getenv("LAZYCLASH_APPROVAL_PID"))
+	if err != nil || pid < 2 || !callerUID(pid, uid) {
+		return errors.New("cannot verify the calling user's real UID")
+	}
+	var change Change
+	if json.Unmarshal([]byte(raw), &change) != nil {
+		return errors.New("invalid network authorization parameters")
+	}
+	if change.Recover && change.Size == 0 && change.Identity.valid() && ValidOperation(change.Operation) {
+		return change.recoverStaging(uid)
+	}
+	if !change.valid() {
+		return errors.New("invalid network authorization parameters")
+	}
+	return change.publish(ctx, uid)
+}
+
+func callerUID(pid, uid int) bool {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(status), "\n") {
+		if strings.HasPrefix(line, "Uid:") {
+			fields := strings.Fields(line)
+			return len(fields) == 5 && fields[1] == strconv.Itoa(uid) && fields[1] == fields[2] && fields[1] == fields[3] && fields[1] == fields[4]
+		}
+	}
+	return false
+}
+
+func (r Change) stage(ctx context.Context, uid int, dir string) error {
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "mihomo")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, copyErr := io.CopyN(io.MultiWriter(f, h), os.Stdin, r.Size)
+	if err := errors.Join(copyErr, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != r.SHA256 {
+		return diag.New("diagnostic.release.digest", "Mihomo does not match the official SHA-256 digest. Download the release again.")
+	}
+	if err := r.verifySource(ctx, uid); err != nil {
+		return err
 	}
 	identity, err := account(uid)
 	if err != nil {
 		return err
 	}
-	if err := trustedDir(grantDir, true); err != nil {
+	data, _ := json.Marshal(receipt{r.Approval, identity, r.Operation})
+	if err := writeStagedFile(filepath.Join(dir, "approval.json"), data, 0644); err != nil {
 		return err
 	}
-	unlock, err := store.Lock(ctx, grantDir)
+	if err := mihomo.PrepareApprovedExecutable(dir, uid); err != nil {
+		return err
+	}
+	if err := store.SyncDir(dir); err != nil {
+		return err
+	}
+	return store.SyncDir(filepath.Dir(dir))
+}
+
+// No directory or file chosen by the caller participates in publication.
+// Exchange the whole directory (receipt, ACLs and image) on the same mount.
+func (r Change) publish(ctx context.Context, uid int) (result error) {
+	if err := trustedDir(mihomo.ProtectedCores, true); err != nil {
+		return err
+	}
+	lock, err := reserveStaging(uid, true)
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	path := grantPath(uid)
-	current, err := storedGrant(uid)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	defer lock.Close()
+	work := stagingDir(uid)
+	candidate := filepath.Join(work, "core")
+	retain := false
+	defer func() {
+		if !retain {
+			result = errors.Join(result, retireStaging(uid))
+		}
+	}()
+	id, err := account(uid)
+	if err != nil {
 		return err
 	}
-	g := grantRecord{Account: identity, Instance: id, Service: name, Key: digest}
-	raw, _ := json.Marshal(g)
-	if verb == "revoke" {
-		if err == nil && current != g {
-			return errors.New("TUN authorization belongs to a different installation")
+	p := protectedChange{Request: r, Account: id}
+	if r.Previous != "" {
+		p.Old, err = receiptFor(uid)
+		if err != nil || p.Old.Identity != r.Identity || p.Old.SHA256 != r.Previous || p.Old.Operation == r.Operation {
+			return diag.New("diagnostic.tun.binding", "The TUN grant no longer matches the user, installation or core. Authorize TUN again.")
 		}
-		if err == nil {
-			if err := store.Remove(path, raw); err != nil {
-				return err
+		if err := trustedFile(mihomo.ProtectedCore(uid), false); err != nil {
+			return err
+		}
+	} else if _, err := os.Lstat(filepath.Dir(mihomo.ProtectedCore(uid))); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("user already has a protected Mihomo installation")
+	}
+	if err := p.record(work); err != nil {
+		return err
+	}
+	if !r.Revoke {
+		if err := r.stage(ctx, uid, candidate); err != nil {
+			return err
+		}
+		if err := ensureOwnerDirectory(uid); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := p.swap(uid, true); err != nil {
+		return err
+	}
+	commit := false
+	defer func() {
+		if commit {
+			// Commit by a single durable rename before deleting the backup.
+			if err := os.Rename(filepath.Join(work, "pending"), filepath.Join(work, "committed")); err != nil {
+				result = errors.Join(result, err)
+				commit = false
 			}
 		}
-		if err := activation(ctx, uid, false); err != nil {
-			return err
+		if !commit {
+			if err := p.swap(uid, false); err != nil {
+				retain = true
+				result = errors.Join(result, fmt.Errorf("restore protected core: %w", err))
+				return
+			}
 		}
-		return cleanupUID(ctx, uid)
-	}
-	if err := installHelper(); err != nil {
+		if err := errors.Join(store.SyncDir(work), store.SyncDir(mihomo.ProtectedCores)); err != nil {
+			retain = true
+			result = errors.Join(result, err)
+		}
+	}()
+	if err := store.SyncDir(mihomo.ProtectedCores); err != nil {
 		return err
 	}
-	if err := activation(ctx, uid, true); err != nil {
+	if err := store.SyncDir(work); err != nil {
 		return err
 	}
-	if current == g {
+	if _, err := fmt.Fprintln(os.Stdout, "ready"); err != nil {
+		return err
+	}
+	answer := make(chan bool, 1)
+	go func() {
+		var choice [1]byte
+		_, err := io.ReadFull(os.Stdin, choice[:])
+		answer <- err == nil && choice[0] == 1
+	}()
+	select {
+	case commit = <-answer:
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Minute):
+		return errors.New("timed out waiting for the core permission transaction")
 	}
-	var previous []byte
-	if current != (grantRecord{}) {
-		// Reinstalling the core as a fresh instance discards its old key.
-		// Only a new, interactive sudo grant may replace the expired record.
-		// Serialize the transfer with preparation of the previous instance.
-		if err := PrepareRuntime(); err != nil {
-			return err
+}
+
+// Explicitly drop privileges on the old inode before unlinking, including
+// when another process still has a read descriptor for the old image.
+func retireCandidate(dir string) error {
+	if err := trustedDir(dir, false); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-		release, err := store.Lock(ctx, "/run/lazyclash")
-		if err != nil {
-			return err
-		}
-		defer release()
-		claim, _, err := (Lifecycle{}).claim()
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if claim.OwnerUID == uid {
-			return errors.New("stop the existing user TUN session before authorizing this installation")
-		}
-		previous, _ = json.Marshal(current)
+		return err
 	}
-	return store.Replace(path, raw, previous, 0644)
+	path := filepath.Join(dir, "mihomo")
+	if err := trustedFile(path, false); err == nil {
+		if err := unix.Lremovexattr(path, "security.capability"); err != nil && !errors.Is(err, unix.ENODATA) {
+			return err
+		}
+		if err := os.Chmod(path, 0600); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, "approval.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Remove(dir)
+}
+
+// Published resolves the small crash window between the local verified
+// journal and the foreground administrator's commit. An existing private
+// transaction directory means its outcome cannot yet be trusted.
+func (r Change) Published(uid int) (bool, error) {
+	if uid < 1 || !r.Identity.valid() || !ValidOperation(r.Operation) {
+		return false, errors.New("invalid network operation identity")
+	}
+	if pending, err := PendingApproval(uid); err != nil || pending {
+		return false, errors.Join(err, PendingApprovalError())
+	}
+	current, err := receiptFor(uid)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, e := os.Lstat(filepath.Dir(mihomo.ProtectedCore(uid))); !errors.Is(e, os.ErrNotExist) {
+			return false, errors.New("protected core is missing its approval record")
+		}
+		if r.Revoke {
+			return true, nil
+		}
+		if r.Previous == "" {
+			return false, nil
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.Approval == r.Approval && current.Operation == r.Operation && !r.Revoke {
+		return true, nil
+	}
+	if current.Identity == r.Identity && current.SHA256 == r.Previous {
+		return false, nil
+	}
+	return false, errors.New("protected core changed outside the requested transaction")
 }

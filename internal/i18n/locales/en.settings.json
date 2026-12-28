@@ -181,5 +181,6 @@
   "settings.tcpConcurrent.tooltip": "Tries all resolved IP addresses in parallel and uses the first successful connection.\ntcp-concurrent",
   "settings.tab.access.compact": "Ports",
   "settings.tab.network.compact": "Net & DNS",
-  "settings.tab.resources.compact": "Runtime"
+  "settings.tab.resources.compact": "Runtime",
+  "settings.removeGrant": "Also revoke TUN permission for this instance. A user installation requires sudo. Separately started copies may retain access until they exit."
 }

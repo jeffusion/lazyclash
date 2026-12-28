@@ -19,10 +19,15 @@ import (
 )
 
 type Snapshot struct {
-	TUN         bool
-	TUNIPv4Only bool
-	TUNActual   *bool // Listener and routing observed together. Nil when unknown.
-	TUNError    string
+	TUN             bool
+	TUNIPv4Only     bool
+	TUNActual       *bool // Listener and routing observed together. Nil when unknown.
+	TUNError        string
+	TUNOwner        *tun.Owner `json:",omitempty"`
+	TUNOccupied     bool
+	TUNNetworkError bool
+	TUNImpact       mihomo.TUNImpact `json:"-"`
+	TUNRuntime      mihomo.TUNConfig `json:"-"`
 
 	TUNDiagnostic       error `json:"-"`
 	Installed           bool
@@ -186,6 +191,9 @@ func (a *App) snapshot(ctx context.Context, previous *ConfigSource) (Snapshot, e
 			case out.Installed:
 				out.APIError = "Start the service to view proxy groups"
 			}
+			// Resolve administrative and ownership diagnoses after the API
+			// read. A generic mismatch must not hide a known conflict.
+			a.describeTUN(&out, m)
 			phase = snapshotProxy
 			terminalPublicationError, err = a.publishSnapshotLocked(ctx, &out, m, observed, read != nil && read.versionErr == nil)
 			return err
@@ -234,6 +242,7 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 	}
 	if err == nil {
 		out.TUN = m.TUN
+		out.TUNImpact = m.tunImpact
 		out.Installed = true
 		out.ConfigReady = true
 		out.Version = m.Version
@@ -296,12 +305,6 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 // Read the library and stop intent only after verifying the controller source.
 func (a *App) describeSnapshotLocked(out *Snapshot, m manifest) error {
 	out.Capabilities = a.serviceCapabilities()
-	if out.Installed && out.Capabilities.TUNScope == "uid" {
-		if c, err := a.networkFor(m.ID, "", out.TUNIPv4Only); err == nil {
-			out.Capabilities.TUNAuthorized = c.Authorized()
-			out.Capabilities.TUNNeedsInstall = !out.Capabilities.TUNAuthorized && tun.NeedsBootstrap()
-		}
-	}
 	if out.Capabilities.Runtime.Supported {
 		out.ReleaseDownloadDiagnostic = release.CheckArchitecture(runtime.GOARCH)
 	}

@@ -3,8 +3,6 @@
 package service
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +14,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestCoreLauncherDoesNotInheritControllerOverrides(t *testing.T) {
@@ -100,5 +100,5 @@ func TestSystemCoreSandboxChild(t *testing.T) {
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(u.Gid)
 
-	t.Fatal(ExecSupervisedCore(System, uid, gid, filepath.Join(base, "core"), "/unused-config", filepath.Join(base, "runtime")))
+	t.Fatal(ExecSupervisedCore(System, uid, gid, filepath.Join(base, "core"), "/unused-config", filepath.Join(base, "runtime"), false))
 }

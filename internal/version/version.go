@@ -16,7 +16,7 @@ const (
 	ProjectURL = "https://github.com/" + Repository
 )
 
-// Current is the raw version used by upgrades and the TUN installer.
+// Current is the raw version used by upgrades and the one-shot network authorization.
 // Release builds inject the full Git tag with -ldflags -X.
 var Current = development
 

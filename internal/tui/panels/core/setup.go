@@ -300,7 +300,11 @@ func (d *builder) buildPanel(width int) {
 			break
 		}
 		if w.Plan.ExistingVersion != "" {
-			d.line(d.Locale.T("wizard.replace_summary"), theme.Warning)
+			summary := "wizard.replace_summary"
+			if w.Plan.NetworkAuthorized && w.Plan.Operation != "use existing" {
+				summary = "diagnostic.warning.authorizedReplacement"
+			}
+			d.line(d.Locale.T(summary), theme.Warning)
 			d.line(w.Plan.ExistingVersion+" → "+w.Plan.Release.Version, theme.Foreground)
 		}
 		d.buttons(modal.Action{ID: "back", Label: d.Locale.T("wizard.back")}, modal.Action{ID: "install", Label: d.Locale.T("wizard.install")})

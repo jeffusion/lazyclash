@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 
 	"github.com/nelvko/lazyclash/internal/mihomo"
@@ -23,7 +25,16 @@ func (a *App) BindAddressOptions(ctx context.Context) []BindAddressOption {
 	}
 	bin, _, _ := a.paths()
 	if !process.RunsExecutable(status.PID, bin) || !process.SharesNetworkNamespace(status.PID) {
-		return nil
+		// A file-capability exec can hide both procfs links. Authenticate
+		// the live peer and its actual ports in the local namespace before
+		// using any addresses from it.
+		if !a.hasLiveListeners() || !errors.Is(process.ExecutableAccess(status.PID), os.ErrPermission) || a.verifyService(ctx) != nil {
+			return nil
+		}
+		m, _, err := a.load()
+		if err != nil || !m.networkAdmin || a.confirmListenerSockets(status.PID, m, m) != nil {
+			return nil
+		}
 	}
 	interfaces, err := net.Interfaces()
 	if err != nil {

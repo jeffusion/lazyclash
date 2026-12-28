@@ -1,8 +1,6 @@
 package mihomo
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bytes"
 	"reflect"
 	"slices"
@@ -10,6 +8,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 // Inspect the emitted mapping, not a Go map that would lose its priority order.
@@ -47,14 +47,18 @@ dns:
 		{"build", func() ([]byte, error) { return Build(opts) }},
 		{"build with TUN", func() ([]byte, error) {
 			tun := opts
-			tun.TUN, tun.ServiceName = true, "lazyclash-test"
+			tun.TUN = true
 			return Build(tun)
 		}},
 		{"mode", func() ([]byte, error) { return WithMode(opts.Base, "global") }},
 		{"general", func() ([]byte, error) { return WithGeneralSettings(opts.Base, DefaultGeneralSettings()) }},
 		{"listeners", func() ([]byte, error) { return EffectiveListeners(opts) }},
-		{"enable TUN", func() ([]byte, error) { return WithTUN(opts.Base, "lazyclash-test", false) }},
-		{"IPv4-only TUN", func() ([]byte, error) { return WithTUN(opts.Base, "lazyclash-test", true) }},
+		{"enable TUN", func() ([]byte, error) {
+			return EffectiveListeners(BuildOptions{Base: opts.Base, Secret: opts.Secret, TUN: true})
+		}},
+		{"IPv4-only TUN", func() ([]byte, error) {
+			return EffectiveListeners(BuildOptions{Base: opts.Base, Secret: opts.Secret, TUN: true, TUNIPv4Only: true})
+		}},
 		{"without TUN", func() ([]byte, error) { return WithoutTUN(opts.Base) }},
 		{"validation paths", func() ([]byte, error) {
 			out, _, err := ValidationConfig(opts.Base, "/runtime")

@@ -22,9 +22,12 @@ type Client struct {
 	// ResolveConfig may adapt a full reload to the active network session.
 	// A nil payload selects the managed -f path.
 	ResolveConfig func(context.Context, []byte) ([]byte, error)
-	BaseURL       string
-	Secret        string
-	HTTP          *http.Client
+	// ReloadGuard coordinates a full configuration change with the native
+	// TUN owner, including transient GEO guard payloads.
+	ReloadGuard func(context.Context, []byte, func([]byte) (bool, error)) (bool, error)
+	BaseURL     string
+	Secret      string
+	HTTP        *http.Client
 	// UnixSocket selects a Unix connection for local HTTP requests and streams.
 	UnixSocket   string
 	readSession  *http.Client
@@ -230,6 +233,7 @@ func (c Client) selectAndConfirm(ctx context.Context, group, node string) error 
 type Configuration struct {
 	Mode             string
 	TUN              bool
+	TUNConfig        mihomo.TUNConfig
 	MixedPort        *int
 	HTTPPort         *int
 	AllowLAN         *bool
@@ -299,6 +303,7 @@ func (c Client) Configuration(ctx context.Context) (Configuration, error) {
 		LANDisallowedIPs reportedPrefixes `json:"lan-disallowed-ips"`
 		TUN              *struct {
 			Enable *bool `json:"enable"`
+			mihomo.TUNConfig
 		} `json:"tun"`
 	}
 	if json.Unmarshal(raw, &cfg) != nil || !mihomo.ValidMode(cfg.Mode) || cfg.TUN == nil || cfg.TUN.Enable == nil {
@@ -310,7 +315,7 @@ func (c Client) Configuration(ctx context.Context) (Configuration, error) {
 		}
 	}
 	return Configuration{
-		Mode: cfg.Mode, TUN: *cfg.TUN.Enable, MixedPort: cfg.MixedPort, HTTPPort: cfg.HTTPPort,
+		Mode: cfg.Mode, TUN: *cfg.TUN.Enable, TUNConfig: cfg.TUN.TUNConfig, MixedPort: cfg.MixedPort, HTTPPort: cfg.HTTPPort,
 		AllowLAN: cfg.AllowLAN, BindAddress: cfg.BindAddress,
 		LANAllowedIPs: cfg.LANAllowedIPs, LANDisallowedIPs: cfg.LANDisallowedIPs,
 	}, nil
@@ -338,6 +343,13 @@ func (c Client) reload(ctx context.Context, config []byte) (bool, error) {
 			return true, err
 		}
 	}
+	if c.ReloadGuard != nil {
+		return c.ReloadGuard(ctx, config, func(raw []byte) (bool, error) { return c.sendReload(ctx, raw) })
+	}
+	return c.sendReload(ctx, config)
+}
+
+func (c Client) sendReload(ctx context.Context, config []byte) (bool, error) {
 	if config == nil {
 		return c.applyConfigRequest(ctx, http.MethodPut, "/configs?force=true", []byte("{}"))
 	}
@@ -368,6 +380,13 @@ func (c Client) applyConfigRequest(ctx context.Context, method, path string, pay
 	return true, nil
 }
 
+// PatchTUN dispatches only the switch. The application reads it back and
+// verifies the actual link after the journal has recorded a definite reply.
+func (c Client) PatchTUN(ctx context.Context, enabled bool) (bool, error) {
+	payload, _ := json.Marshal(map[string]map[string]bool{"tun": {"enable": enabled}})
+	return c.applyConfigRequest(ctx, http.MethodPatch, "/configs", payload)
+}
+
 func (c Client) SetMode(ctx context.Context, mode string) (bool, error) {
 	if !mihomo.ValidMode(mode) {
 		return true, diag.New("diagnostic.api.mode", "Mihomo mode must be rule, global or direct")
@@ -395,4 +414,19 @@ func (c Client) updateProvider(ctx context.Context, path string) error {
 	c = c.withDefaultTimeout(limit)
 	_, err := c.request(ctx, http.MethodPut, path, nil)
 	return err
+}
+
+// ConfirmDNS checks that the resolver is initialized without depending on a
+// public DNS server or leaking a test question. The native endpoint checks
+// for a disabled resolver (HTTP 500) before validating the type (HTTP 400).
+func (c Client) ConfirmDNS(ctx context.Context) error {
+	_, err := c.request(ctx, http.MethodGet, "/dns/query?name=localhost&type=INVALID", nil)
+	var status *apiHTTPError
+	if errors.As(err, &status) && status.status == http.StatusBadRequest {
+		return nil
+	}
+	if err == nil {
+		return nil
+	}
+	return diag.New("diagnostic.tun.dns", "Mihomo DNS is unavailable for TUN interception: %w", err)
 }

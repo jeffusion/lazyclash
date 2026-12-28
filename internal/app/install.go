@@ -54,7 +54,7 @@ func copyBinary(ctx context.Context, src, dest string) error {
 	return out.Sync()
 }
 
-func (a *App) installFreshLocked(ctx context.Context, stagedBin, version string, progress func(string)) (result error) {
+func (a *App) installFreshLocked(ctx context.Context, stagedBin, version, asset string, progress func(string)) (result error) {
 	if err := a.requireService(); err != nil {
 		return err
 	}
@@ -71,7 +71,7 @@ func (a *App) installFreshLocked(ctx context.Context, stagedBin, version string,
 	if err := a.checkControlSocketLength(); err != nil {
 		return err
 	}
-	m := manifest{Backend: a.backendName(), ID: randomID(), Service: a.Name, Version: version, Secret: NewControllerSecret(), Port: defaultMixedPort, Applied: "default"}
+	m := manifest{Backend: a.backendName(), ID: randomID(), Service: a.Name, Version: version, CoreAsset: asset, Secret: NewControllerSecret(), Port: defaultMixedPort, Applied: "default"}
 	// Installation writes and validates files but does not open runtime ports.
 	// Occupied defaults can be changed in Settings before the first start.
 	stage, err := a.stageFreshInstallation(ctx, m, stagedBin, progress)
@@ -164,7 +164,7 @@ func (a *App) stageFreshInstallation(ctx context.Context, m manifest, stagedBin 
 	if err := a.systemFile(bin, 0750); err != nil {
 		return stagedInstallation{}, err
 	}
-	record, err := json.Marshal(service.InstanceRecord{ID: m.ID, Backend: m.Backend, TUNKey: randomID() + randomID()})
+	record, err := json.Marshal(service.InstanceRecord{ID: m.ID, Backend: m.Backend})
 	if err != nil {
 		return stagedInstallation{}, err
 	}

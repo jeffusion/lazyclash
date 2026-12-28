@@ -77,7 +77,7 @@ func (o ListenerOptions) fields(controller, secret string, mixedPort int, proxyU
 	cfg["external-controller-cors"] = map[string]any{"allow-origins": origins, "allow-private-network": o.AllowPrivateNetwork}
 	rules.SetPrefixes(cfg)
 	cfg["listeners"], cfg["tunnels"] = []any{}, []any{}
-	for _, key := range []string{"tun", "tuic-server", "iptables", "ntp"} {
+	for _, key := range []string{"tuic-server", "iptables", "ntp"} {
 		cfg[key] = map[string]any{"enable": false}
 	}
 	return cfg

@@ -47,9 +47,10 @@ func cleanupContext() (context.Context, context.CancelFunc) {
 }
 
 const (
-	applyJournalName   = "apply-pending.json"
-	coreJournalName    = "core-pending.json"
-	installJournalName = "install-pending.json"
+	permissionJournalName = "permission-pending.json"
+	applyJournalName      = "apply-pending.json"
+	coreJournalName       = "core-pending.json"
+	installJournalName    = "install-pending.json"
 )
 
 // Read-only observers must leave interrupted transactions for a managing process.
@@ -65,7 +66,7 @@ func (a *App) hasRecoveryJournalExcept(owner string) (bool, error) {
 }
 
 func (a *App) hasGenerationJournalExcept(owner string) (bool, error) {
-	return a.journalExists(owner, coreJournalName, applyJournalName, installJournalName, removalJournalName)
+	return a.journalExists(owner, permissionJournalName, coreJournalName, applyJournalName, installJournalName, removalJournalName)
 }
 
 func (a *App) journalExists(owner string, names ...string) (bool, error) {
@@ -110,6 +111,9 @@ func (a *App) recoverWithApply(ctx context.Context, expected []byte) error {
 
 func (a *App) recoverGenerations(ctx context.Context, expected []byte) error {
 	if expected == nil {
+		if err := a.recoverPermission(ctx, nil); err != nil {
+			return err
+		}
 		if err := a.recoverCore(ctx, nil); err != nil {
 			return err
 		}
