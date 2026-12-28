@@ -101,14 +101,29 @@ func (c Client) Proxies(ctx context.Context) (map[string]Proxy, error) {
 }
 
 // ProxyGroups derives the group directory from the same observation as metadata.
-func ProxyGroups(proxies map[string]Proxy) []Group {
+// List configured groups first, then any remaining live groups by name.
+func ProxyGroups(proxies map[string]Proxy, order ...string) []Group {
+	rank := make(map[string]int, len(order))
+	for i, name := range order {
+		rank[name] = i
+	}
 	groups := make([]Group, 0)
 	for name, p := range proxies {
 		if p.IsGroup() {
 			groups = append(groups, Group{Name: name, Type: p.Type, Now: p.Now, All: p.All})
 		}
 	}
-	sort.Slice(groups, func(i, j int) bool { return groups[i].Name < groups[j].Name })
+	sort.Slice(groups, func(i, j int) bool {
+		a, knownA := rank[groups[i].Name]
+		b, knownB := rank[groups[j].Name]
+		if knownA != knownB {
+			return knownA
+		}
+		if knownA {
+			return a < b
+		}
+		return groups[i].Name < groups[j].Name
+	})
 	return groups
 }
 

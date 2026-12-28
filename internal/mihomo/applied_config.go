@@ -2,6 +2,7 @@ package mihomo
 
 // AppliedConfig contains just the fields needed to load a managed generation.
 type AppliedConfig struct {
+	GroupOrder  []string
 	ProxyUsers  []string `json:"-" yaml:"-"`
 	AccessRules AccessRules
 	Mode        string
@@ -35,5 +36,14 @@ func ReadAppliedConfig(raw []byte, mode string, general GeneralSettings) (Applie
 	if err != nil {
 		return AppliedConfig{}, err
 	}
-	return AppliedConfig{ProxyUsers: users, AccessRules: rules, Mode: mode, General: general, TUN: tun}, nil
+	applied := AppliedConfig{ProxyUsers: users, AccessRules: rules, Mode: mode, General: general, TUN: tun}
+	// Ordering is a display hint. Only the live controller determines membership.
+	groups, _ := configEntries(cfg, "proxy-groups")
+	for _, item := range groups {
+		entry, _ := item.(map[string]any)
+		if name, _ := entry["name"].(string); name != "" {
+			applied.GroupOrder = append(applied.GroupOrder, name)
+		}
+	}
+	return applied, nil
 }

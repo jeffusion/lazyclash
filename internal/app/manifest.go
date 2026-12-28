@@ -34,6 +34,7 @@ type manifest struct {
 	Listeners          mihomo.ListenerOptions `json:"listeners"`
 	accessRules        mihomo.AccessRules     // Instance policy read from the verified config.
 	proxyUsers         []string               // Read from the verified config; never duplicate passwords in the manifest.
+	groupOrder         []string               // Declaration order in the verified config.
 	CoreSettings       mihomo.GeneralSettings `json:"core_settings"`
 	DNSOverride        mihomo.DNSOverride     `json:"dns_override,omitzero"`
 	GeoScheduleAtStart *runningGeoSchedule    `json:"geo_schedule_at_start,omitempty"`
@@ -195,6 +196,7 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 		return m, deployedConfig{}, err
 	}
 	m.proxyUsers, m.accessRules = applied.ProxyUsers, applied.AccessRules
+	m.groupOrder = applied.GroupOrder
 	m.Mode, m.CoreSettings = applied.Mode, applied.General
 	m.DNSOverride, err = m.DNSOverride.Normalize()
 	if err != nil {
