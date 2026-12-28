@@ -215,3 +215,71 @@ func TestGeoManagerDiscardsLateReadsAndHiddenActions(t *testing.T) {
 		t.Fatal("could not exit small dialog")
 	}
 }
+
+func TestActiveGeoPreservesWatchedSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name                                   string
+		stop, changed, stale, refresh, offline bool
+		reads                                  int
+	}{
+		{name: "completed"},
+		{name: "stop waiting", stop: true},
+		{name: "service changed", changed: true, reads: 1},
+		{name: "stale snapshot", stale: true, reads: 1},
+		{name: "interrupted refresh", refresh: true, reads: 1},
+		{name: "no watcher", offline: true, reads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &actionRefreshProbe{fakeBackend: &fakeBackend{snapshot: settingsTestSnapshot()}}
+			b.snapshot.Service.Active, b.snapshot.Service.State = true, "active"
+			b.updateGeo = func(ctx context.Context) error {
+				if tc.changed {
+					return diag.New("diagnostic.geo.updateCoreChanged", "the managed service changed during the GEO update")
+				}
+				if ctx.Err() != nil {
+					return diag.New("diagnostic.geo.updateWaitStopped", "stopped waiting for the GEO update: %w", ctx.Err())
+				}
+				return nil
+			}
+			m := ready(b.fakeBackend)
+			directionCleanup(t, &m)
+			m.backend = b
+			m.page, m.settings.Tab, m.focus = "settings", settings.Resources, settings.GeoID
+			if tc.offline {
+				m.stopRuntime()
+			}
+			if tc.stale {
+				m.snapshotStale = true
+			}
+			if tc.refresh {
+				m.refreshCoreStatus()
+				defer m.stopCoreStatus()
+			}
+			if tc.reads == 0 {
+				b.snapshotErr = context.DeadlineExceeded
+			}
+			run := m.manageGeo()
+			if tc.stop {
+				m.manageGeo()
+			}
+			m, _ = update(m, inlineOperationMsg(t, run))
+			if m.busy || b.snapshots != tc.reads || m.snapshotStale || m.snapshot.Service.State != "active" {
+				t.Fatalf("busy=%t reads=%d stale=%t state=%q", m.busy, b.snapshots, m.snapshotStale, m.snapshot.Service.State)
+			}
+			switch {
+			case tc.changed:
+				if m.failure == "" {
+					t.Fatal("service change hidden")
+				}
+			case tc.stop:
+				if !strings.Contains(m.message, m.tr("geo.result.stoppedWaiting")) {
+					t.Fatal("failed to distinguish cancellation from success")
+				}
+			default:
+				if m.failure != "" || !strings.Contains(m.message, m.tr("geo.result.checked")) {
+					t.Fatalf("success=%q failure=%q", m.message, m.failure)
+				}
+			}
+		})
+	}
+}

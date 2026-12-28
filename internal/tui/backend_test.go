@@ -226,6 +226,16 @@ func (f *fakeBackend) StreamLogs(ctx context.Context, emit func(controller.LogEn
 	return ctx.Err()
 }
 
+type actionRefreshProbe struct {
+	*fakeBackend
+	snapshots int
+}
+
+func (b *actionRefreshProbe) Snapshot(ctx context.Context) (app.Snapshot, error) {
+	b.snapshots++
+	return b.fakeBackend.Snapshot(ctx)
+}
+
 func (f *fakeBackend) Snapshot(context.Context) (app.Snapshot, error) {
 	return f.snapshot, f.snapshotErr
 }

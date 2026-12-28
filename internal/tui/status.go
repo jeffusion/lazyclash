@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -58,6 +59,17 @@ func (m *Model) requestCoreRefresh() tea.Cmd {
 	return m.refreshCoreStatus()
 }
 
+// A status recovery or selection readback needs two local checks and
+// may queue behind one poll. Bound each allowance independently. Slow
+// controller responses and lock contention do not increase this budget.
+func (m *Model) verifiedRefreshTimeout() time.Duration {
+	check := m.snapshot.LocalVerification
+	if check <= time.Second {
+		return stateRefreshTimeout
+	}
+	return stateRefreshTimeout + 3*min(check, stateRefreshTimeout)
+}
+
 // A failed log stream does not establish whether the process stopped. Read the
 // shared snapshot without turning a background check into a blocking UI job.
 func (m *Model) refreshCoreStatus() tea.Cmd {
@@ -67,7 +79,7 @@ func (m *Model) refreshCoreStatus() tea.Cmd {
 	}
 	m.stopCoreStatus()
 	m.runtime.refreshNeeded = false
-	ctx, cancel := context.WithTimeout(m.ctx, stateRefreshTimeout)
+	ctx, cancel := context.WithTimeout(m.ctx, m.verifiedRefreshTimeout())
 	m.statusCancel = cancel
 	id, read := m.statusGeneration, m.dashboardSnapshot()
 	return func() tea.Msg {
@@ -187,7 +199,7 @@ func (m *Model) adoptSnapshot(snapshot app.Snapshot) {
 		m.pageViews["proxies"] = proxyPageView(*view)
 		if m.page == "proxies" {
 			m.scroll = view.Scroll
-			if m.focus == "content" || m.focus == "proxies.retry" {
+			if m.focus == "content" || m.focus == "proxies.retry" || m.focus == "snapshot.retry" {
 				m.focus = cmp.Or(m.proxyFrame().RestoreFocus(*view), "content")
 			}
 		}

@@ -67,6 +67,7 @@ type Model struct {
 	textareaDrag          string
 	id                    uint64
 	cancel                context.CancelFunc
+	cancelActionRefresh   context.CancelFunc
 	opCtx                 context.Context
 	validationProgress    func() download.Progress
 	profileChecks         map[string]*profileCheck

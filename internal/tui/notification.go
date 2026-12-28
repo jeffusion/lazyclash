@@ -31,6 +31,7 @@ type notificationOperation struct {
 	profileImport      bool // Progress belongs to the import button and saved card.
 	profileID          string
 	standaloneFailure  bool
+	nodeReadback       <-chan struct{} // Closed after the authenticated write, before the dashboard recheck.
 }
 
 type notificationSource struct {
@@ -60,7 +61,16 @@ type notificationState struct {
 }
 
 func (m *Model) notificationSource() notificationSource {
-	return notificationSource{m.id, m.notification.operation.ID, m.progressLabel(m.message), m.failure, m.busy, m.messageTransient, m.messageInformational}
+	op := m.notification.operation
+	label := m.progressLabel(m.message)
+	if op.nodeReadback != nil && m.busy && m.opCtx != nil && m.opCtx.Err() == nil {
+		select {
+		case <-op.nodeReadback:
+			label = m.tr("proxies.checking_selection")
+		default:
+		}
+	}
+	return notificationSource{m.id, op.ID, label, m.failure, m.busy, m.messageTransient, m.messageInformational}
 }
 
 func (m *Model) feedbackDialogOpen() bool {

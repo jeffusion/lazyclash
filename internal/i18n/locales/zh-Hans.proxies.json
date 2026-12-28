@@ -1,6 +1,10 @@
 {
   "diagnostic.api.selectUncertain": "节点选择可能已生效，请查看代理列表确认。%w",
   "diagnostic.runtime.selectionChanged": "内核、配置或节点已变化，请查看代理列表确认当前选择。",
+  "proxies.list_changed": "列表已变化，画面稳定后请再点一次。",
+  "proxies.list_unconfirmed": "请等列表显示稳定，关闭此提示后再点节点。",
+  "proxies.menu_changed": "请等列表停稳后再点一次",
+  "proxies.menu_unconfirmed": "点此确认列表已停稳，再选节点",
   "proxies.search_placeholder": "搜索代理组或节点…",
   "proxies.search_group_placeholder": "搜索组内节点…",
   "proxies.search_no_members_match": "未找到匹配的节点",
@@ -46,6 +50,7 @@
   "proxies.timeout": "超时",
   "proxies.test_failed": "失败",
   "proxies.switching": "切换中",
+  "proxies.checking_selection": "正在核对所选节点…",
   "proxies.locate.tooltip": "定位当前节点",
   "proxies.test.no_latency": "「%s」未测得延迟",
   "proxies.test.timeouts": "%d 超时",
