@@ -43,7 +43,7 @@ func overviewModeCard(o View, width int) cardBlock {
 	if !s.Installed || o.Busy {
 		id = ""
 	}
-	title := o.Icons.CardTitle(widget.CardRoute, tr("dashboard.overview.route"), inner-headingLinkSpace)
+	title := o.cardTitle(widget.CardRoute, tr("dashboard.overview.route"), inner-headingLinkSpace)
 	heading := overviewLinkHeading(o, inner, title, "", id)
 	notice := func(value, color string) layout.Block {
 		return overviewTextBlock([]string{theme.Render(value, color, theme.Panel, o.Dim)}, inner)

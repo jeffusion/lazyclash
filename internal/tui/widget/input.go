@@ -23,6 +23,7 @@ const (
 // caller retains editing, validation and submission; the field owns its cell
 // geometry, frame, optional clear action and trailing search controls.
 type InputOptions struct {
+	Decorations                *Decorations
 	ID, ClearID, Surface       string
 	Icons                      Icons
 	ClearGlyph                 string // Basic symbol, defaults to IconClear.
@@ -154,6 +155,9 @@ func renderInput(input *textinput.Model, o InputOptions) layout.Block {
 			} else if o.ClearHovered {
 				color = theme.Accent
 			}
+			if !o.Plain && !o.ClearFocused {
+				label = o.Decorations.Icon(glyph, label, color)
+			}
 			clear = theme.Render(label, color, surface, false)
 			hit := layout.Region{ID: o.ClearID, X: 2 + ansi.StringWidth(content), Y: 1, W: clearWidth, H: 1}
 			if o.Icons == NerdIcons {
@@ -190,7 +194,11 @@ func renderInput(input *textinput.Model, o InputOptions) layout.Block {
 	if width < 5 {
 		b.Lines = []string{"", layout.Crop(value, width), ""}
 	} else {
-		b.Lines = InputFrame([]string{content}, width, edge, surface)
+		d := o.Decorations
+		if o.Compact || o.FieldFace {
+			d = nil
+		}
+		b.Lines = d.InputFrame([]string{content}, width, edge, surface)
 	}
 	rows := 3
 	if o.Compact || o.FieldFace {
@@ -202,6 +210,9 @@ func renderInput(input *textinput.Model, o InputOptions) layout.Block {
 			// rows or changing the editor and clear hit geometry.
 			inside := layout.Pad(" "+content, width-2)
 			b.Lines[0] = capsuleLeft(surface, theme.ModalBackground) + theme.Render(inside, theme.Foreground, surface, false) + capsuleRight(surface, theme.ModalBackground)
+			if o.Decorations != nil {
+				b.Lines[0] = o.Decorations.capsule(b.Lines[0], surface, theme.ModalBackground, theme.ModalBackground)
+			}
 		}
 		if o.FieldFace {
 			left, right := "  ", "  "
@@ -219,6 +230,13 @@ func renderInput(input *textinput.Model, o InputOptions) layout.Block {
 			line := theme.Render(layout.Crop(left+layout.Pad(content, width-4)+right, width), theme.Foreground, surface, false)
 			if o.Invalid && !o.Plain {
 				line = fieldUnderline(line, edge)
+			}
+			if o.Decorations != nil && !o.Plain && !o.Invalid && width >= 5 {
+				face := ButtonFace{Right: lipgloss.Color(theme.Panel), Fill: lipgloss.Color(surface)}
+				if !o.Focused || o.Disabled {
+					face.Left = face.Right
+				}
+				line = o.Decorations.face(line, face)
 			}
 			b.Lines[0] = line
 		}
@@ -276,7 +294,7 @@ func Join(gap int, fields ...layout.Block) layout.Block {
 
 // ModalTextarea paints a multiline field. Omit the frame when only one
 // or two rows fit. The caller owns focus, selection and input validation.
-func ModalTextarea(v *textarea.Model, width, height int, edge string) []string {
+func ModalTextarea(v *textarea.Model, width, height int, edge string, decorations *Decorations) []string {
 	base := lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Foreground)).Background(lipgloss.Color(theme.ModalBackground))
 	state := textarea.StyleState{Base: base, Text: base, CursorLine: base, Placeholder: base.Foreground(lipgloss.Color(theme.Muted)), Selection: lipgloss.NewStyle().Background(lipgloss.Color(theme.SelectionBackground))}
 	v.SetStyles(textarea.Styles{Focused: state, Blurred: state, Cursor: textarea.CursorStyle{Color: lipgloss.Color(theme.Focus)}})
@@ -288,7 +306,7 @@ func ModalTextarea(v *textarea.Model, width, height int, edge string) []string {
 	v.SetHeight(height - border)
 	lines := strings.Split(v.View(), "\n")
 	if border != 0 {
-		lines = InputFrame(lines, width, edge, theme.ModalBackground)
+		lines = decorations.InputFrame(lines, width, edge, theme.ModalBackground)
 	}
 	return lines[:min(len(lines), height)]
 }

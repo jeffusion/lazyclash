@@ -8,11 +8,12 @@ import (
 
 // Icons is a per-view choice. Only explicitly identified UI glyphs go through
 // Glyph: user text (including YAML, names and logs) is never substituted.
-type Icons bool
+type Icons uint8
 
 const (
-	BasicIcons Icons = false
-	NerdIcons  Icons = true
+	BasicIcons Icons = iota
+	NerdIcons
+	GraphicIcons
 )
 
 const (
@@ -62,6 +63,8 @@ const (
 	IconOff          = "○"
 	IconUnavailable  = "⊘"
 	IconWaiting      = "◌"
+	IconChecked      = "[x]"
+	IconUnchecked    = "[ ]"
 
 	IconSelectClosed = "▾"
 	IconSelectOpen   = "▴"
@@ -179,6 +182,15 @@ func (icons Icons) Prefix(basic string) string {
 	return icons.Glyph(basic) + icons.LeadingGap()
 }
 
+// ButtonPrefix uses a single gap inside a padded button. A vector icon
+// consumes two cells before that gap, including in the measurement pass.
+func (icons Icons) ButtonPrefix(basic string) string {
+	if icons == GraphicIcons {
+		return layout.Pad(basic, 2) + " "
+	}
+	return icons.Glyph(basic) + " "
+}
+
 // NerdIconSlotWidth includes the cell some terminals use to paint the
 // right half of an icon, even though its code point advances only one cell.
 const NerdIconSlotWidth = 2
@@ -186,6 +198,9 @@ const NerdIconSlotWidth = 2
 // SlotWidth preserves the budget of a wide basic icon such as lightning.
 func (icons Icons) SlotWidth(basic string) int {
 	width := ansi.StringWidth(basic)
+	if icons == GraphicIcons && (basic == TooltipIcon || basic == IconGrip) {
+		return 2
+	}
 	if icons == NerdIcons {
 		width = max(NerdIconSlotWidth, width)
 	}
@@ -265,6 +280,14 @@ func (icons Icons) Page(page string, selected bool) string {
 		return string(pair[1])
 	}
 	return string(pair[0])
+}
+
+// Checkbox keeps its three-cell text fallback and one cell of label spacing.
+func Checkbox(checked bool) string {
+	if checked {
+		return IconChecked + " "
+	}
+	return IconUnchecked + " "
 }
 
 // SelectIcon indicates whether a popup menu is open.

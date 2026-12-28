@@ -38,7 +38,8 @@ func settingsTabs(o Options, width, inset int) layout.Block {
 	const minGap, maxGap = 2, 4
 	inner := width - 2*inset
 	tabs := widget.Tabs{
-		Variant: widget.LineTabs, Inset: inset,
+		Decorations: o.Decorations,
+		Variant:     widget.LineTabs, Inset: inset,
 		Selected: o.Tab.ID(), Focused: o.Focus, Plain: o.Monochrome, Dim: o.Dim,
 	}
 	total := 0

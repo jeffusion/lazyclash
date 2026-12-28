@@ -21,7 +21,7 @@ func (m Editor) accessInputBlock(id string, width int, compact bool) layout.Bloc
 	if p.Kind == "proxy" && input == nil {
 		saved := p.portInput(id)
 		saved.Blur()
-		lines := widget.InputFrame([]string{saved.Value()}, width, theme.Disabled, theme.ModalBackground)
+		lines := m.Shape.Decorations.InputFrame([]string{saved.Value()}, width, theme.Disabled, theme.ModalBackground)
 		if compact {
 			lines = lines[1:2]
 		}
@@ -41,7 +41,7 @@ func (m Editor) accessInputOptions(id string, width int) widget.InputOptions {
 	} else {
 		input.Blur()
 	}
-	return widget.InputOptions{
+	return widget.InputOptions{Decorations: m.Shape.Decorations,
 		ID: id, Icons: m.Rows.Icons, ClearID: id + ".clear", Width: width, Surface: theme.ModalBackground,
 		Focused: p.Focus == id, Hovered: m.Rows.Hover == id, Invalid: input.Err != nil,
 		ClearFocused: p.Focus == id+".clear", ClearHovered: m.Rows.Hover == id+".clear",
@@ -54,7 +54,7 @@ func (m Editor) accessFieldBlock(id, label string, columns widget.FieldLayout) l
 	options.Compact = id == BindAddressID && m.Height < 22
 	if id == BindAddressID && len(p.Access.BindMenu.items) > 0 {
 		arrow := m.Rows.Icons.SelectGlyph(widget.SelectIcon(p.Access.BindMenu.Open))
-		trigger := widget.Button(arrow, widget.ButtonOptions{
+		trigger := widget.Button(arrow, widget.ButtonOptions{Decorations: m.Shape.Decorations,
 			Kind: widget.ButtonIcon, TextColor: theme.Accent, IconHoverColor: theme.ButtonAccentHoverForeground,
 			Focused: p.PointerFocus.Keyboard(p.Focus) == BindMenuID, Hovered: m.Rows.Hover == BindMenuID,
 			Compact: true, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
@@ -93,7 +93,7 @@ func (m Editor) accessFieldLabel(id, label string, width int) layout.Block {
 	if tip.Text == "" {
 		return layout.Block{Lines: strings.Split(layout.Wrap(theme.Render(label, theme.Foreground, theme.ModalBackground, false), width), "\n")}
 	}
-	return m.Rows.Icons.TooltipLabel(tip, label, theme.ModalBackground, width, m.Rows.Hover, false, true)
+	return m.Rows.TooltipLabel(tip, label, theme.ModalBackground, width)
 }
 
 func AppendAccessFields(d *modal.Document, gap int, fields ...layout.Block) {
@@ -338,7 +338,7 @@ func (m Editor) TextAction(id, label, color string, enabled bool) layout.Block {
 	if color == theme.ButtonDangerForeground {
 		kind = widget.ButtonFlatLabel // Keep the removal warning red on hover.
 	}
-	button := widget.Button(label, widget.ButtonOptions{
+	button := widget.Button(label, widget.ButtonOptions{Decorations: m.Shape.Decorations,
 		Kind: kind, TextColor: color, Surface: theme.ModalBackground, Compact: true, Plain: m.Rows.Plain,
 		Focused: m.Panel.PointerFocus.Keyboard(m.Panel.Focus) == id, Hovered: m.Rows.Hover == id, Disabled: !enabled,
 	})
@@ -372,7 +372,7 @@ func (m Editor) Textarea(d *modal.Document, id string, invalid bool) {
 	} else {
 		v.Blur()
 	}
-	lines := widget.ModalTextarea(v, d.Width, v.Height()+2, edge)
+	lines := widget.ModalTextarea(v, d.Width, v.Height()+2, edge, d.Decorations)
 	d.Targets = append(d.Targets, layout.Region{ID: id, Y: len(d.Lines), W: d.Width, H: len(lines), InputOffset: image.Pt(2, 1)})
 	d.Lines = append(d.Lines, lines...)
 }

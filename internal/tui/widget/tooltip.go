@@ -12,9 +12,9 @@ import (
 
 const TooltipIcon = "ⓘ"
 
-func (icons Icons) TooltipLabel(b layout.Tooltip, label, surface string, width int, hover string, dim, interactive bool) layout.Block {
+func (s ControlState) TooltipLabel(b layout.Tooltip, label string, width int, interactive bool) layout.Block {
 	width = max(1, width)
-	icon := ansi.Truncate(icons.Slot(TooltipIcon), width, "")
+	icon := ansi.Truncate(s.Icons.Slot(TooltipIcon), width, "")
 	iconWidth := ansi.StringWidth(icon)
 	// Reflow only the final line if its label and help slot cannot fit
 	// together. Earlier lines can still use the full width.
@@ -36,12 +36,15 @@ func (icons Icons) TooltipLabel(b layout.Tooltip, label, surface string, width i
 		x++
 	}
 	iconColor := theme.Muted
-	if hover == b.ID() {
+	if s.Hover == b.ID() {
 		iconColor = theme.Accent
 	}
-	lines[last] += theme.Render(icon, iconColor, surface, dim)
+	if !s.Dim && !s.Plain && iconWidth == s.Icons.SlotWidth(TooltipIcon) {
+		icon = s.Decorations.Icon(TooltipIcon, icon, iconColor)
+	}
+	lines[last] += theme.Render(icon, iconColor, s.Surface, s.Dim)
 	for y, line := range lines {
-		lines[y] = theme.Render(line, theme.Foreground, surface, dim)
+		lines[y] = theme.Render(line, theme.Foreground, s.Surface, s.Dim)
 	}
 	block := layout.Block{Lines: lines}
 	// Only the screen layout collects pointer targets. Keyboard navigation

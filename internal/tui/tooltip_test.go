@@ -21,7 +21,7 @@ func TestTooltipLabelUsesRenderedCells(t *testing.T) {
 	tip := layout.Tooltip{Owner: "toggle", Text: "Help"}
 	for _, width := range []int{40, 8, 3} {
 		for _, hover := range []string{"", tip.ID()} {
-			block := widget.BasicIcons.TooltipLabel(tip, "\x1b[1m内核 e\u0301 👩‍💻\x1b[m", theme.Panel, width, hover, false, true)
+			block := widget.ControlState{Icons: widget.BasicIcons, Surface: theme.Panel, Hover: hover}.TooltipLabel(tip, "\x1b[1m内核 e\u0301 👩‍💻\x1b[m", width, true)
 			icon := block.Targets[0]
 			line := block.Lines[icon.Y]
 			if icon.Tooltip != tip || ansi.Strip(ansi.Cut(line, icon.X, icon.X+icon.W)) != widget.TooltipIcon {
@@ -41,7 +41,7 @@ func TestTooltipLabelUsesRenderedCells(t *testing.T) {
 func TestNerdTooltipWrapsBothCellsTogether(t *testing.T) {
 	tip := layout.Tooltip{Owner: "setting", Text: "Help"}
 	for width := 2; width <= 22; width++ {
-		block := widget.NerdIcons.TooltipLabel(tip, "内核 / e\u0301 Proxy", theme.Panel, width, "", false, true)
+		block := widget.ControlState{Icons: widget.NerdIcons, Surface: theme.Panel}.TooltipLabel(tip, "内核 / e\u0301 Proxy", width, true)
 		icon := block.Targets[0]
 		row := ansi.Strip(block.Lines[icon.Y])
 		if icon.W != 2 || icon.X < 0 || icon.X+2 > width ||
@@ -53,13 +53,13 @@ func TestNerdTooltipWrapsBothCellsTogether(t *testing.T) {
 
 func TestTooltipLabelKeepsHelpWithWrappedText(t *testing.T) {
 	tip := layout.Tooltip{Owner: "setting", Text: "Help"}
-	for _, icons := range []widget.Icons{widget.BasicIcons, widget.NerdIcons} {
+	for _, icons := range []widget.Icons{widget.BasicIcons, widget.NerdIcons, widget.GraphicIcons} {
 		slot := icons.Slot(widget.TooltipIcon)
 		for _, label := range []string{"Default User-Agent", "允许局域网", "启用 HTTP(S) API 监听"} {
 			full := ansi.StringWidth(label + " " + slot)
 			for width := ansi.StringWidth(label); width <= full; width++ {
 				styled := theme.Render(label, theme.Accent, theme.Panel, false)
-				block := icons.TooltipLabel(tip, styled, theme.Panel, width, "", false, true)
+				block := widget.ControlState{Icons: icons, Surface: theme.Panel}.TooltipLabel(tip, styled, width, true)
 				hit := block.Targets[0]
 				line := ansi.Strip(block.Lines[hit.Y])
 				before := ansi.Cut(line, 0, hit.X)

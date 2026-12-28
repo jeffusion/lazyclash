@@ -220,7 +220,7 @@ func (f SourceForm) labeled(label string, fields widget.FieldLayout, control lay
 	if len(control.Targets) > 0 && control.Targets[0].ID == f.Controls.KeyboardFocus() {
 		color = theme.Accent
 	}
-	heading := fields.Caption(widget.InputLabel{Text: f.Locale.T(label)}, color, f.Controls.Surface, f.Controls.Dim)
+	heading := fields.Caption(widget.InputLabel{Text: f.Locale.T(label)}, color, f.Controls.Surface, f.Controls.Dim, f.Controls.Decorations)
 	control.Lines[0] = layout.Pad(control.Lines[0], fields.Width)
 	return fields.Place(heading, control, 0)
 }
@@ -231,6 +231,7 @@ func (f SourceForm) downloadMethod(width int) layout.Block {
 	}
 	options := f.buttonOptions("network")
 	options.Kind = widget.ButtonModalSecondary
+	options.TrailingIcon = widget.IconDetail
 	method := layout.Crop(f.MethodLabel, width-6)
 	face := widget.ButtonWithin(width, method+" "+f.Controls.Icons.Glyph(widget.IconDetail), options)
 	b := layout.Block{Lines: []string{face}}
@@ -254,7 +255,7 @@ func (f SourceForm) Field(action, label string, input textinput.Model, fields wi
 	} else {
 		input.Blur()
 	}
-	field := widget.InputOptions{
+	field := widget.InputOptions{Decorations: f.Controls.Decorations,
 		ID: id, ClearID: id + ".clear", ClearHovered: f.Controls.Hover == id+".clear", ClearFocused: focus == id+".clear",
 		Focused: options.Focused, Hovered: options.Hovered,
 		Plain: options.Plain, Invalid: input.Err != nil, Disabled: options.Disabled,

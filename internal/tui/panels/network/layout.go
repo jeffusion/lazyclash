@@ -112,7 +112,7 @@ func (p *Model) footer(doc modal.Document, buttons []modal.Action) layout.Block 
 		} else if button.ID == "ports.rulesReset" {
 			kind = widget.ButtonText
 		}
-		actions = append(actions, widget.ModalFooterButton(button.ID, button.Label, widget.ButtonOptions{Kind: kind,
+		actions = append(actions, widget.ModalFooterButton(button.ID, button.Label, widget.ButtonOptions{Decorations: doc.Decorations, Kind: kind,
 			Compact: p.Kind == "rules" && inner < 40,
 			Focused: doc.Pointer.Keyboard(p.Focus) == button.ID, Hovered: doc.Hover == button.ID,
 			Disabled: blocked && !doc.Busy, Busy: blocked && doc.Busy, Plain: doc.Plain}))

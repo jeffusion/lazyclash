@@ -148,6 +148,7 @@ func (d Select) inline(o ButtonOptions, arrow string, width int) string {
 		text := lipgloss.NewStyle().Bold(o.Bold || o.Focused || o.Hovered).Render(layout.Crop(label, room))
 		line += theme.Render(text+" ", ink, o.Surface, o.Dim)
 	}
+	arrow = o.Decorations.Icon(strings.TrimSpace(arrow), arrow, icon)
 	return line + theme.Render(arrow, icon, o.Surface, o.Dim)
 }
 
@@ -215,7 +216,22 @@ func (d Select) renderField(o ButtonOptions, arrow string, width int) string {
 		arrow = fitSelectArrow(d.Icons, arrow, 1)
 		line = left + theme.Render(arrow, icon, surface, o.Dim)
 	}
-	return theme.Render(line, ink, surface, o.Dim)
+	face := theme.Render(line, ink, surface, o.Dim)
+	if o.Decorations != nil && !o.Dim && !o.Plain && width >= 4 && !inactive && surface != o.Surface {
+		parent := lipgloss.Color(o.Surface)
+		b := ButtonFace{Left: parent, Right: parent, Fill: lipgloss.Color(surface)}
+		if o.Focused {
+			b.Left = nil // Keep the focus marker.
+		}
+		if ansi.StringWidth(arrow) == 1 {
+			b.arrow = lipgloss.Color(icon)
+			b.up = arrow == IconSelectOpen || arrow == IconSelectNerdOpen
+		} else if right == "" {
+			b.Right = nil
+		}
+		face = o.Decorations.face(face, b)
+	}
+	return face
 }
 
 // Keep a select marker inside compressed fields. A wider marker can fall back
@@ -299,7 +315,7 @@ func (d Select) popupGeometry(anchor layout.Region, screenWidth int) (x, width, 
 
 // Join only the painted outline. The list owns exactly the same rows and
 // hit regions as before, and clicking the trigger still closes the popup.
-func (m Menu) joinTrigger(base string, lines []string, above bool, available int, edge string) ([]string, int) {
+func (m Menu) joinTrigger(base string, lines []string, above bool, available int, edge string, d *Decorations) ([]string, int) {
 	b, a := m.bounds, m.anchor
 	if a.H != 1 || a.W < 5 || b.W < 6 || a.X < b.X || a.X+a.W > b.X+b.W ||
 		(above && b.Y+b.H != a.Y) || (!above && b.Y != a.Y+1) {
@@ -316,6 +332,14 @@ func (m Menu) joinTrigger(base string, lines []string, above bool, available int
 	labelWidth := max(0, b.W-2-arrowWidth)
 	prefixWidth := min(max(0, inset-1), labelWidth)
 	label := strings.Repeat(" ", prefixWidth) + layout.Pad(m.selector.Label(), labelWidth-prefixWidth)
+	if m.Icons == GraphicIcons {
+		// An open menu repaints the trigger and owns its arrow. Borrow a
+		// padding cell where available, leaving the complete label intact.
+		if title, ok := strings.CutSuffix(label, " "); ok {
+			label, arrow = title, " "+arrow
+		}
+		arrow = d.Icon(IconSelectOpen, arrow, theme.Accent)
+	}
 	// Dense forms may have another field immediately behind the outer edge.
 	// Put the corners on the trigger itself instead of obscuring that field.
 	outer := a.Y - 1
@@ -453,7 +477,7 @@ func (p selectDetail) block(inner int, above bool) []string {
 }
 
 // Wrapped options share one highlight, with cursor and checkmark on their first line.
-func (icons Icons) SelectOptionRow(item MenuItem, width int, active, hovered bool, line int) string {
+func (icons Icons) SelectOptionRow(d *Decorations, item MenuItem, width int, active, hovered bool, line int) string {
 	foreground, background := theme.Foreground, theme.Raised
 	cursor, end := " ", " "
 	label := item.Text()
@@ -472,8 +496,15 @@ func (icons Icons) SelectOptionRow(item MenuItem, width int, active, hovered boo
 		background = theme.ButtonHoverBackground
 	}
 	if line == 0 {
+		slot := func(glyph, ink string) string {
+			text := icons.Slot(glyph)
+			if icons == GraphicIcons && optionGap(width) > 0 {
+				text = " " + text
+			}
+			return d.Icon(glyph, text, ink)
+		}
 		if item.Command {
-			end = icons.Slot(IconDetail)
+			end = slot(IconDetail, foreground)
 		} else if item.Checked {
 			check := theme.Accent
 			if item.DisabledReason != "" {
@@ -481,7 +512,7 @@ func (icons Icons) SelectOptionRow(item MenuItem, width int, active, hovered boo
 			} else if active || hovered {
 				check = theme.SelectEmphasis
 			}
-			end = theme.Render(icons.Slot(IconCheck), check, background, false)
+			end = theme.Render(slot(IconCheck, check), check, background, false)
 		}
 	}
 	var row string

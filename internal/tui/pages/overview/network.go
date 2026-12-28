@@ -26,7 +26,7 @@ func overviewNetworkCard(o View, width int) cardBlock {
 			detail = theme.Render(hint, theme.Muted, theme.Panel, o.Dim)
 		}
 	}
-	title = o.Icons.CardTitle(widget.CardNetwork, title, inner-headingLinkSpace-ansi.StringWidth(detail))
+	title = o.cardTitle(widget.CardNetwork, title, inner-headingLinkSpace-ansi.StringWidth(detail))
 	heading := overviewLinkHeading(o, inner, title, detail, id)
 	terminal := network.TerminalStatus()
 	rows := []networkRow{
@@ -62,6 +62,7 @@ type networkRow struct {
 
 func (o View) networkRow(id, detail, name string, c widget.StatusControl) networkRow {
 	o.Focus = o.PointerFocus.Keyboard(o.Focus)
+	c.Icons, c.Decorations = o.Icons, o.Shape.Decorations
 	text, color := c.Summary()
 	// Keep the last observed position while a write uses its own pending
 	// marker.
@@ -72,7 +73,9 @@ func (o View) networkRow(id, detail, name string, c widget.StatusControl) networ
 	// page enters its busy state.
 	if o.networkDetailVisible(detail) {
 		row.detail = detail
-		row.detailWidth = o.Icons.SlotWidth(widget.IconAdjust)
+		// Reserve both cells even before the image probe replies. The whole
+		// gear stays clickable and the status column never shifts on upgrade.
+		row.detailWidth = max(2, o.Icons.SlotWidth(widget.IconAdjust))
 	}
 	if track.Enabled() {
 		row.id = id

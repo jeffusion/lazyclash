@@ -19,7 +19,12 @@ func (m *Model) currentIconStyle() string {
 }
 
 func (m *Model) icons() widget.Icons {
-	return widget.Icons(m.currentIconStyle() == prefs.IconsNerd)
+	switch m.currentIconStyle() {
+	case prefs.IconsNerd:
+		return widget.NerdIcons
+
+	}
+	return widget.BasicIcons
 }
 
 func (m *Model) chooseIconStyle(style string) tea.Cmd {

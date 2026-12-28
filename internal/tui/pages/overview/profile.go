@@ -42,7 +42,7 @@ func overviewProfileCard(o View, width int) cardBlock {
 	if s.Applied == "" {
 		action := overviewControlButton{id: actionID, label: tr(ProfileActionLabel(s)), enabled: actionID != ""}
 		face := overviewButton(o, action, widget.ButtonText)
-		title := o.Icons.CardTitle(widget.CardProfile, tr("dashboard.profile.title"), inner)
+		title := o.cardTitle(widget.CardProfile, tr("dashboard.profile.title"), inner)
 		heading := overviewTextBlock([]string{overviewHeading(o, title)}, inner)
 		var body layout.Block
 		if profileview.HasSaved(s.Profiles) {
@@ -78,7 +78,7 @@ func overviewProfileCard(o View, width int) cardBlock {
 	var source, usage, bar, extra, extraColor string
 	if info != nil {
 		if room > 0 {
-			usage, bar = profileview.UsageRows(*info, now, o.Locale, inner, profileview.DetailOptions{Surface: theme.Panel, Overview: true})
+			usage, bar = profileview.UsageRows(*info, now, o.Locale, inner, profileview.DetailOptions{Decorations: o.Shape.Decorations, Surface: theme.Panel, Overview: true})
 			source = profileview.Subtitle(*info, o.Locale)
 		}
 		if status == "" {
@@ -145,7 +145,7 @@ func overviewProfileCard(o View, width int) cardBlock {
 	if inlineStamp {
 		titleRoom -= ansi.StringWidth(stamp) + 2
 	}
-	title = o.Icons.CardTitle(widget.CardProfile, title, titleRoom)
+	title = o.cardTitle(widget.CardProfile, title, titleRoom)
 	heading := overviewLinkHeading(o, inner, title, detail, actionID)
 	var content layout.Block
 	if !inline {
@@ -196,6 +196,7 @@ func (o View) profileStamp(info *app.ProfileInfo, now time.Time, width int) (str
 	refresh := overviewControlButton{id: ProfileRefreshID, label: o.Icons.Glyph(widget.IconRefresh), enabled: o.CanRefreshProfile()}
 	if strings.HasPrefix(o.PendingOperation, "profile.refresh:") && o.Spinner != "" {
 		refresh.label = strings.TrimSpace(o.Spinner)
+		refresh.spinnerColor = theme.Accent
 	}
 	icon := overviewButton(o, refresh, widget.ButtonIcon)
 	w := ansi.StringWidth(icon)

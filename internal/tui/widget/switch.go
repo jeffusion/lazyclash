@@ -40,6 +40,7 @@ func (s Switch) KeyIntent(k tea.KeyPressMsg, focused bool) (on, ok bool) {
 type SwitchOptions struct {
 	Surface                      string
 	Focused, Hovered, Plain, Dim bool
+	Decorations                  *Decorations
 	Capsule                      bool     // Terminal can draw both Powerline semicircles.
 	Position                     *float64 // Eased visual position from off (0) to on (1). Nil follows On.
 	Width                        int      // Exact total cell width when positive.
@@ -54,7 +55,26 @@ func (s Switch) View(o SwitchOptions) string {
 	if o.Width != switchTrackWidth+1 {
 		marker += " "
 	}
-	face := theme.Render(marker, theme.Focus, o.Surface, o.Dim) + s.sliderFace(o)
+	graphical := o.Decorations != nil && !o.Decorations.SquareSwitches && !o.Dim && !s.Pending
+	position := 0.0
+	if s.On {
+		position = 1
+	}
+	textPosition := position
+	if o.Position != nil && s.Enabled() && !o.Dim && !math.IsNaN(*o.Position) {
+		position = min(1, max(0, *o.Position))
+		if !o.Plain {
+			textPosition = position
+		}
+	}
+	track := s.sliderFace(o, textPosition, graphical)
+	if graphical {
+		hovered := o.Hovered && s.Enabled()
+		track = o.Decorations.mark(track, func(out *Painted, x, y int) {
+			out.Switches = append(out.Switches, SwitchFace{Switch: s, X: x, Y: y, Position: position, Hovered: hovered})
+		})
+	}
+	face := theme.Render(marker, theme.Focus, o.Surface, o.Dim) + track
 	if o.Width > 0 {
 		face = layout.Pad(face, o.Width)
 	}
@@ -78,14 +98,15 @@ func (s Switch) colors(capsule bool, position float64, hovered bool) (string, st
 	return theme.SwitchColors(capsule, position)
 }
 
-func (s Switch) sliderFace(o SwitchOptions) string {
-	position := 0.0
-	if s.On {
-		position = 1
-	}
-	if o.Position != nil && s.Enabled() && !o.Plain && !o.Dim && !math.IsNaN(*o.Position) {
-		position = min(1, max(0, *o.Position))
-	}
+// SwitchFace also describes disabled switches, which have no input region.
+type SwitchFace struct {
+	Switch
+	X, Y     int
+	Position float64
+	Hovered  bool
+}
+
+func (s Switch) sliderFace(o SwitchOptions, position float64, graphical bool) string {
 	// Without distinct backgrounds the two halves of the thumb disappear
 	// into the ends of the rail. Plain rendering keeps the pixel geometry.
 	capsule := o.Capsule && !o.Plain
@@ -94,7 +115,7 @@ func (s Switch) sliderFace(o SwitchOptions) string {
 		// Text terminals place glyphs on whole columns. Keep both halves
 		// adjacent, even when the graphical frame is between columns.
 		x := int(math.Round(position * SwitchTravel))
-		return s.capsuleFace(o.Surface, x, railColor, thumbColor)
+		return s.capsuleFace(o.Surface, x, railColor, thumbColor, graphical)
 	}
 
 	step := int(math.Round(position * SwitchTravel * 8))
@@ -125,12 +146,16 @@ func (s Switch) sliderFace(o SwitchOptions) string {
 	return rail(x) + thumb + rail(SwitchTravel-x)
 }
 
-func (s Switch) capsuleFace(surface string, x int, rail, thumb string) string {
+func (s Switch) capsuleFace(surface string, x int, rail, thumb string, graphic bool) string {
+	background := rail
+	if graphic && !s.Pending {
+		background = surface
+	}
 	bar := func(width int) string {
 		if width == 0 {
 			return ""
 		}
-		return theme.Render(strings.Repeat(" ", width), rail, rail, false)
+		return theme.Render(strings.Repeat(" ", width), rail, background, false)
 	}
 	if s.Pending {
 		marker := theme.Render("◌", theme.Accent, rail, false)
@@ -146,10 +171,10 @@ func (s Switch) capsuleFace(surface string, x int, rail, thumb string) string {
 	left, right := "", ""
 	leftBG, rightBG := surface, surface
 	if x > 0 {
-		left, leftBG = capsuleLeft(rail, surface)+bar(x-1), rail
+		left, leftBG = capsuleLeft(rail, surface)+bar(x-1), background
 	}
 	if x < SwitchTravel {
-		right, rightBG = bar(SwitchTravel-1-x)+capsuleRight(rail, surface), rail
+		right, rightBG = bar(SwitchTravel-1-x)+capsuleRight(rail, surface), background
 	}
 	return left + capsuleLeft(thumb, leftBG) + capsuleRight(thumb, rightBG) + right
 }

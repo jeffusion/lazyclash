@@ -284,7 +284,8 @@ func renderSettingsRow(o Options, row settingsRow, inner, labelColumn int, surfa
 		if row.control == settingsReadOnly {
 			hover = ""
 		}
-		b = o.Icons.TooltipLabel(row.tip, row.label, surface, inner, hover, o.Dim, o.Tooltips)
+		s := widget.ControlState{Icons: o.Icons, Hover: hover, Dim: o.Dim, Surface: surface, Decorations: o.Decorations}
+		b = s.TooltipLabel(row.tip, row.label, inner, o.Tooltips)
 	} else if row.label != "" {
 		addText(row.label, theme.Foreground)
 	}
@@ -365,6 +366,12 @@ func renderSettingsRow(o Options, row settingsRow, inner, labelColumn int, surfa
 					if preview := layout.Crop(row.value, room-suffixWidth); preview != "" {
 						caption = preview + " " + caption
 					}
+				}
+				if !o.Dim && o.Icons == widget.GraphicIcons {
+					if caption == settingsDetailChevron && inner >= ansi.StringWidth(row.label)+4 {
+						caption = " " + caption
+					}
+					caption = o.Decorations.TrailingIcon(caption, settingsDetailChevron, ink)
 				}
 				face = style(caption, ink)
 			case settingsAddress:

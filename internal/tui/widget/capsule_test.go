@@ -15,9 +15,9 @@ func TestCapsuleSegmentsKeepTargetsCountsAndWrapping(t *testing.T) {
 	s := Segmented{Surface: theme.Panel, Items: []Segment{{ID: "rule", Label: "规则", Count: "8"}, {ID: "global", Label: "Global", Count: "11"}, {ID: "direct", Label: "直连", Disabled: true}}, Selected: "global"}
 	for w := 1; w <= 42; w++ {
 		for _, focus := range []string{"", "rule", "global"} {
-			s.Focused, s.Shape = focus, ShapeSquare
+			s.Focused, s.Shape = focus, Shape{}
 			before := s.Layout(w)
-			s.Shape = ShapeCapsule
+			s.Shape = Shape{Capsule: true}
 			after := s.Layout(w)
 			if !slices.Equal(before.Targets, after.Targets) || len(before.Lines) != len(after.Lines) {
 				t.Fatalf("width %d changed hit regions", w)
@@ -47,7 +47,7 @@ func TestCapsuleSegmentsKeepTargetsCountsAndWrapping(t *testing.T) {
 
 func TestCapsuleSegmentFocusUnderlinesOnlyTheLabel(t *testing.T) {
 	s := Segmented{
-		Shape: ShapeCapsule, Surface: theme.Panel, Selected: "global",
+		Shape: Shape{Capsule: true}, Surface: theme.Panel, Selected: "global",
 		Items: []Segment{{ID: "rule", Label: "规则"}, {ID: "global", Label: "全局"}, {ID: "direct", Label: "直连"}},
 	}
 	for _, focus := range []string{"global", "rule", "direct", ""} {

@@ -105,7 +105,8 @@ func (m Editor) portActions(id string, available int) layout.Block {
 	focus := p.PointerFocus.Keyboard(p.Focus)
 	enabled := p.Access.portEnabled[id]
 	shuffle := widget.Button(m.Rows.Icons.Glyph(widget.IconShuffle), widget.ButtonOptions{
-		Kind: widget.ButtonInlineIcon, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
+		Decorations: m.Shape.Decorations,
+		Kind:        widget.ButtonInlineIcon, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
 		Focused: focus == random, Hovered: m.Rows.Hover == random || focus == random, Disabled: !enabled,
 	})
 	width := ansi.StringWidth(shuffle)
@@ -159,7 +160,7 @@ func (m Editor) portRow(d *modal.Document, id string, framed bool) {
 	label = theme.Render(label, ink, theme.ModalBackground, false)
 	var caption layout.Block
 	if tip := m.proxyPortTooltip(id); tip.Text != "" {
-		caption = m.Rows.Icons.TooltipLabel(tip, label, theme.ModalBackground, captionWidth, m.Rows.Hover, false, true)
+		caption = m.Rows.TooltipLabel(tip, label, theme.ModalBackground, captionWidth)
 	} else {
 		caption.Lines = []string{label}
 	}

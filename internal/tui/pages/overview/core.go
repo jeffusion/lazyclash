@@ -37,8 +37,8 @@ func overviewCoreCard(o View, width int) cardBlock {
 	}
 	if !s.Installed && !o.StateUnavailable {
 		state, color := control.StatusFace()
-		lines := append([]string{overviewHeading(o, "Mihomo"), style(state, color)}, diagnostics...)
-		title := o.Icons.CardTitle(widget.CardCore, tr("dashboard.overview.service"), inner)
+		lines := append([]string{overviewHeading(o, "Mihomo"), theme.Render(state, color, theme.Panel, o.Dim)}, diagnostics...)
+		title := o.cardTitle(widget.CardCore, tr("dashboard.overview.service"), inner)
 		heading := overviewTextBlock([]string{overviewHeading(o, title)}, inner)
 		content := overviewTextBlock(lines, inner)
 		content.Blank()
@@ -267,6 +267,6 @@ func coreManagementHeading(o View, inner int) layout.Block {
 			title = identity
 		}
 	}
-	title = o.Icons.CardTitle(widget.CardCore, title, inner-headingLinkSpace-ansi.StringWidth(detail))
+	title = o.cardTitle(widget.CardCore, title, inner-headingLinkSpace-ansi.StringWidth(detail))
 	return overviewLinkHeading(o, inner, title, detail, id)
 }

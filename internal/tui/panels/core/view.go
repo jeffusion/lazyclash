@@ -133,7 +133,7 @@ func (v View) Document(d modal.Document) (modal.Document, []modal.Action, string
 				bar.EmptyColor = theme.Border
 				d.Line(bar.ViewAs(float64(w.Progress.Downloaded) / float64(w.Progress.Total)))
 			} else {
-				d.Line(v.Spinner + " " + d.Locale.T("wizard.download_unknown"))
+				d.Working(v.Spinner, d.Locale.T("wizard.download_unknown"))
 			}
 		}
 		d.Blank()
@@ -205,7 +205,7 @@ func (v View) Document(d modal.Document) (modal.Document, []modal.Action, string
 func (v View) source(d modal.Document, title string) (modal.Document, []modal.Action, string) {
 	w := v.Model
 	if d.Busy {
-		d.Line(v.Spinner + " " + layout.Clean(v.Message))
+		d.Working(v.Spinner, layout.Clean(v.Message))
 		d.Blank()
 	}
 	if w.Problem != "" {
@@ -232,9 +232,5 @@ func (v View) source(d modal.Document, title string) (modal.Document, []modal.Ac
 }
 
 func (v View) reinstallRow(d *modal.Document, label string) {
-	mark := "[ ] "
-	if v.Model.Reinstall {
-		mark = "[x] "
-	}
-	v.Rows.Choice(d, "reinstall", label, v.Model.Focus, mark, "")
+	v.Rows.Choice(d, "reinstall", label, v.Model.Focus, widget.Checkbox(v.Model.Reinstall), "")
 }

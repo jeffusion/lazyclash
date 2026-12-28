@@ -41,7 +41,8 @@ func (p *Model) ReconcileFocus(doc modal.Document, buttons []modal.Action) bool 
 func (m Editor) CopyButton(id string, enabled bool) layout.Block {
 	enabled = enabled && !m.Busy
 	face := widget.Button(m.Rows.Icons.Glyph(widget.IconCopy), widget.ButtonOptions{
-		Kind: widget.ButtonIcon, Compact: true, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
+		Decorations: m.Shape.Decorations,
+		Kind:        widget.ButtonIcon, Compact: true, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
 		Focused: m.Panel.PointerFocus.Keyboard(m.Panel.Focus) == id, Hovered: m.Rows.Hover == id, Disabled: !enabled,
 	})
 	button := layout.Block{Lines: []string{face}}

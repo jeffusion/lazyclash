@@ -24,6 +24,7 @@ func Subtitle(info app.ProfileInfo, locale i18n.Localizer) string {
 }
 
 type DetailOptions struct {
+	Decorations           *widget.Decorations
 	Surface, Status       string
 	LabelExpiry, Overview bool
 }
@@ -77,7 +78,7 @@ func UsageRows(info app.ProfileInfo, now time.Time, locale i18n.Localizer, inner
 			barWidth -= ansi.StringWidth(status) + 2
 		}
 		if barWidth >= 4 {
-			bar := widget.Progress{Style: widget.ProgressThin, Width: barWidth, Surface: surface, FullColor: color, EmptyColor: theme.Border}
+			bar := widget.Progress{Decorations: opts.Decorations, Style: widget.ProgressThin, Width: barWidth, Surface: surface, FullColor: color, EmptyColor: theme.Border}
 			graph := bar.ViewAs(ratio)
 			if status != "" {
 				graph += "  " + footer

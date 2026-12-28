@@ -87,7 +87,9 @@ func (r networkRow) detailFace(o View) string {
 	case o.Hover == r.detail:
 		color = theme.Accent
 	}
-	return theme.Render(o.Icons.Slot(widget.IconAdjust), color, r.surface, o.Dim)
+	slot := layout.Pad(o.Icons.Glyph(widget.IconAdjust), r.detailWidth)
+	slot = o.Shape.Decorations.Icon(widget.IconAdjust, slot, color)
+	return theme.Render(slot, color, r.surface, o.Dim)
 }
 
 func (r networkRow) render(o View, width, stateX, nameWidth, detailWidth int) layout.Block {

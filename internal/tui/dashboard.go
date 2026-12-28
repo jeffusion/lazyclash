@@ -25,6 +25,7 @@ import (
 )
 
 type dashboardOptions struct {
+	decorations          *widget.Decorations
 	coreNumber           *settings.NumberEditor
 	settingsTab          settings.Tab
 	switchMotion         *switchMotion

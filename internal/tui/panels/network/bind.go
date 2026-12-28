@@ -177,7 +177,7 @@ func (m Editor) drawBindChoices(d *modal.Document, columns widget.FieldLayout) {
 		d.Targets = append(d.Targets, layout.Region{ID: id, X: columns.Offset + 1, Y: len(d.Lines), W: columns.Width - 2, H: len(labels[i])})
 		for line, label := range labels[i] {
 			item.Label = label
-			row := m.Rows.Icons.SelectOptionRow(item, columns.Width-2, i == menu.Selected, m.Rows.Hover == id, line)
+			row := m.Rows.Icons.SelectOptionRow(d.Decorations, item, columns.Width-2, i == menu.Selected, m.Rows.Hover == id, line)
 			right := edge
 			if len(rail) > 0 {
 				right = rail[len(d.Lines)-firstRow]

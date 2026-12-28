@@ -20,6 +20,7 @@ type Action struct{ ID, Label string }
 // Document holds one frame of a scrollable modal body. Targets stay in
 // document coordinates until the caller applies the final viewport offset.
 type Document struct {
+	Decorations  *widget.Decorations
 	Icons        widget.Icons
 	Pointer      widget.PointerFocus
 	Locale       i18n.Localizer
@@ -43,13 +44,18 @@ func (d *Document) Line(s string) {
 }
 
 func (d *Document) Blank() { d.Lines = append(d.Lines, "") }
+
+func (d *Document) Working(frame, message string) {
+	d.Line(d.Decorations.Spinner(frame+" ", theme.Accent) + message)
+}
+
 func (d *Document) Label(s string) {
 	d.Line(theme.Render(lipgloss.NewStyle().Bold(true).Render(s), theme.Foreground, theme.ModalBackground, false))
 }
 
 func (d *Document) Control(id, label, focused string, kind widget.ButtonKind) {
 	blocked := d.Disabled != nil && d.Disabled(id)
-	value := widget.ButtonWithin(d.Width, label, widget.ButtonOptions{
+	value := widget.ButtonWithin(d.Width, label, widget.ButtonOptions{Decorations: d.Decorations,
 		Kind: kind, Surface: theme.ModalBackground, Focused: id == d.Pointer.Keyboard(focused), Hovered: id == d.Hover,
 		Disabled: blocked && !d.Busy, Busy: blocked && d.Busy, Plain: d.Plain,
 	})
@@ -75,7 +81,7 @@ func (d *Document) Field(id string, label widget.InputLabel, input *textinput.Mo
 	}
 	blocked := d.Disabled != nil && d.Disabled(id)
 	label.Hover = d.Hover
-	field := columns.Input(input, widget.InputOptions{
+	field := columns.Input(input, widget.InputOptions{Decorations: d.Decorations,
 		ID: id, ClearID: id + ".clear", ClearGlyph: clearGlyph,
 		ClearHovered: d.Hover == id+".clear", ClearFocused: focus == id+".clear",
 		Focused: id == focus, Hovered: id == d.Hover, Invalid: input.Err != nil, Disabled: blocked,

@@ -123,6 +123,7 @@ type Model struct {
 	screen           string
 	colorProfile     colorprofile.Profile
 	noColor          bool
+	decorations      *widget.Decorations
 	switchGlyphs     switchGlyphs
 	switchGraphics   switchGraphics
 	switchMotion     switchMotion

@@ -112,7 +112,7 @@ func TestNetworkRowsAlignLabelsDetailsAndSwitches(t *testing.T) {
 		o.Snapshot.SystemProxy = app.SystemProxyStatus{State: "on", CanDisable: true, Desktop: "GNOME"}
 		o.Snapshot.TUNActual = new(false)
 		for _, width := range []int{36, 44, 46, 66, 100} {
-			for _, style := range []widget.Shape{widget.ShapeCapsule, widget.ShapeFor(false)} {
+			for _, style := range []widget.Shape{{Capsule: true}, {}} {
 				o.Shape = style
 				card := overviewNetworkCard(o, width)
 				view := ansi.Strip(strings.Join(card.Lines, "\n"))
