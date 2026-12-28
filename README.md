@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>终端里的 <a href="https://github.com/MetaCubeX/mihomo">Mihomo</a> 客户端</strong><br>
-  将熟悉的 <strong>GUI</strong> 操作体验带入终端。
+  即使通过 SSH，也有熟悉的 GUI 体验。
 </p>
 
 <p align="center">
@@ -18,9 +18,15 @@
 
 [![lazyclash 概览，显示代理设置、站点延迟和实时流量。点击体验在线演示](.github/assets/terminal-zh-CN.png)](https://lazyclash.pages.dev/#demo)
 
+你可以直接在 Linux 本机管理代理，也可以从 Mac、Windows 或 Linux 的终端[通过 SSH 登录服务器](https://lazyclash.pages.dev/guide/ssh/)。远程使用时，lazyclash 和 Mihomo 都运行在 Linux 服务器上，服务器无需安装桌面环境。
+
+打开「代理」页，将鼠标移到节点卡片上，点击右上角的闪电或已有读数测试延迟，点击卡片主体切换节点。也可以用方向键聚焦节点，按 `t` 测试延迟，按 `Enter` 切换。
+
 ## 安装
 
 目前支持 Linux（amd64 和 arm64）。任选一种方式安装即可。
+
+从 **v0.2.0 或更早版本**升级，请按[原安装渠道](https://lazyclash.pages.dev/guide/updates/)手动更新一次。旧版客户端无法自行安装单文件 `.gz`。
 
 ### 在线安装
 
@@ -46,9 +52,21 @@ npm install -g lazyclash
 brew install --cask nelvko/tap/lazyclash
 ```
 
+### 离线安装
+
+从 [GitHub Releases](https://github.com/lazyclash/lazyclash/releases) 下载对应架构的一份 `.gz` 和同版本的 SHA256SUMS，放进同一个空目录。确认目标路径没有其他渠道管理的程序或符号链接后，在该目录执行以下命令。
+
+```sh
+sha256sum --check --ignore-missing lazyclash_v*_SHA256SUMS &&
+  gzip -dc -- lazyclash_v*_linux_*64.gz > lazyclash &&
+  install -Dm 0755 -- ./lazyclash "$HOME/.local/bin/lazyclash"
+```
+
+系统安装及旧版 `.tar.gz` 的解压方法见[离线安装指南](https://lazyclash.pages.dev/guide/start/#离线安装)。
+
 ## 首次启动
 
-1. 运行 `lazyclash`。若通过脚本安装后提示找不到命令，可直接运行 `~/.local/bin/lazyclash`。
+1. 运行 `lazyclash`。若为当前用户安装后提示找不到命令，可直接运行 `~/.local/bin/lazyclash`。
 2. 按向导安装 Mihomo，然后导入订阅链接或本地 YAML 配置。
 3. 回到「概览」，在「内核状态」中选择「启动」。
 
