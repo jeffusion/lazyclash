@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/service/tun"
@@ -277,7 +278,7 @@ func (a *App) publishPermission(ctx context.Context, old, next manifest, base de
 		if err := a.Service.Action(ctx, "start"); err != nil {
 			return err
 		}
-		if err := a.confirmPermission(ctx, confirmed, allowOccupied); err != nil {
+		if err := a.confirmPermission(ctx, confirmed, tx.New, allowOccupied); err != nil {
 			return err
 		}
 	}
@@ -323,7 +324,7 @@ func (a *App) foreignTUN(o tun.Owner, id string) bool {
 	return o.PID != 0 && (o.UID != os.Geteuid() || o.Instance != id || o.Service != a.Name)
 }
 
-func (a *App) confirmPermission(ctx context.Context, m manifest, allowOccupied bool) error {
+func (a *App) confirmPermission(ctx context.Context, m manifest, generation string, allowOccupied bool) error {
 	if err := a.waitReady(ctx, m); err != nil {
 		return err
 	}
@@ -357,8 +358,11 @@ func (a *App) confirmPermission(ctx context.Context, m manifest, allowOccupied b
 				}
 				return &tun.OccupiedError{Owner: owner}
 			}
+			if cause := a.activationFailure(status.PID, generation, m); cause != nil {
+				return cause
+			}
 		}
-		return errors.New("Mihomo did not apply the approved TUN policy. Check device, routes and the service log")
+		return diag.New("diagnostic.tun.listener", "Mihomo did not change its TUN listener. Check device conflicts, permissions and the core log.")
 	}
 	if m.TUN {
 		c, err := a.networkFor(m.ID, "", m.tunIPv4Only)

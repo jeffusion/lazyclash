@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/nelvko/lazyclash/internal/diag"
+	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
 )
@@ -62,6 +63,25 @@ func (f tunFailure) diagnostic() error {
 	return diag.New("diagnostic.tun.restoreFailed", "TUN could not be restored. Check permissions, interfaces, routes and the core log.")
 }
 
+// The activation hook can run in another process. Use its reason only for
+// that exact launch and generation, including before a failed grant rolls
+// back. The name must come from the verified config, never from the error.
+func (a *App) activationFailure(pid int, generation string, m manifest) error {
+	raw, err := store.Read(filepath.Join(a.Home, "tun-status.json"))
+	var f tunFailure
+	if err != nil || json.Unmarshal(raw, &f) != nil || pid <= 1 || f.PID != pid || f.Generation != generation {
+		return nil
+	}
+	if f.Reason == "diagnostic.tun.deviceConflict" {
+		if data, err := a.readGenerationConfig(generation, m.SHA); err == nil {
+			if cfg, err := mihomo.ReadTUNConfig(data); err == nil && mihomo.ValidDevice(cfg.Device) {
+				return diag.New("diagnostic.tun.deviceConflict", "Network device %q is still present or in use.", cfg.Device)
+			}
+		}
+	}
+	return f.diagnostic()
+}
+
 func (a *App) describeTUN(out *Snapshot, m manifest) {
 	if !out.Installed || !out.Capabilities.TUN.Supported {
 		return
@@ -104,11 +124,7 @@ func (a *App) describeTUN(out *Snapshot, m manifest) {
 	case out.TUNOccupied && m.TUN:
 		err = &tun.OccupiedError{Owner: owner}
 	case m.TUN && out.Service.Active && out.TUNActual != nil && !*out.TUNActual:
-		raw, _ := store.Read(filepath.Join(a.Home, "tun-status.json"))
-		var failure tunFailure
-		if json.Unmarshal(raw, &failure) == nil && failure.PID == out.Service.PID && failure.Generation == out.Generation {
-			err = failure.diagnostic()
-		}
+		err = a.activationFailure(out.Service.PID, out.Generation, m)
 	}
 	if err != nil {
 		out.TUNDiagnostic = err

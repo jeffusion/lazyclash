@@ -501,7 +501,7 @@ func (a *App) replaceCoreLocked(ctx context.Context, newBin, version, asset stri
 			return diag.New("diagnostic.upgrade.restart", "new Mihomo failed to restart; attempting rollback: %w", err)
 		}
 		if m.networkAdmin {
-			if err := a.confirmPermission(ctx, m, allowOccupied); err != nil {
+			if err := a.confirmPermission(ctx, m, tx.New, allowOccupied); err != nil {
 				return diag.New("diagnostic.upgrade.restart", "new Mihomo failed to restart; attempting rollback: %w", err)
 			}
 		} else {

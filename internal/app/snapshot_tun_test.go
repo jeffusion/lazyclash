@@ -107,3 +107,30 @@ func TestColdTUNFailureDoesNotRetainPeerOrControllerText(t *testing.T) {
 		t.Fatal("displayed untrusted text from status file")
 	}
 }
+
+func TestTUNActivationFailureUsesOnlyMatchingVerifiedDevice(t *testing.T) {
+	a, _ := installedApp(t)
+	if err := editProfileOverrides(t, a, "", []byte("tun: {device: TakenByVPN}\n")); err != nil {
+		t.Fatal(err)
+	}
+	m, generation, err := a.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.saveTUNFailure(42, generation, diag.New("diagnostic.tun.deviceConflict", "untrusted-content")); err != nil {
+		t.Fatal(err)
+	}
+	if a.activationFailure(43, generation, m) != nil || a.activationFailure(42, "another", m) != nil {
+		t.Fatal("replayed an unrelated TUN activation failure")
+	}
+	got := a.activationFailure(42, generation, m)
+	var d *diag.Error
+	if !errors.As(got, &d) || d.Code != "diagnostic.tun.deviceConflict" ||
+		!strings.Contains(got.Error(), "TakenByVPN") || strings.Contains(got.Error(), "untrusted") {
+		t.Fatalf("unexpected activation error: %v", got)
+	}
+	m.SHA = "wrong"
+	if err := a.activationFailure(42, generation, m); !errors.As(err, &d) || d.Code != "diagnostic.tun.restoreConflict" {
+		t.Fatalf("trusted unverified config: %v", err)
+	}
+}
