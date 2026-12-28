@@ -84,7 +84,7 @@ func (m *Model) updateProviders(msg tea.Msg) tea.Cmd {
 		if !m.listsStale() && result.Source == frame.Source {
 			switch result.Kind {
 			case providers.Rules:
-				m.rules.Stop()
+				m.rules.ResetRead()
 			case providers.Proxies:
 				refresh = m.requestCoreRefresh()
 			}
@@ -105,6 +105,8 @@ type providerBatch struct {
 	names     []string
 }
 
+func providerUpdateKey(page string) string { return "provider-update:" + page }
+
 func (m *Model) publishProviderSuccess(kind providers.Kind, name string) {
 	n := &m.notification
 	b := &m.providerBatch
@@ -121,7 +123,7 @@ func (m *Model) publishProviderSuccess(kind providers.Kind, name string) {
 	}
 	// One summary per collection kind. A later batch replaces an earlier one
 	// that is still on screen.
-	key := "provider-update:" + string(kind)
+	key := providerUpdateKey(string(kind))
 	index := slices.IndexFunc(n.Items, func(item notice.Item) bool { return item.Key == key })
 	n.Publish(notice.Item{
 		Operation: b.operation, Key: key, Page: string(kind),

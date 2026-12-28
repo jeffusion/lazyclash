@@ -10,6 +10,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/tui/internal/profileview"
+	"github.com/nelvko/lazyclash/internal/tui/pages/rules"
 	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
 )
 
@@ -17,6 +18,21 @@ type coreStatusMsg struct {
 	generation uint64
 	snapshot   app.Snapshot
 	err        error
+}
+
+// Capture the last displayed source before starting the command. A zero
+// source requests rules with the first dashboard, even on another page.
+func (m *Model) dashboardSnapshot() func(context.Context) (app.Snapshot, error) {
+	reader, ok := m.backend.(interface {
+		SnapshotWithInitialRules(context.Context, app.ConfigSource) (app.Snapshot, error)
+	})
+	if !ok {
+		return m.backend.Snapshot
+	}
+	previous := m.snapshot.Source
+	return func(ctx context.Context) (app.Snapshot, error) {
+		return reader.SnapshotWithInitialRules(ctx, previous)
+	}
 }
 
 func (m *Model) stopCoreStatus() {
@@ -53,10 +69,10 @@ func (m *Model) refreshCoreStatus() tea.Cmd {
 	m.runtime.refreshNeeded = false
 	ctx, cancel := context.WithTimeout(m.ctx, stateRefreshTimeout)
 	m.statusCancel = cancel
-	id, backend := m.statusGeneration, m.backend
+	id, read := m.statusGeneration, m.dashboardSnapshot()
 	return func() tea.Msg {
 		defer cancel()
-		s, err := backend.Snapshot(ctx)
+		s, err := read(ctx)
 		return coreStatusMsg{generation: id, snapshot: s, err: err}
 	}
 }
@@ -120,6 +136,8 @@ func (m *Model) hasNewerRuntime(s *app.Snapshot) bool {
 // A full settings/profile read can finish after a newer live ownership check.
 // Merge that newer process observation while keeping the read's profile data.
 func (m *Model) adoptSnapshot(snapshot app.Snapshot) {
+	initialRules := snapshot.InitialRules
+	snapshot.InitialRules = nil
 	wasStale := m.listsStale()
 	obsolete := m.runtime.listsObsolete(&snapshot)
 	if !obsolete {
@@ -175,6 +193,9 @@ func (m *Model) adoptSnapshot(snapshot app.Snapshot) {
 		}
 	}
 	m.reconcileRuntimeLists(obsolete, wasStale)
+	if !m.listsStale() && m.rules.Observe(rules.SourceOf(m.snapshot), initialRules) {
+		m.reconcileRules()
+	}
 	if d := m.profilesUI.Drag; d.Active() && !slices.Equal(d.Order, profileview.IDs(m.snapshot.Profiles)) {
 		m.cancelProfileDrag()
 	}

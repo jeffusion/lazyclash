@@ -36,13 +36,13 @@ type resultMsg struct {
 }
 
 func (m *Model) snapshotCmd(id uint64, ctx context.Context, initial bool) tea.Cmd {
-	backend := m.backend
+	read := m.dashboardSnapshot()
 	var preferencesErr error
 	if initial {
 		preferencesErr = m.initialPreferencesErr
 	}
 	return func() tea.Msg {
-		s, err := backend.Snapshot(ctx)
+		s, err := read(ctx)
 		return resultMsg{id: id, snapshot: s, hasSnapshot: err == nil, snapshotErr: err, err: errors.Join(preferencesErr, err), success: "State refreshed", transient: true}
 	}
 }
@@ -154,7 +154,7 @@ func (m *Model) beginAction(label string, work func(context.Context) resultMsg, 
 	}
 	ctx := m.newJob("action", operations...)
 	id := m.id
-	backend := m.backend
+	read := m.dashboardSnapshot()
 	previousProfile := m.snapshot.Applied
 	m.message = label
 	return tea.Batch(func() tea.Msg {
@@ -169,7 +169,7 @@ func (m *Model) beginAction(label string, work func(context.Context) resultMsg, 
 			// or a full state refresh can hold up the import feedback.
 			return result
 		}
-		result.snapshot, result.snapshotErr = snapshotAfterAction(ctx, backend)
+		result.snapshot, result.snapshotErr = snapshotAfterAction(ctx, read)
 		result.hasSnapshot = result.snapshotErr == nil
 		if result.snapshotErr != nil {
 			result.err = errors.Join(result.err, diag.New("diagnostic.refresh_state", "refresh current state: %w", result.snapshotErr))

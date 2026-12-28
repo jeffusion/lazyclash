@@ -64,6 +64,7 @@ type Snapshot struct {
 	Proxies             map[string]controller.Proxy
 	ProxyMembers        controller.ProxyMembers `json:"-"`
 	Source              ConfigSource            `json:"-"` // Pinned before controller reads. Service may be refreshed separately.
+	InitialRules        *RuleSnapshot           `json:"-"` // Optional first observation for a new controller source.
 	ClientSettings      prefs.ClientSettings    `json:"-"`
 	proxyRevisions      map[proxyScope]proxyRevision
 	proxyDelayPartial   bool
@@ -100,6 +101,17 @@ func (a *App) finishRecheck(r *sourceRecheck) {
 // Reinspect after all controller reads, including failures. A change of
 // source gets one fresh read. A stopped service needs no further HTTP.
 func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
+	return a.snapshot(ctx, nil)
+}
+
+// SnapshotWithInitialRules shares the directory's ownership checks with a
+// first rule read on startup or when the configuration or process changes.
+// Pass the zero source on startup, including when no profile is selected.
+func (a *App) SnapshotWithInitialRules(ctx context.Context, previous ConfigSource) (Snapshot, error) {
+	return a.snapshot(ctx, &previous)
+}
+
+func (a *App) snapshot(ctx context.Context, previous *ConfigSource) (Snapshot, error) {
 	var out Snapshot
 	var read *snapshotObservation
 	var recheck *sourceRecheck
@@ -185,6 +197,7 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 			break
 		}
 		readCtx, stop := snapshotReadContext(ctx, 2*time.Second)
+		client, closeReads := client.ReadSession()
 		query.fetch(readCtx, client)
 		if query.configErr == nil && query.config.TUN {
 			n, err := a.networkFor(query.source.Installation, "", out.TUNIPv4Only)
@@ -193,6 +206,10 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 			}
 			query.routingErr = err
 		}
+		if previous != nil && query.source != *previous && readCtx.Err() == nil {
+			query.prefetchRules(readCtx, client)
+		}
+		closeReads()
 		stop()
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, snapshotReadError(err, snapshotController)
@@ -206,6 +223,7 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 	if terminalPublicationError != nil && out.TerminalProxy.Diagnostic == nil {
 		out.TerminalProxy.Detail = terminalPublicationError.Error()
 	}
+	out.InitialRules = read.initialRules(ctx, out.ServiceObservedAt)
 	return out, nil
 }
 

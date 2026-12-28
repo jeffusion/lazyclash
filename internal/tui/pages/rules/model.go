@@ -35,6 +35,7 @@ type Model struct {
 	Expanded                  string
 	Generation                uint64
 	Active, Pending, Received bool
+	primed                    bool
 	Editing                   bool
 	widget.MatchOptions
 	Err    error
@@ -53,6 +54,12 @@ type ReadResult struct {
 
 // SourceOf identifies the applied profile and process for request validation.
 func SourceOf(s app.Snapshot) Source {
+	// A stopped heartbeat can arrive before the full snapshot drops the
+	// previous process. Its controller identity no longer authorizes a
+	// rule list. Clearing it later must not cause another stopped read.
+	if !s.Service.Active && s.Service.State == "inactive" && s.ServiceError == "" {
+		s.Source = app.ConfigSource{}
+	}
 	return Source{
 		ListSource: corestatus.ListSourceOf(&s), profile: s.Applied, controlSocket: s.ControlSocket,
 		installed: s.Installed, configured: s.ConfigReady, running: s.Service.Active,
@@ -74,18 +81,46 @@ func (m *Model) Stop() {
 func (m *Model) Invalidate() {
 	m.Stop()
 	m.Snapshot, m.Err, m.Received = app.RuleSnapshot{}, nil, false
+	m.primed = false
 	m.list, m.compact = nil, compactRuleRows{}
 }
 
-func (m *Model) Sync(ctx context.Context, source Source, read func(context.Context) (app.RuleSnapshot, error)) tea.Cmd {
+// A newer heartbeat may have replaced the service information since the
+// controller was read. Both identities must still describe the same core.
+func (s Source) confirmed() bool {
+	return s.installed && s.configured && s.running && !s.serviceUnavailable &&
+		s.Config.Installation != "" && s.Generation != "" && s.Config.Generation == s.Generation &&
+		s.PID > 0 && s.Config.PID == s.PID && s.Config.Started == s.Started
+}
+
+// Observe retires old rows even while the page is hidden.
+func (m *Model) Observe(source Source, initial *app.RuleSnapshot) bool {
 	if m.Source != source {
 		m.Invalidate()
 		m.Source = source
 	}
+	if initial == nil || m.Received || m.Pending || !source.confirmed() ||
+		initial.State != "ready" || initial.Rules == nil || initial.Source != source.Config {
+		return false
+	}
+	m.Snapshot, m.Received, m.primed = *initial, true, true
+	return true
+}
+
+func (m *Model) Sync(ctx context.Context, source Source, read func(context.Context) (app.RuleSnapshot, error)) tea.Cmd {
+	m.Observe(source, nil)
 	if m.Active {
 		return nil
 	}
 	m.Active = true
+	// An immediate first visit already has a live read. On a later visit
+	// refresh the counters in the background while showing the known rows.
+	if m.primed {
+		m.primed = false
+		if time.Since(m.Snapshot.ObservedAt) < time.Second {
+			return nil
+		}
+	}
 	return m.read(ctx, read)
 }
 func (m *Model) read(parent context.Context, read func(context.Context) (app.RuleSnapshot, error)) tea.Cmd {
@@ -125,6 +160,7 @@ func (m *Model) Accept(v ReadResult, source Source) (accepted, sourceChanged boo
 }
 func (m *Model) ResetRead() {
 	m.Stop()
+	m.primed = false
 	if m.Snapshot.State != "ready" {
 		m.Received = false
 	}

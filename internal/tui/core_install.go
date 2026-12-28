@@ -180,7 +180,7 @@ func (m *Model) runCoreInstall(operation ...notificationOperation) tea.Cmd {
 		finalProgress := latest
 		latestMu.Unlock()
 		installCommitted := !upgrading && err == nil
-		s, se := snapshotAfterAction(ctx, backend)
+		s, se := snapshotAfterAction(ctx, backend.Snapshot)
 		if se != nil && !upgrading {
 			err = errors.Join(err, diag.New("diagnostic.wizard_refresh", "refresh dashboard: %w", se))
 		}

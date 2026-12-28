@@ -58,6 +58,7 @@ func (m *Model) startProfileCheck(id string, saved *app.ProfileSaveResult, op no
 	check := &profileCheck{id: id, operation: op, generation: m.statusGeneration, ctx: ctx, cancel: cancel, progress: progress}
 	m.profileChecks[id] = check
 	parent, backend, previous := m.ctx, m.backend, m.snapshot.Applied
+	snapshot := m.dashboardSnapshot()
 	work := func() tea.Msg {
 		result := resultMsg{completedImport: saved, previousProfile: previous}
 		check.run.Do(func() {
@@ -71,7 +72,7 @@ func (m *Model) startProfileCheck(id string, saved *app.ProfileSaveResult, op no
 			// outcome, but do not keep the application alive when it exits.
 			read, stop := context.WithTimeout(parent, stateRefreshTimeout)
 			defer stop()
-			result.snapshot, result.snapshotErr = backend.Snapshot(read)
+			result.snapshot, result.snapshotErr = snapshot(read)
 			result.hasSnapshot = result.snapshotErr == nil
 		})
 		return profileCheckDone{check: check, resultMsg: result}

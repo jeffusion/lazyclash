@@ -41,9 +41,19 @@ func (m *Model) rulesVisible() bool {
 	return m.page == "rules" && !m.providersOpen && !m.busy && !m.quitting && !m.network.Open && !m.wizard.Open && !m.downloads.Open && m.form == "" && m.ctx.Err() == nil
 }
 
+// A failed status read can leave the last inactive observation in the
+// snapshot. It provides no process to read from, even on manual retry.
+func (m *Model) rulesNeedServiceStatus() bool {
+	return !m.snapshot.Service.Active && m.snapshot.ServiceError != ""
+}
+
 func (m *Model) syncRules() tea.Cmd {
 	if m.listsStale() || !m.rulesVisible() {
 		m.rules.Stop()
+		return nil
+	}
+	if m.rulesNeedServiceStatus() {
+		m.rules.Invalidate()
 		return nil
 	}
 	return m.rules.Sync(m.ctx, rules.SourceOf(m.snapshot), m.backend.Rules)
@@ -94,6 +104,15 @@ func (m *Model) applyRuleAction(action rules.Action) tea.Cmd {
 	case action.Retry:
 		if m.listsStale() {
 			return m.activate("snapshot.retry")
+		}
+		// A stopped process has no live rules. Check for a restart first,
+		// unless the user is retrying an explicit page read error.
+		ruleError := m.rules.Err != nil || m.rules.Snapshot.Error != ""
+		if m.rulesNeedServiceStatus() || m.coreListIdle() && !ruleError {
+			if m.statusCancel != nil {
+				return nil
+			}
+			return m.refreshCoreStatus()
 		}
 		m.rules.ResetRead()
 		return m.syncRules()
