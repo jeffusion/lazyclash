@@ -143,7 +143,7 @@ func (m Inspector) Render(base string, width, height int) (string, []layout.Regi
 	v.SetHeight(h - 6)
 	v.SetContentLines(document)
 	button := func(id, label string, kind widget.ButtonKind) widget.ButtonSpec {
-		return widget.ButtonSpec{ID: id, Label: label, Options: widget.ButtonOptions{Kind: kind, Surface: theme.Panel, Compact: true,
+		return widget.ButtonSpec{ID: id, Label: label, Options: widget.ButtonOptions{Decorations: m.Decorations, Kind: kind, Surface: theme.Panel, Compact: true,
 			Focused: m.KeyboardFocus() == id, Hovered: m.Hover == id, Plain: m.Plain}}
 	}
 	back := button("conn.back", m.Icons.Glyph(widget.IconClose), widget.ButtonIcon)

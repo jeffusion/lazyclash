@@ -320,6 +320,7 @@ func (p Model) FloatingHeight(maxHeight int) int {
 // Frame carries the shell inputs for one interaction. Model keeps the local
 // search and requests, while the caller applies changes to focus and visibility.
 type Frame struct {
+	Decorations  *widget.Decorations
 	Icons        widget.Icons
 	PointerFocus widget.PointerFocus
 	*Model

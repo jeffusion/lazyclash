@@ -40,6 +40,7 @@ func NetworkCard(o Options, width int) Card {
 			label, control, toggleID = network.TUNLabel(), network.TUNStatus(), "tun.toggle"
 		}
 		if toggleID != "" {
+			control.Icons, control.Decorations = o.Icons, o.Decorations
 			control.Toggle.Disabled = control.Toggle.Disabled || !enabled
 			note, noteColor := control.Summary()
 			rows = append(rows, settingsRow{

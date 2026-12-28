@@ -87,7 +87,8 @@ func (v View) ExpandLabel() string {
 func (v View) paintTabs(surface widget.Surface, x, y, width, height int) []layout.Region {
 	c := v.Workspace
 	tabs := widget.Tabs{
-		Selected: PreviewPrefix + c.PreviewTab, PointerFocus: v.PointerFocus, Focused: c.Page.Focus, Hovered: v.Hover,
+		Decorations: v.Decorations,
+		Selected:    PreviewPrefix + c.PreviewTab, PointerFocus: v.PointerFocus, Focused: c.Page.Focus, Hovered: v.Hover,
 		Variant: widget.LineTabs, Surface: theme.ModalBackground,
 		Plain: v.Plain, Gap: 2,
 	}

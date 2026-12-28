@@ -15,14 +15,15 @@ import (
 // A wide terminal can display the form and the actual host information
 // side by side. Only the left column contains keyboard controls.
 func (d *builder) buildWide(width int) {
-	const inset, gap = 3, 2
+	const inset = 3
 	// Keep the longest English phase and the elapsed clock together.
 	// At the breakpoint, the help column yields space before the controls do.
 	const minForm = 64 + 2*inset
-	d.Panel.W = min(152, max(minForm+gap+34, width-2*(width/20)))
+	d.Panel.W = min(152, max(minForm+panelGap+34, width-2*(width/20)))
 	d.Panel.X = (width - d.Panel.W) / 2
-	side := min(46, d.Panel.W*3/8, d.Panel.W-minForm-gap)
-	main := d.Panel.W - side - gap
+	side := min(46, d.Panel.W*3/8, d.Panel.W-minForm-panelGap)
+	d.sideWidth = side
+	main := d.Panel.W - side - panelGap
 	d.width = main - 2*inset
 	d.wideRows = 15
 	d.Blank()
@@ -42,7 +43,7 @@ func (d *builder) buildWide(width int) {
 	d.offsetControls(d.Panel.X+inset, 1)
 	right := d.sidePanel(side, len(left), inset)
 	for i, line := range left {
-		left[i] = line + strings.Repeat(" ", gap) + right[i]
+		left[i] = line + strings.Repeat(" ", panelGap) + right[i]
 	}
 	d.Lines = left
 	d.Panel.H = len(left)

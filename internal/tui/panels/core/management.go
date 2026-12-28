@@ -69,7 +69,7 @@ func (v View) management(d modal.Document) (modal.Document, []modal.Action, stri
 	}
 	if d.Busy {
 		d.Blank()
-		d.Line(v.Spinner + " " + d.Locale.T("core_update.checking"))
+		d.Working(v.Spinner, d.Locale.T("core_update.checking"))
 		return d, []modal.Action{{ID: "cancel", Label: d.Locale.T("wizard.cancel")}}, title
 	}
 	checkLabel := "core_update.check"
@@ -96,7 +96,7 @@ func (v View) maintenanceActions(d *modal.Document) {
 		v.Model.Focus = "back"
 	}
 	buttonSpec := func(id, label string, kind widget.ButtonKind, focus string) widget.ButtonSpec {
-		return widget.ModalFooterButton(id, label, widget.ButtonOptions{Kind: kind,
+		return widget.ModalFooterButton(id, label, widget.ButtonOptions{Decorations: d.Decorations, Kind: kind,
 			Focused: d.Pointer.Keyboard(focus) == id, Hovered: d.Hover == id, Plain: d.Plain})
 	}
 	manual := buttonSpec("manual-install", d.Locale.T("wizard.manual_install"), widget.ButtonSecondary, v.Model.Focus)
@@ -183,7 +183,7 @@ func (v View) replacementReview(d modal.Document) (modal.Document, []modal.Actio
 		v.reinstallRow(&d, d.Locale.T("wizard.reinstall_same_version"))
 	}
 	if d.Busy {
-		d.Line(v.Spinner + " " + d.Locale.T("wizard.preflight.checking"))
+		d.Working(v.Spinner, d.Locale.T("wizard.preflight.checking"))
 		return d, buttons, title
 	}
 	if d.Disabled == nil || !d.Disabled("install") {
