@@ -596,6 +596,7 @@
   "diagnostic.release.trust": "无法核实 Mihomo 官方版本，请检查能否通过 HTTPS 直接访问 GitHub 发布 API。",
   "diagnostic.release.digest": "Mihomo 与官方 SHA-256 摘要不符，请重新下载。",
   "diagnostic.tun.dns": "虚拟网卡无法使用 Mihomo DNS，%w",
+  "diagnostic.tun.networkNamespace": "无法核实 Mihomo 所在的网络命名空间。请在与服务相同的网络命名空间内管理虚拟网卡。",
   "diagnostic.tun.pidNamespace": "当前 PID 命名空间无法核实虚拟网卡归属。请检查原实例后重试。",
   "diagnostic.tun.reserved": "%s 正在切换虚拟网卡，请等待操作完成。",
   "diagnostic.tun.occupied": "%s 正在使用虚拟网卡（%s，%s）。请先在该实例中关闭虚拟网卡。",

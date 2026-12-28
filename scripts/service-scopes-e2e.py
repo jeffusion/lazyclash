@@ -283,6 +283,29 @@ def check_foreign_rule(instance):
         run([*ip, "delete", *selector])
 
 
+def check_network_namespace(user):
+    # The same login can reach its systemd bus and filesystem Unix sockets
+    # across network namespaces. It must never close the original listener
+    # while holding an unrelated namespace's operation lock.
+    private = ["sudo", "-n", "unshare", "--net", "--"]
+    if run([*private, "true"], success=None).returncode:
+        print("Separate network namespace unavailable in this VM", flush=True)
+        return
+    before = user.status()
+    assert before["TUNActual"] and not user.root
+    uid = os.getuid()
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    command = [*private, "sudo", "-n", "-u", f"#{uid}", "env",
+               f"HOME={Path.home()}", f"XDG_RUNTIME_DIR={runtime}",
+               f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"]
+    rejected = run([*command, *user.fixture, "tun", "off"], success=False)
+    assert b"network namespace" in rejected.stderr, "Expected a namespace refusal before changing TUN"
+    after = user.status()
+    assert after["TUNActual"] and after["Generation"] == before["Generation"]
+    assert after["TUNOwner"] == before["TUNOwner"]
+    print("A different network namespace could not disable the authorized user service's TUN", flush=True)
+
+
 def check_live_tun_observation(instance):
     before = instance.status()
     assert before["TUNActual"]
@@ -866,6 +889,7 @@ def run_scopes(args, work, binary):
             assert not instance.status()["TUN"], "Subscription bypassed the saved switch"
         grant_in_tui(user, module.Terminal, work)
         check_tun_family(user, fixture, dns, has_ipv6)
+        check_network_namespace(user)
         check_live_tun_observation(user)
         check_profile_address_family(user, fixture, dns, has_ipv6)
         user.use_case("tun", "off")

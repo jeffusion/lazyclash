@@ -10,7 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/nelvko/lazyclash/internal/diag"
-	"github.com/nelvko/lazyclash/internal/process"
 )
 
 const admin = uint64(1 << unix.CAP_NET_ADMIN)
@@ -93,17 +92,5 @@ func VerifyProcess(pid, uid int, authorized bool) error {
 		(values["CapAmb"]|values["CapInh"])&^want != 0 {
 		return diag.New("diagnostic.tun.processPermission", "Mihomo process capabilities changed. Check CAP_NET_ADMIN, the service bounding set and nosuid.")
 	}
-	// Linux can hide /proc/PID/ns after a file-capability exec. In that case
-	// the peer checks and inspection of network resources remain mandatory.
-	ns, err := process.NamespaceID(pid, process.NetworkNamespace)
-	if err != nil && !errors.Is(err, os.ErrPermission) {
-		return err
-	}
-	if err == nil {
-		self, err := process.NamespaceID(0, process.NetworkNamespace)
-		if err != nil || ns != self {
-			return errors.New("Mihomo is in another network namespace")
-		}
-	}
-	return nil
+	return VerifyNamespace(pid)
 }

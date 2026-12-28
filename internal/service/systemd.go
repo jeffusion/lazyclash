@@ -14,6 +14,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/service/internal/syscmd"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
@@ -337,6 +338,17 @@ func (s *Systemd) parseProcess(ctx context.Context, name string, version int, ou
 		status.State = "not-found"
 	}
 	status.Active = status.State == "active"
+	// The user bus can reach a service outside the caller's network
+	// namespace. Reject that observation before a configuration transaction
+	// treats an active listener in another namespace as a dormant policy.
+	if status.Active && s.Home != "" {
+		record, _ := ReadInstance(filepath.Join(s.Home, "installation"))
+		if record.Network {
+			if err := tun.VerifyNamespace(status.PID); err != nil {
+				return Status{}, err
+			}
+		}
+	}
 	// ExecMain* can describe the last run even after exit. Only associate its
 	// timestamp with an active, matching current MainPID.
 	mainPID, _ := strconv.Atoi(systemdProperty(out, "ExecMainPID"))

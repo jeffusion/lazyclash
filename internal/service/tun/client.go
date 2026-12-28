@@ -10,6 +10,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
+	"github.com/nelvko/lazyclash/internal/process"
 )
 
 const (
@@ -17,6 +18,16 @@ const (
 	Active    = "active"
 	Closing   = "closing"
 )
+
+// VerifyNamespace binds the managed core to the namespace used for the
+// operation lock, ownership records and network observations. A pathname
+// Unix socket can be reached across network namespace boundaries.
+func VerifyNamespace(pid int) error {
+	if pid <= 1 || !process.SharesNetworkNamespace(pid) {
+		return diag.New("diagnostic.tun.networkNamespace", "Cannot verify the Mihomo network namespace. Manage TUN from the same network namespace as the service.")
+	}
+	return nil
+}
 
 // Owner is coordination data, not a credential. In particular it is never
 // used to select a process to signal, an executable, or a privileged path.

@@ -12,6 +12,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
 	"github.com/nelvko/lazyclash/internal/process"
 	"github.com/nelvko/lazyclash/internal/service"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 )
 
 func (a *App) requireService() error {
@@ -109,6 +110,9 @@ func (a *App) controllerClient(m manifest, pid int) controller.Client {
 			}
 			if expected <= 0 || !a.matchesPeer(conn, expected) {
 				return diag.New("diagnostic.api.socketPeer", "the Mihomo control socket is not served by the managed process")
+			}
+			if m.networkAdmin {
+				return tun.VerifyNamespace(expected)
 			}
 			return nil
 		},
