@@ -25,6 +25,7 @@ const (
 )
 
 const (
+	IconsAuto  = "auto"
 	IconsBasic = "basic"
 	IconsNerd  = "nerd"
 )
@@ -98,7 +99,7 @@ type Values struct {
 }
 
 func defaults() Values {
-	return Values{Network: download.Config{Method: download.MethodDirect}, Theme: ThemeDark, IconStyle: IconsBasic, StartPage: StartPageOverview}
+	return Values{Network: download.Config{Method: download.MethodDirect}, Theme: ThemeDark, IconStyle: IconsAuto, StartPage: StartPageOverview}
 }
 
 // ReadAppearance reads only display preferences so help and About work without
@@ -134,7 +135,7 @@ func Read(dir string) (Values, []byte, error) {
 		p.Theme = ThemeDark
 	}
 	if !ValidIconStyle(p.IconStyle) {
-		p.IconStyle = IconsBasic
+		p.IconStyle = IconsAuto
 	}
 	if !slices.Contains(StartPages(), p.StartPage) {
 		p.StartPage = StartPageOverview
@@ -239,7 +240,7 @@ func update(ctx context.Context, dir string, edit func(p *Values, exists bool) (
 }
 
 func ValidIconStyle(style string) bool {
-	return style == IconsBasic || style == IconsNerd
+	return style == IconsAuto || style == IconsBasic || style == IconsNerd
 }
 
 func ValidTheme(theme string) bool {

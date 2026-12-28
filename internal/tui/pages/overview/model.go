@@ -48,7 +48,7 @@ type View struct {
 	Busy, Dim, PlainButtons, Monochrome, StateUnavailable, Tooltips       bool
 	probeSpinnerFrame                                                     string
 	overviewCardHeight                                                    int
-	compactSummary, collectDisabledSwitches                               bool
+	compactSummary                                                        bool
 }
 
 func (m Model) View(o View, probeFrame string) View {

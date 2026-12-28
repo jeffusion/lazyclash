@@ -313,7 +313,7 @@ func TestSidebarLabelsStayCenteredAcrossStatesAndColorProfiles(t *testing.T) {
 							assertRegions(t, targets, o.Width, o.Height)
 							width := min(frame.SidebarWidth, o.Width)
 							label := layout.Crop(pageTitle(page, o.Locale), max(1, width-6))
-							left := (width - ansi.StringWidth(label)) / 2
+							left := (width - ansi.StringWidth(label) + 1) / 2
 							for _, hit := range targets {
 								if hit.ID != "nav."+page {
 									continue

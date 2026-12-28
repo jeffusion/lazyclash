@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,20 +43,16 @@ func TestSwitchGlyphEnvironment(t *testing.T) {
 		{"no color", tea.EnvMsg{"TERM=xterm-ghostty", "LAZYCLASH_SWITCH_STYLE=capsule", "NO_COLOR=0"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g, cmd := detectSwitchGlyphs(tc.env)
-			if (cmd != nil) != tc.probe || g.capsule() != tc.capsule {
-				t.Fatalf("state %+v, queried=%v, want capsule=%v, query=%v", g, cmd != nil, tc.capsule, tc.probe)
-			}
-			if cmd != nil {
-				const probe = "\x1b]7771;?;57526;57524\x1b\\\x1b_25a1;s\x1b\\\x1b[c"
-				if got := cmd(); got != (tea.RawMsg{Msg: probe}) {
-					t.Fatalf("initial probe = %#v", got)
-				}
+			var m Model
+			queries := startupQueries(m.updateTerminalCapabilities(tc.env))
+			queried := slices.Contains(queries, tea.Msg(tea.RawMsg{Msg: switchGlyphProbe}))
+			if queried != tc.probe || m.capabilities.CapsuleGlyphs() != tc.capsule {
+				t.Fatalf("state %+v, queried=%v, want capsule=%v, query=%v", m.capabilities, queried, tc.capsule, tc.probe)
 			}
 			// A missing half must override any built-in or inferred renderer.
-			g.update(uv.UnknownOscEvent("\x1b]7771;!;57526;\x07"))
-			if g.capsule() != (tc.capsule && !tc.probe) {
-				t.Fatalf("unexpected response to missing glyph: %+v", g)
+			m.capabilities.Update(uv.UnknownOscEvent("\x1b]7771;!;57526;\x07"))
+			if m.capabilities.CapsuleGlyphs() != (tc.capsule && !tc.probe) {
+				t.Fatalf("unexpected response to missing glyph: %+v", m.capabilities)
 			}
 		})
 	}
@@ -88,19 +85,20 @@ func TestSwitchGlyphQueries(t *testing.T) {
 		{"APC extension", []tea.Msg{support, uv.UnknownApcEvent("\x1b_25a1;q;cp=e0b4;status=future,system\x1b\\"), left}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g, _ := detectSwitchGlyphs(tea.EnvMsg{"TERM=xterm-256color", "TERM_PROGRAM=FutureTerm"})
+			var m Model
+			m.updateTerminalCapabilities(tea.EnvMsg{"TERM=xterm-256color", "TERM_PROGRAM=FutureTerm"})
 			for i, msg := range tc.replies {
-				next := g.update(msg)
+				next := m.capabilities.Update(msg)
 				if msg == support && i == 0 {
 					if next == nil || next() != (tea.RawMsg{Msg: "\x1b_25a1;q;cp=e0b6\x1b\\\x1b_25a1;q;cp=e0b4\x1b\\"}) {
-						t.Fatal("expected coverage query for both semicircles")
+						t.Fatal("expected coverage query for only the two switch semicircles")
 					}
 				} else if next != nil {
 					t.Fatalf("unexpected follow-up query after %#v", tc.replies[:i+1])
 				}
 			}
-			if g.capsule() != tc.want {
-				t.Fatalf("after %#v: %+v, want capsule=%v", tc.replies, g, tc.want)
+			if m.capabilities.CapsuleGlyphs() != tc.want {
+				t.Fatalf("after %#v: %+v, want capsule=%v", tc.replies, m.capabilities, tc.want)
 			}
 		})
 	}

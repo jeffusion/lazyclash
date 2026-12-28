@@ -15,14 +15,17 @@ import (
 const iconPreviewForm = "icon-preview"
 
 func (m *Model) currentIconStyle() string {
-	return cmp.Or(m.iconOverride, m.iconStyle, prefs.IconsBasic)
+	return cmp.Or(m.iconOverride, m.iconStyle, prefs.IconsAuto)
 }
 
 func (m *Model) icons() widget.Icons {
 	switch m.currentIconStyle() {
 	case prefs.IconsNerd:
 		return widget.NerdIcons
-
+	case prefs.IconsAuto:
+		if !m.lowColor() && m.capabilities.CanRenderImages() && widget.CanDrawIcons(m.capabilities.CellSize()) {
+			return widget.GraphicIcons
+		}
 	}
 	return widget.BasicIcons
 }

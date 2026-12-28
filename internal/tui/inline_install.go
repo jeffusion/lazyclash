@@ -239,7 +239,9 @@ func (m *Model) inlineField(id string) *textinput.Model {
 }
 
 func (m *Model) inlineInstallCompact() bool {
-	g := m.viewport()
+	// Setup has no list toolbar. Keep cursor measurement independent of
+	// page frames that retain pointers into the model.
+	g := dashboardGeometry(m.baseLayoutOptions())
 	return core.CompactSetup(g.Width, m.width, g.Height)
 }
 
@@ -596,7 +598,7 @@ func (m *Model) inlineInstallCard(o dashboardOptions, width int) core.InstallCar
 	guided := m.installGuideAvailable(o, g)
 	v := core.SetupView{
 		SetupStatus: m.installStatus(), Model: w, Now: o.Now,
-		Controls: widget.ControlState{Focus: m.focus, PointerFocus: m.pagePointer, Hover: m.hover, Plain: o.PlainButtons, Dim: o.Dim, Surface: theme.Panel},
+		Controls: widget.ControlState{Decorations: m.decorations, Focus: m.focus, PointerFocus: m.pagePointer, Hover: m.hover, Plain: o.PlainButtons, Dim: o.Dim, Surface: theme.Panel},
 		Status:   status, StatusColor: color, Busy: m.busy,
 		Compact: core.CompactSetup(width, m.width, g.Height),
 		Guided:  guided && w.ShowSummary(),
@@ -614,7 +616,7 @@ func (m *Model) inlineInstallCard(o dashboardOptions, width int) core.InstallCar
 			v.Status = "○ " + m.tr("dashboard.status.notInstalled")
 		}
 		if m.busy && (m.job == "resolve" || m.job == "prepare") {
-			v.Preparing = o.Spinner + " " + layout.Clean(m.message)
+			v.Preparing = o.decorations.Spinner(o.Spinner+" ", theme.Accent) + layout.Clean(m.message)
 		}
 	case core.Confirm:
 		v.CanInstall = !v.Compact && !m.installPlatformUnavailable() && m.installReady()

@@ -371,22 +371,8 @@ func TestInstallFlowPTYFixture(t *testing.T) {
 		initial.Service.State = "unsupported"
 	}
 	b.observation.Store(&initial)
-	// The PTY driver acknowledges each capture after the frame settles.
 	waitForCapture := func(ctx context.Context, stage string) error {
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if _, err := os.Stat(report + "." + stage); err == nil {
-				return nil
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-ticker.C:
-			}
-		}
+		return waitForPTYCapture(ctx, report+"."+stage)
 	}
 	if scenario == "result-sync" {
 		b.reread = func(ctx context.Context, snap app.Snapshot) (app.Snapshot, error) {

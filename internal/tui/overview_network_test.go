@@ -275,14 +275,19 @@ func TestNetworkDisabledSwitchesKeepGrayThumbWithoutAcceptingInput(t *testing.T)
 	m.layout()
 	m, _ = update(m, tea.EnvMsg{"TERM=xterm-ghostty"})
 	m, _ = update(m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 12, CellHeight: 24})
-	tracks := m.switchMotion.locked
+	var tracks []layout.Region
+	for _, sw := range m.painted.Switches {
+		if sw.Disabled {
+			tracks = append(tracks, layout.Region{X: sw.X, Y: sw.Y, W: 4, H: 1})
+		}
+	}
 	if len(tracks) != 3 {
 		t.Fatalf("want three disabled switches, got %+v", tracks)
 	}
 	images := m.View().Images
 	for i, id := range []string{"terminal.toggle", "system.toggle", "tun.toggle"} {
 		hit := tracks[i]
-		if hasAction(m.targets, id) || hit.ID != "" || hit.X != tracks[0].X {
+		if hasAction(m.targets, id) || hit.X != tracks[0].X {
 			t.Fatalf("%s should be aligned but not interactive: %+v", id, hit)
 		}
 		pos := 0.0

@@ -27,7 +27,7 @@ func update(m Model, msg tea.Msg, rest ...tea.Msg) (Model, tea.Cmd) {
 	for _, msg := range rest {
 		next, cmd = next.Update(msg)
 	}
-	return next.(Model), cmd
+	return *next.(*Model), cmd
 }
 
 func shiftTab() tea.KeyPressMsg       { return tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift} }

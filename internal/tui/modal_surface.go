@@ -14,6 +14,17 @@ func (m *Model) dashboardDimmed() bool {
 	return m.feedbackDialogOpen() || m.providersOpen || (m.page == "connections" && m.connections.Confirming)
 }
 
+// In graphics mode the compositor shades text and images together, after
+// measuring the undimmed controls. Keep the original text-only fallback.
+func (m *Model) dimPageControls() bool {
+	return m.dashboardDimmed() && m.decorations == nil
+}
+
+func (m *Model) showsBackdrop() bool {
+	d := m.dialogBounds
+	return d.W > 0 && d.H > 0 && (d.W < m.width || d.H < m.modalHeight())
+}
+
 // Clipping half of a wide character leaves a plain space. Give it the same
 // background as the layer beneath the dialog when the final view is painted.
 func (m *Model) canvasBackground() string {
@@ -46,6 +57,9 @@ func (m *Model) newModalSurface(width, height int) widget.Surface {
 
 // coverDialog records the area a dialog occupies in the current frame.
 func (m *Model) coverDialog(bounds layout.Region) {
+	if bounds.W <= 0 || bounds.H <= 0 {
+		return
+	}
 	if m.dialogBounds.W == 0 || m.dialogBounds.H == 0 {
 		m.dialogBounds = bounds
 		return
@@ -72,7 +86,7 @@ func (m *Model) modalRows() modal.Rows {
 	return modal.Rows{
 		Icons: m.icons(), Hover: m.hover, Plain: m.lowColor(),
 		Inactive:    m.busy || m.quitting || m.network.Access.BindMenu.Open,
-		SwitchStyle: widget.SwitchOptions{Capsule: m.switchGlyphs.capsule(), Plain: m.plainSwitch()},
+		SwitchStyle: widget.SwitchOptions{Decorations: m.decorations, Capsule: m.capabilities.CapsuleGlyphs(), Plain: m.plainSwitch()},
 		Position:    m.switchMotion.position,
 	}
 }

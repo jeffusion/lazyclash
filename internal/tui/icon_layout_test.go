@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,43 +25,37 @@ func TestIconSidebarColumns(t *testing.T) {
 	for _, lang := range []string{i18n.English, i18n.Chinese} {
 		for _, width := range []int{160, 80, 20, 19, 16, 13, 12} {
 			o := dashboardOptions{Width: width, Height: 45, Locale: i18n.New(lang), Page: "profiles", Focus: "nav.connections", SidebarOpen: width < 100}
-			base := drawSidebar(make([]string, o.Height), o, o.SidebarOpen)
-			o.Icons = widget.NerdIcons
-			rows := make([]string, o.Height)
-			hits := drawSidebar(rows, o, o.SidebarOpen)
-			column := -1
-			for _, page := range prefs.StartPages() {
-				id := "nav." + page
-				before := findTarget(t, Model{targets: base}, id)
-				after := findTarget(t, Model{targets: hits}, id)
-				if before != after {
-					t.Fatalf("%s navigation target moved: %+v -> %+v", page, before, after)
+			plain, base := sidebarLines(o, o.SidebarOpen)
+			for _, icons := range []widget.Icons{widget.NerdIcons, widget.GraphicIcons} {
+				o.Icons = icons
+				rows, hits := sidebarLines(o, o.SidebarOpen)
+				if !slices.Equal(base, hits) {
+					t.Fatalf("%s/%d: icons moved sidebar targets: %+v -> %+v", lang, width, base, hits)
 				}
-				line := ansi.Strip(ansi.Cut(rows[after.Y+after.H/2], after.X, after.X+after.W))
-				icon := o.Icons.Page(page, page == o.Page)
-				if icon == "" {
-					t.Fatalf("missing navigation icon for %s", page)
-				}
-				if (lang == i18n.English && width < 20) || width < 13 {
-					if strings.Contains(line, icon) {
-						t.Fatalf("narrow sidebar kept an icon at the expense of the title: %q", line)
+				for _, page := range prefs.StartPages() {
+					id := "nav." + page
+					hit := findTarget(t, Model{targets: hits}, id)
+					y := hit.Y + hit.H/2
+					line, baseline := ansi.Strip(rows[y]), ansi.Strip(plain[y])
+					title := layout.Crop(pageTitle(page, o.Locale), width-6)
+					start := (ansi.StringWidth(line) - ansi.StringWidth(title) + 1) / 2
+					end := start + ansi.StringWidth(title)
+					if ansi.Cut(line, start, end) != title || ansi.Cut(baseline, start, end) != title {
+						t.Fatalf("%s/%d: %q should stay centered with and without icons: %q / %q", lang, width, title, line, baseline)
 					}
-					if width-6 >= ansi.StringWidth(pageTitle(page, o.Locale)) && !strings.Contains(line, pageTitle(page, o.Locale)) {
-						t.Fatalf("narrow sidebar dropped a title that fits: %q", line)
+					if (lang == i18n.English && width < 20) || width < 13 {
+						if line != baseline {
+							t.Fatalf("narrow sidebar kept an icon: %q", line)
+						}
+						continue
 					}
-					continue
-				}
-				at := strings.Index(line, icon+"  "+pageTitle(page, o.Locale))
-				if at < 0 {
-					t.Fatalf("unpaired icon or title for %s: %q", page, line)
-				}
-				x := ansi.StringWidth(line[:at])
-				if column != -1 && column != x {
-					t.Fatalf("misaligned %s: %d, want %d", page, x, column)
-				}
-				column = x
-				if strings.Contains(line, widget.IconFocus) != (o.Focus == id) {
-					t.Fatalf("incorrect focus marker: %q", line)
+					prefix := icons.PagePrefix(nil, page, page == o.Page, "")
+					if prefix == "" || ansi.Cut(line, 2, 5) != prefix {
+						t.Fatalf("%s/%d: expected fixed icon and gap %q in %q", lang, width, prefix, line)
+					}
+					if (ansi.Cut(line, 1, 2) == widget.IconFocus) != (o.Focus == id) {
+						t.Fatalf("incorrect focus marker: %q", line)
+					}
 				}
 			}
 		}

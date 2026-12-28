@@ -11,8 +11,10 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/tui/internal/notice"
+	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/about"
+	"github.com/nelvko/lazyclash/internal/tui/pages/connections"
 	"github.com/nelvko/lazyclash/internal/tui/pages/logs"
 	"github.com/nelvko/lazyclash/internal/tui/pages/overview"
 	"github.com/nelvko/lazyclash/internal/tui/pages/profiles"
@@ -31,10 +33,69 @@ type preferenceSaved interface {
 	applyPreference(*Model) tea.Cmd
 }
 
+// Each event gets a fresh snapshot, so a command can keep reading the old one.
+// Returning its address avoids copying all the page controls a second time
+// into the tea.Model interface on every mouse movement and terminal reply.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := m.dispatch(msg)
+	return &m, cmd
+}
+
+func (m *Model) quittingSelection() bool {
+	return m.quitting && m.busy && m.notification.operation.nodeReadback != nil && !m.keyHints.pending
+}
+
+func (m *Model) dispatch(msg tea.Msg) tea.Cmd {
+	// Quit is an asynchronous command. The release of q, a heartbeat or
+	// a queued pointer event can still arrive first and flush an entire
+	// unseen screen. Leave input draining to the terminal filter. A job
+	// or preference save that is still shutting down must keep updating.
+	if m.quitting && !m.busy && !m.keyHints.pending {
+		return nil
+	}
+	if m.quittingSelection() {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.KeyReleaseMsg, tea.MouseMsg, tea.PasteMsg:
+			return nil
+		}
+	}
+	// Ordinary key releases do not change the dashboard. Keep pending
+	// wheel frames and clipboard requests intact. About owns its input,
+	// and unpublished feedback still needs the normal reconciliation.
+	if _, released := msg.(tea.KeyReleaseMsg); released && m.about == nil && !m.ctrlQuit.waiting &&
+		m.notificationSource() == m.notification.source {
+		return m.syncNotificationTimers(time.Now())
+	}
+	if tick, ok := msg.(controlTick); ok {
+		if tick.due.IsZero() || tick.due != m.controlMotion.due {
+			return nil
+		}
+		return m.controlMotion.next(tick.at)
+	}
+	// Navigation and the ensuing paint share one list, including on early
+	// returns. A later event may reuse the same backing array and timestamp.
+	if m.page == "connections" {
+		m.connections.Frame = &connections.Frame{}
+	}
+	previous, page, form, layer, hover := m.painted, m.page, m.form, m.inputLayer(), m.hover
+	cmd := m.update(msg)
+	m.connections.Frame = nil
+	sameLayer := m.page == page && m.form == form && m.inputLayer() == layer
+	if feedback := m.syncControlMotion(msg, previous, sameLayer, m.hover != hover); feedback != nil {
+		cmd = tea.Batch(cmd, feedback)
+	}
+	return cmd
+}
+
+func (m *Model) update(msg tea.Msg) tea.Cmd {
+	// The release belongs to the click that started saving. All other
+	// updates, including resizes and cancellation, can publish a new view.
+	if _, released := msg.(tea.MouseReleaseMsg); !released {
+		m.setupLanguageFrame = nil
+	}
 	if _, tick := msg.(about.Tick); tick || m.about != nil {
 		if handled, cmd := m.updateAbout(msg); handled {
-			return m, cmd
+			return cmd
 		}
 	}
 	if m.arrival.phase == arrivalPending {
@@ -44,28 +105,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if tick, ok := msg.(profileCheckTick); ok {
-		cmd := m.tickProfileChecks(tick)
-		return m, cmd
+		return m.tickProfileChecks(tick)
 	}
 	if tick, ok := msg.(switchTick); ok {
-		cmd := m.advanceSwitchMotion(tick)
-		return m, cmd
+		return m.advanceSwitchMotion(tick)
 	}
 	if batch, ok := msg.(runtimeResultMsg); ok && m.backgroundLogBatch(batch) {
 		next := m.acceptRuntime(batch)
-		return m, tea.Batch(next, m.syncNotificationTimers(time.Now()))
+		return tea.Batch(next, m.syncNotificationTimers(time.Now()))
 	}
 	m.profileDialogs.detachEditors()
 	// Handle Ctrl+C before ordinary input can end a selection or a pending paste.
 	if key, ok := msg.(tea.KeyPressMsg); ok && key.String() == "ctrl+c" {
-		cmd := m.pressCtrlC(key, time.Now())
-		return m, cmd
+		return m.pressCtrlC(key, time.Now())
 	}
 	if event, ok := msg.(ctrlCExpired); ok {
 		if !m.ctrlQuit.waiting && m.ctrlQuit.deadline == event.deadline {
 			m.ctrlQuit = ctrlCState{}
 		}
-		return m, nil
+		return nil
 	}
 	if m.ctrlQuit.waiting {
 		switch msg.(type) {
@@ -74,7 +132,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cancelTask(false)
 				m.layout()
 			}
-			return m, nil
+			return nil
 		}
 	} else if m.ctrlQuit.hint != "" {
 		switch msg.(type) {
@@ -95,7 +153,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		handled, cmd := m.overviewWebsiteDragMouse(mouse)
 		if handled {
 			m.layout()
-			return m, cmd
+			return cmd
 		}
 		if wasDragging && !m.overview.Dragging() {
 			// A lost release may be followed by a hover on empty space.
@@ -105,14 +163,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if motion, ok := msg.(tea.MouseMotionMsg); ok {
 		if handled, cmd := m.updateDashboardHover(motion); handled {
-			return m, cmd
+			return cmd
 		}
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok && m.updateRulesMouse(mouse) {
-		return m, nil
+		return nil
 	}
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok && m.updateProxyWheel(wheel) {
-		return m, nil
+		return nil
 	}
 	var cmd tea.Cmd
 	previousPage, initialFocus := m.page, m.tooltipFocus()
@@ -120,16 +178,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tooltipDelayMsg:
 		if !m.tooltip.showAfterDelay(v) {
-			return m, nil
+			return nil
 		}
 		m.renderLayout()
-		return m, m.syncNotificationTimers(time.Now())
+		return m.syncNotificationTimers(time.Now())
 	case *tooltipFocusMsg:
 		if !m.tooltip.showFocused(v, m.tooltipFocus()) {
-			return m, nil
+			return nil
 		}
 		m.renderLayout()
-		return m, m.syncNotificationTimers(time.Now())
+		return m.syncNotificationTimers(time.Now())
 	case tea.FocusMsg:
 		m.blurred = false
 	case tea.BlurMsg:
@@ -178,23 +236,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.proxies.ExpireCanceledTest(v)
 	case keyHintsProgressMsg:
 		if !m.keyHints.pending || m.keyHints.generation != v.generation {
-			return m, nil
+			return nil
 		}
 		m.keyHints.showPending = true
 	case keyHintsSavedMsg:
 		cmd = m.acceptKeyHintsSaved(v)
 	case preferenceSaved:
 		if !m.finishJob(v.preferenceJobID()) {
-			return m, nil
+			return nil
 		}
-		cmd = v.applyPreference(&m)
+		cmd = v.applyPreference(m)
 		if m.quitting && !m.keyHints.pending {
-			return m, tea.Quit
+			return tea.Quit
 		}
 	case clientInstalled:
 		m.finishClientInstall(v)
 		if m.quitting && !m.busy && !m.keyHints.pending {
-			return m, tea.Quit
+			return tea.Quit
 		}
 	case clientUpdateResult:
 		m.acceptClientUpdate(v)
@@ -204,11 +262,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.networkEditor().AcceptRandomPort(v)
 	case networkMsg:
 		if v.id != m.id || !m.network.Open {
-			return m, nil
+			return nil
 		}
 		cmd = m.acceptNetwork(v)
 		if m.quitting && !m.busy && !m.keyHints.pending {
-			return m, tea.Quit
+			return tea.Quit
 		}
 	case controlCopyMsg:
 		cmd = m.acceptControlCopy(v)
@@ -221,9 +279,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.ColorProfileMsg:
 		m.colorProfile = v.Profile
 		m.arrival.colored = true
-	case tea.ImageSupportMsg, tea.ModeReportMsg, tea.EnvMsg, uv.UnknownOscEvent, uv.UnknownApcEvent, uv.PrimaryDeviceAttributesEvent:
-		cmd = m.updateSwitchCapabilities(v)
-		return m, cmd
+	case terminal.TextSizingMsg, tea.ImageSupportMsg, tea.ModeReportMsg, tea.EnvMsg, uv.UnknownOscEvent, uv.UnknownApcEvent, uv.PrimaryDeviceAttributesEvent:
+		return m.updateTerminalCapabilities(v)
 	case tea.BackgroundColorMsg:
 		if v.Color != nil && m.theme == prefs.ThemeAuto {
 			m.terminalLight = !v.IsDark()
@@ -236,6 +293,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case runtimeResultMsg:
 		cmd = m.acceptRuntime(v)
+
 	case overview.IPResult:
 		m.overview.AcceptIP(v)
 	case overview.WebsiteTestResult:
@@ -258,13 +316,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy {
 			m.cancelTask(true)
 		} else {
-			return m, tea.Quit
+			return tea.Quit
 		}
 	case tea.WindowSizeMsg:
 		cmd = tea.Batch(cmd, m.resize(v))
 	case geoInventoryMsg:
 		if m.geo != v.owner {
-			return m, nil
+			return nil
 		}
 		m.geo.accept(v)
 	case resultMsg:
@@ -272,7 +330,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var done bool
 		cmd, done = m.acceptActionResult(v)
 		if done {
-			return m, cmd
+			return cmd
 		}
 		if m.geo != nil && m.notification.operation.Key == settings.GeoID {
 			m.geo.result, m.geo.failed = m.message, m.failure != ""
@@ -286,21 +344,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case wizardMsg:
 		if !m.finishJob(v.id) {
-			return m, nil
+			return nil
 		}
 		cmd = m.acceptWizardResult(v)
 		if m.quitting && !m.keyHints.pending {
-			return m, tea.Quit
+			return tea.Quit
 		}
 	case inlineVersionMsg:
 		m.acceptInlineVersion(v)
 	case downloads.Result:
 		if v.ID != m.id {
-			return m, nil
+			return nil
 		}
 		cmd = m.handleDownloadResult(v)
 		if m.quitting && !m.busy && !m.keyHints.pending {
-			return m, tea.Quit
+			return tea.Quit
 		}
 	case nextProgressMsg:
 		if m.job == "client-install" && v.id == m.id && v.ctx.Err() == nil {
@@ -320,17 +378,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.renderLayout()
 				}
 			}
-			return m, cmd
+			return cmd
 		}
 		if next, handled := m.providers.Tick(v); handled {
 			if next != nil {
 				m.renderLayout()
 			}
-			return m, next
+			return next
 		}
-		if m.busy {
-			m.spinner, cmd = m.spinner.Update(v)
+		if !m.busy {
+			return nil
 		}
+		m.spinner, cmd = m.spinner.Update(v)
 	case profiles.PathMatchesMsg:
 		if m.pathForm() {
 			m.paths.Accept(v)
@@ -364,7 +423,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var quit bool
 		cmd, quit = m.handleKey(v)
 		if quit {
-			return m, cmd
+			return cmd
+		}
+		if m.quittingSelection() {
+			// A queued switch tick can beat the cancellation result and
+			// send a whole disabled grid over SSH. Give cleanup a fresh
+			// spinner ID and one normal frame interval. The result can
+			// still quit immediately, without waiting for this tick.
+			m.spinner = spinner.New(spinner.WithSpinner(spinner.MiniDot))
+			var tick tea.Cmd
+			m.spinner, tick = m.spinner.Update(m.spinner.Tick())
+			return tea.Batch(cmd, tick)
 		}
 	default:
 		cmd = m.forwardTextInput(msg)
@@ -379,7 +448,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.ctrlQuit.waiting && !m.busy && !m.keyHints.pending {
 		exit := m.ctrlCWorkSettled()
 		if m.quitting {
-			return m, exit
+			return exit
 		}
 		cmd = tea.Batch(cmd, exit)
 	}
@@ -450,7 +519,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	timers := m.syncNotificationTimers(time.Now())
 	if inline != nil || timers != nil || completion != nil || next != nil || nextRules != nil || nextProviders != nil || nextProxies != nil {
-		return m, tea.Batch(cmd, inline, timers, completion, next, nextRules, nextProviders, nextProxies)
+		return tea.Batch(cmd, inline, timers, completion, next, nextRules, nextProviders, nextProxies)
 	}
-	return m, cmd
+	return cmd
 }

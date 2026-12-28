@@ -16,7 +16,7 @@ func TestCompactProxyGridShowsMoreMembersWithoutLosingActions(t *testing.T) {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			m, _ := proxiesModel(t, size[0], size[1])
 			card := m.proxyFrame().Node(0, 0, 50)
-			if len(card.Lines) != 2 || !strings.Contains(ansi.Strip(card.Lines[0]), "AUTO") || !strings.Contains(ansi.Strip(card.Lines[1]), "URLTest · HK 02") {
+			if len(card.Lines) != 2 || !strings.HasPrefix(ansi.Strip(card.Lines[0]), "▌ AUTO  URLTest") || !strings.HasPrefix(ansi.Strip(card.Lines[1]), "▌ HK 02") {
 				t.Fatalf("compact node lost its two content rows: %q", ansi.Strip(strings.Join(card.Lines, "\n")))
 			}
 			for _, hit := range card.Targets {

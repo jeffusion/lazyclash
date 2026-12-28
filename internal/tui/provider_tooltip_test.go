@@ -17,12 +17,12 @@ func TestProviderIconActionsShowTooltips(t *testing.T) {
 	} {
 		hit := findTarget(t, m, tc.id)
 		model, _ := m.Update(tea.MouseMotionMsg{X: hit.X + hit.W/2, Y: hit.Y})
-		m = model.(Model)
+		m = *model.(*Model)
 		if m.hover != tc.id || m.tooltip.pointer.ID != tc.id {
 			t.Fatalf("hovering %s did not arm its tooltip: hover=%q pointer=%q", tc.id, m.hover, m.tooltip.pointer.ID)
 		}
 		model, _ = m.Update(m.tooltip.generation)
-		m = model.(Model)
+		m = *model.(*Model)
 		if m.tooltip.open != tc.id || !strings.Contains(ansi.Strip(m.screen), m.tr(tc.key)) {
 			t.Fatalf("%s tooltip did not show %q", tc.id, m.tr(tc.key))
 		}

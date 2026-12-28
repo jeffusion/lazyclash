@@ -324,7 +324,7 @@ func BenchmarkRulesMouse(b *testing.B) {
 							msg = tea.MouseWheelMsg{X: g.X + 8, Y: g.Y + 1, Button: button}
 						}
 						next, _ := m.Update(msg)
-						m = next.(Model)
+						m = *next.(*Model)
 						rulesMouseBenchmarkView = m.View()
 					}
 				})

@@ -20,7 +20,7 @@ func TestSettingsSelectKeepsSquareFieldAndProtectsPreviousControl(t *testing.T) 
 	directionCleanup(t, &m)
 	m.page, m.focus, m.width, m.height = "settings", "settings.startPage", 120, 24
 	m.noColor, m.colorProfile = false, colorprofile.TrueColor
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	m.layout()
 	hit := findTarget(t, m, m.focus)
 	field := func(y int) string {
@@ -52,7 +52,7 @@ func TestSettingsSelectKeepsSquareFieldAndProtectsPreviousControl(t *testing.T) 
 	if m.menu.IsOpen() || field(hit.Y) != face {
 		t.Fatalf("cancel did not restore the original trigger %q", field(hit.Y))
 	}
-	m.switchGlyphs = switchGlyphs{}
+	m.capabilities = textCapabilities(false)
 	m.layout()
 	if findTarget(t, m, m.focus) != hit || field(hit.Y) != face || field(hit.Y-1) != prev {
 		t.Fatalf("glyph detection changed the select %q", field(hit.Y))

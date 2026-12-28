@@ -36,6 +36,19 @@ func TestForegroundJobsUseMiniDot(t *testing.T) {
 	m.cancel()
 }
 
+func TestInitialLoadDoesNotStartInvisibleSpinner(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	m := newTestModel(ctx, &fakeBackend{})
+	defer m.cancel()
+	batch := m.Init()().(tea.BatchMsg)
+	cancel() // Unblock the parent cancellation watcher in the batch.
+	for _, command := range batch {
+		if _, tick := command().(spinner.TickMsg); tick {
+			t.Fatal("static loading page scheduled a progress animation")
+		}
+	}
+}
+
 func TestInitialOverviewAndExplicitInstallFlow(t *testing.T) {
 	b := &fakeBackend{}
 	m := ready(b)

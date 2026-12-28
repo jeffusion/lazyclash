@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -122,7 +124,12 @@ func TestInstallLanguagePointerAndKeyboard(t *testing.T) {
 			button := findTarget(t, m, frame.InstallLanguageID)
 			panel := m.inlineInstallCard(m.navigationOptions(), m.width).Panel
 			action := findTarget(t, m, "setup.install")
+			initial := m.View().Content
 			m, cmd := click(m, button)
+			m, _ = update(m, tea.MouseReleaseMsg{X: button.X + button.W/2, Y: button.Y, Button: tea.MouseLeft})
+			if m.View().Content != initial {
+				t.Fatal("a quick language switch flashed disabled controls")
+			}
 			if m.targetVisible(frame.InstallLanguageID) {
 				t.Fatal("another language change is possible during a save")
 			}
@@ -144,6 +151,46 @@ func TestInstallLanguagePointerAndKeyboard(t *testing.T) {
 				t.Fatal("L did not restore English at the original position")
 			}
 		})
+	}
+}
+
+func TestInstallLanguageSlowSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := freshInstall(t, 120, 32)
+		initial := m.View().Content
+		start := time.Now()
+		m, cmd := update(m, key("l"))
+		m, _ = update(m, tea.KeyReleaseMsg{Code: 'l'})
+		if !m.busy || m.targetVisible(frame.InstallLanguageID) || m.View().Content != initial {
+			t.Fatal("the shortcut should lock the action without flashing the form")
+		}
+		batch := commandBatch(t, cmd)
+		if len(batch) != 2 {
+			t.Fatalf("expected a save and a progress tick, got %d commands", len(batch))
+		}
+		m, _ = update(m, batch[1]())
+		if time.Since(start) != m.spinner.Spinner.FPS || !m.busy || m.View().Content == initial {
+			t.Fatal("a slow language save should show progress on the first spinner tick")
+		}
+		m, _ = update(m, batch[0]())
+		if m.busy || m.locale.Language() != i18n.Chinese || !strings.Contains(ansi.Strip(m.View().Content), "下载并安装") {
+			t.Fatal("completion did not replace the pending view")
+		}
+	})
+}
+
+func TestInstallLanguageResizeDuringSave(t *testing.T) {
+	m := freshInstall(t, 120, 32)
+	m, cmd := update(m, key("l"))
+	m, _ = update(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	if !m.busy || strings.Count(m.View().Content, "\n") != 23 {
+		t.Fatal("the pending language save hid a resize")
+	}
+	result := languageSaveResult(t, cmd)
+	result.err = errors.New("disk full")
+	m, _ = update(m, result)
+	if m.locale.Language() != i18n.English || !strings.Contains(m.failure, "disk full") || !m.targetVisible(frame.InstallLanguageID) {
+		t.Fatal("a failed language save should leave the current language available for retry")
 	}
 }
 

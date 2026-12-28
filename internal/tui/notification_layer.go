@@ -87,7 +87,10 @@ func (m *Model) renderDialogNotifications(o dashboardOptions) []notice.Overlay {
 		// their remaining time until a card leaves.
 		cards = notice.Place(o.noticeView(), candidate.area, candidate.compact, avoid)
 	}
-	for _, card := range cards {
+	for i, card := range cards {
+		if o.decorations != nil {
+			cards[i].Underlay = cornerBackgrounds(strings.Split(m.screen, "\n"), m.width, regionBox(card.Bounds))
+		}
 		m.screen = layout.Overlay(m.screen, card.Content, card.Bounds.X, card.Bounds.Y, m.width, m.height)
 	}
 	return cards

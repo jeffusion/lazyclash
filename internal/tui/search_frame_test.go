@@ -18,7 +18,7 @@ func TestSearchFrameKeepsCursorAndClearAcrossGlyphCapabilities(t *testing.T) {
 		t.Run(page, func(t *testing.T) {
 			m, id := cursorSearchModel(t, page)
 			m.noColor, m.colorProfile = false, colorprofile.TrueColor
-			m.switchGlyphs = switchGlyphs{left: true, right: true}
+			m.capabilities = textCapabilities(true)
 			m.layout()
 			m, _ = clickTarget(t, m, id)
 			m, _ = update(m, paste("中文A"), special(tea.KeyLeft))
@@ -37,12 +37,12 @@ func TestSearchFrameKeepsCursorAndClearAcrossGlyphCapabilities(t *testing.T) {
 				clearID = "providers.clear"
 			}
 			clear := findTarget(t, m, clearID)
-			m.switchGlyphs = switchGlyphs{}
+			m.capabilities = textCapabilities(false)
 			m.layout()
 			if findTarget(t, m, id) != hit || findTarget(t, m, clearID) != clear || line() != framed {
 				t.Fatalf("glyph detection changed search targets or text %q", line())
 			}
-			m.switchGlyphs = switchGlyphs{left: true, right: true}
+			m.capabilities = textCapabilities(true)
 			m.layout()
 			m, _ = click(m, clear)
 			if hasAction(m.targets, clearID) || m.focus != id || m.View().Cursor == nil {

@@ -72,11 +72,23 @@ func BenchmarkProxyHover(b *testing.B) {
 						event = reconciledProxyHoverMsg{event.(tea.MouseMotionMsg)}
 					}
 					next, _ := m.Update(event)
-					m = next.(Model)
+					m = *next.(*Model)
 					_ = m.View()
 				}
 			})
 		}
+	}
+}
+
+func TestProxyMotionKeepsPreviousFrame(t *testing.T) {
+	m := proxyHoverModel(t, 48)
+	one := findTarget(t, m, "node.0.1")
+	two := findTarget(t, m, "node.0.2")
+	first, _ := m.Update(tea.MouseMotionMsg{X: one.X, Y: one.Y})
+	paint := first.View().Content
+	second, _ := first.Update(tea.MouseMotionMsg{X: two.X, Y: two.Y})
+	if first.(*Model).hover != one.ID || second.(*Model).hover != two.ID || first.View().Content != paint {
+		t.Fatal("later pointer motion changed the previous frame")
 	}
 }
 

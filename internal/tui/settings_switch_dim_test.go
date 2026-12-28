@@ -19,7 +19,7 @@ func TestSettingsModalShadesRowsAndPaddingTogether(t *testing.T) {
 				m := ready(&fakeBackend{snapshot: settingsTestSnapshot()})
 				directionCleanup(t, &m)
 				m.theme, m.noColor, m.colorProfile = mode, false, profile
-				m.switchGlyphs = switchGlyphs{left: true, right: true}
+				m.capabilities = textCapabilities(true)
 				m.page, m.focus = "settings", settings.AdvancedID
 				m.width, m.height = 237, 54
 				m.layout()
@@ -53,7 +53,7 @@ func TestSettingsModalKeepsDimmedCapsuleSwitchShape(t *testing.T) {
 	m := ready(&fakeBackend{snapshot: settingsTestSnapshot()})
 	directionCleanup(t, &m)
 	m.noColor, m.colorProfile = false, colorprofile.TrueColor
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	m.page, m.settings.Tab, m.focus = "settings", settings.Access, settings.AllowLANToggleID
 	m.width, m.height = 160, 45
 	m.layout()

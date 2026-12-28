@@ -138,7 +138,7 @@ func (r networkRow) render(o View, width, stateX, nameWidth, detailWidth int) la
 	}
 	y := len(b.Lines) - 1
 	b.Lines[y] = layout.Pad(b.Lines[y], x) + face
-	if w > 0 && (r.id != "" || o.collectDisabledSwitches) {
+	if w > 0 && r.id != "" {
 		// The two cells before the track are reserved for the keyboard focus marker.
 		hit := layout.Region{ID: r.id, X: x, Y: y, W: w, H: 1, Switch: true, HoverInset: uint8(gutter)}
 		if o.Tooltips && r.hint != "" {

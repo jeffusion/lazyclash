@@ -36,7 +36,7 @@ func (m *Model) textFormFields(form modalTextForm, fields widget.FieldLayout, co
 	for i, field := range form.fields {
 		id, label := field.id, field.label
 		label.Hover = m.hover
-		blocks[i] = fields.Input(field.input, widget.InputOptions{
+		blocks[i] = fields.Input(field.input, widget.InputOptions{Decorations: m.decorations,
 			ID: id, ClearID: id + ".clear", Compact: compact,
 			ClearHovered: m.hover == id+".clear", ClearFocused: focus == id+".clear",
 			Focused: field.input.Focused(), Hovered: m.hover == id, Disabled: m.busy || m.quitting,

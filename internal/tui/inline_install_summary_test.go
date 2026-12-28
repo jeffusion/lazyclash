@@ -28,7 +28,15 @@ func installTextPosition(t *testing.T, screen, label string) (int, int) {
 	return -1, -1
 }
 
+// These tests measure the plain installation card. The color guide has
+// different spacing and progress rows, covered by inline_install_scene_test.go.
+func usePlainInstallCard(t *testing.T) {
+	t.Helper()
+	t.Setenv("NO_COLOR", "1")
+}
+
 func TestInlineInstallSelectorsReflowWithCardWidth(t *testing.T) {
+	usePlainInstallCard(t)
 	for _, language := range []string{i18n.Chinese, i18n.English} {
 		for _, width := range []int{42, 96, 160, 200} {
 			t.Run(fmt.Sprintf("%s/%d", language, width), func(t *testing.T) {
@@ -202,6 +210,7 @@ func TestInstallManagerReflectsServiceScope(t *testing.T) {
 }
 
 func TestInstallJobFooterKeepsReturnAndRetryAtOppositeEdges(t *testing.T) {
+	usePlainInstallCard(t)
 	for _, width := range []int{40, 160} {
 		m := ready(&fakeBackend{})
 		m.locale = i18n.New("zh-Hans")

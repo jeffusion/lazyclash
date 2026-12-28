@@ -84,14 +84,14 @@ func (o dashboardOptions) switchPosition() func(string) *float64 {
 
 func (o dashboardOptions) settingsView() settings.Options {
 	return settings.Options{
-		Icons:    o.Icons,
+		Icons: o.Icons, IconStyle: o.IconStyle,
 		Snapshot: o.Snapshot, Locale: o.Locale, Tab: o.settingsTab, Number: o.coreNumber,
 		InitialSnapshot: o.initialSnapshot, BodyHeight: dashboardGeometry(o).Height,
 		Focus: o.Focus, Hover: o.Hover, OpenSelect: o.OpenSelect, PendingOperation: o.PendingOperation, CoreAction: o.CoreAction,
 		LanguagePreference: o.LanguagePreference, Theme: o.Theme, EffectiveTheme: o.EffectiveTheme,
 		StartPage: o.StartPage, EditorCommand: o.EditorCommand, EffectiveEditorCommand: o.EffectiveEditorCommand, DownloadMethod: o.DownloadMethod,
 		Busy: o.Busy, Dim: o.Dim, PlainButtons: o.PlainButtons, Monochrome: o.Monochrome,
-		CapsuleSwitches: o.CapsuleSwitches, PlainSwitches: o.PlainSwitches, SwitchPosition: o.switchPosition(),
+		Decorations: o.decorations, CapsuleSwitches: o.CapsuleSwitches, PlainSwitches: o.PlainSwitches, SwitchPosition: o.switchPosition(),
 		HideKeyHints: o.HideKeyHints, HideScrollbars: o.HideScrollbars, KeyHintsPending: o.KeyHintsPending, StateUnavailable: o.StateUnavailable,
 		ShowKeyHintsPending: o.ShowKeyHintsPending,
 		PointerFocus:        o.settingsPointerFocus,

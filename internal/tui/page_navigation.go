@@ -180,7 +180,13 @@ func (m *Model) enterContent() {
 	state := m.pageViews[m.page]
 	remembered := m.restoredContentFocus(state)
 	hit := m.entryTarget(remembered, state.profile)
-	m.focus = cmp.Or(hit.ID, "content")
+	// An empty focus lets repairPageFocus resolve the entry target when
+	// the first snapshot arrives, just as it does for a saved start page.
+	// Remembering "content" now would bypass that target on later visits.
+	m.focus = hit.ID
+	if m.focus == "" && (m.snapshotReady || !m.busy) {
+		m.focus = "content"
+	}
 	if m.focus == "profiles.url" {
 		m.profilesUI.FocusURL()
 	}

@@ -467,7 +467,7 @@ func TestIdleProfilesRedrawAtExpiryAndCancelOnExit(t *testing.T) {
 		t.Fatal("expiry did not wake the page")
 	}
 	updated, _ := m.Update(msg)
-	m = updated.(Model)
+	m = *updated.(*Model)
 	if !strings.Contains(ansi.Strip(m.screen), "Expired") || m.profileDialogs.expiryAt != now+60 {
 		t.Fatal("idle page missed the expiry or failed to schedule the next one")
 	}

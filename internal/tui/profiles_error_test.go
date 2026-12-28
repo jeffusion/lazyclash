@@ -31,7 +31,7 @@ func TestInitialProfileReadFailureDoesNotPresentAnEmptyLibrary(t *testing.T) {
 	if len(m.notification.Overlays) != 1 || hasAction(m.targets, "notification.details.1") {
 		t.Fatal("expected the short read error to fit on the page before retrying")
 	}
-	toast := ansi.Strip(m.notification.Overlays[0].Content)
+	toast := strings.Join(notificationTextRows(m.notification.Overlays[0].Content), "\n")
 	body := strings.Join(strings.Fields(strings.ReplaceAll(toast, "×", "")), " ")
 	if !strings.Contains(body, b.snapshotErr.Error()) {
 		t.Fatalf("incomplete profile read error: %s", toast)

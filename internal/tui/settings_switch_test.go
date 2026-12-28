@@ -25,7 +25,7 @@ func TestSettingsSwitchSaveKeepsAllCellsStable(t *testing.T) {
 			m.page, m.settings.Tab, m.focus, m.width, m.height = "settings", settings.Network, tc.id, 160, 45
 			m.settings.PointerFocus = tc.pointer
 			m.noColor, m.colorProfile = false, colorprofile.TrueColor
-			m.switchGlyphs, _ = detectSwitchGlyphs(tea.EnvMsg{"LAZYCLASH_SWITCH_STYLE=" + tc.style})
+			m.updateTerminalCapabilities(tea.EnvMsg{"LAZYCLASH_SWITCH_STYLE=" + tc.style})
 			m.layout()
 			hit := findTarget(t, m, tc.id)
 			before := themeViewCells(m)

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,58 @@ func TestProviderSuccessIsVisibleAboveTheOpenPanel(t *testing.T) {
 	}
 	if layout.Overlap(m.notification.Overlays[0].Bounds, findTarget(t, m, "providers.search")) {
 		t.Fatal("notification covered the panel search field")
+	}
+}
+
+func TestProviderSuccessLeavesHeaderActionVisible(t *testing.T) {
+	for _, kind := range []providers.Kind{providers.Rules, providers.Proxies} {
+		for _, size := range [][2]int{{160, 45}, {120, 32}, {80, 24}, {40, 16}} {
+			t.Run(fmt.Sprintf("%s/%dx%d", kind, size[0], size[1]), func(t *testing.T) {
+				var m Model
+				if kind == providers.Rules {
+					m, _ = ruleProvidersModel(t, 6)
+				} else {
+					m, _ = proxyProviderPanelModel(t)
+					setProxyTestGroup(&m, "")
+				}
+				m.width, m.height = size[0], size[1]
+				m.notification.Items = nil
+				m.layout()
+				// This name also exercises the space between the action and
+				// the search field when a single line isn't enough.
+				m.publishProviderSuccess(kind, strings.Repeat("global-", 5))
+				m.layout()
+				m.closeProviders()
+				m.layout()
+				m.syncNotificationTimers(time.Now())
+
+				id := string(kind) + ".providers"
+				if m.focus != id || !m.targetVisible(id) {
+					t.Fatalf("lost the panel entry on return, focus=%q", m.focus)
+				}
+				if len(m.notification.Overlays) != 1 || len(m.notification.Overlays[0].IDs) != 1 || m.notification.Items[0].Started.IsZero() {
+					t.Fatal("a complete, timed confirmation should remain visible")
+				}
+				if kind == providers.Proxies && m.width >= 80 {
+					for _, action := range []string{"proxies.locate.0", "proxies.sort.0"} {
+						if !hasAction(m.targets, action) {
+							t.Errorf("success notification hid the first group's %s button", action)
+						}
+					}
+				}
+				m, _ = update(m, special(tea.KeyEnter))
+				if !m.providersOpen {
+					t.Fatal("Enter did not reopen providers")
+				}
+				m.closeProviders()
+				m.layout()
+				m, _ = update(m, key("/"))
+				search := findTarget(t, m, string(kind)+".search")
+				if m.focus != search.ID || len(m.notification.Overlays) != 1 || layout.Overlap(search, m.notification.Overlays[0].Bounds) {
+					t.Fatal("confirmation should leave search accessible")
+				}
+			})
+		}
 	}
 }
 

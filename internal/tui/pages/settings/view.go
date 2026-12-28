@@ -70,11 +70,9 @@ func (o Options) Select(id string) widget.Select {
 		}
 		return widget.Select{Icons: o.Icons, Layout: widget.SelectColumn, Items: items, Value: cmp.Or(o.StartPage, prefs.StartPageOverview)}
 	case "settings.iconStyle":
-		style := prefs.IconsBasic
-		if o.Icons == widget.NerdIcons {
-			style = prefs.IconsNerd
-		}
-		return widget.Select{Icons: o.Icons, Layout: widget.SelectColumn, Value: style, Items: []widget.MenuItem{
+		// The selected preference survives a failed or still pending image probe.
+		return widget.Select{Icons: o.Icons, Layout: widget.SelectColumn, Value: cmp.Or(o.IconStyle, prefs.IconsAuto), Items: []widget.MenuItem{
+			{ID: prefs.IconsAuto, Label: o.Locale.T("settings.iconStyle.auto")},
 			{ID: prefs.IconsBasic, Label: o.Locale.T("settings.iconStyle.basic")},
 			{ID: prefs.IconsNerd, Label: o.Locale.T("settings.iconStyle.nerd")},
 		}}

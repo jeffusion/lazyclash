@@ -107,7 +107,7 @@ func (m *Model) profileFormField(field int, columns widget.FieldLayout, height i
 	}
 	id := profileCreateFieldID(field)
 	invalid := m.profileFieldError(id)
-	options := widget.InputOptions{
+	options := widget.InputOptions{Decorations: m.decorations,
 		ID: id, ClearID: id + ".clear", Surface: modalBackground,
 		Focused: m.focus == id, Hovered: m.hover == id, Invalid: invalid,
 		Disabled: m.busy || m.quitting, ClearHovered: m.hover == id+".clear", ClearFocused: m.focus == id+".clear",
@@ -240,12 +240,13 @@ func (m *Model) profileFormFooter(width int) layout.Block {
 	var footer layout.Block
 	if item := m.profileCreateNotice(); item != nil {
 		options := dashboardOptions{Locale: m.locale, Focus: m.focus, Hover: m.hover, PlainButtons: m.lowColor(), NotificationStyle: m.notificationStyle()}
-		card := notice.Card(*item, options.noticeView(), width, max(1, min(4, m.height-13)), true)
+		card := notice.Card(*item, options.noticeView(), min(width, notice.MaxWidth), max(1, min(4, m.height-13)), true)
 		footer = layout.Block{Lines: strings.Split(card.Content, "\n"), Targets: card.Targets}
 	} else if m.failure != "" && m.profileDialogs.fields.invalid == "" {
 		footer.Lines = append(footer.Lines, theme.Render(layout.Crop(m.failure, width), theme.Error, modalBackground, false))
 	} else if m.busy && !m.importingProfile() {
-		footer.Lines = append(footer.Lines, theme.Render(layout.Crop(m.spinner.View()+" "+m.progressLabel(m.message), width), theme.Accent, modalBackground, false))
+		spinner := m.decorations.Spinner(m.spinner.View()+" ", theme.Accent)
+		footer.Lines = append(footer.Lines, theme.Render(layout.Crop(spinner+m.progressLabel(m.message), width), theme.Accent, modalBackground, false))
 	}
 
 	var buttons []widget.ButtonSpec

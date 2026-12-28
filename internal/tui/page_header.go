@@ -82,7 +82,7 @@ func (m *Model) pageHeader() pageHeader {
 			h.titleAction = headerAction{id: "proxies.collapse_all", label: tr("proxies.collapse_all"), enabled: !m.quitting}
 		}
 		icon := m.icons().Glyph(widget.IconCollection)
-		h.actions = append(h.actions, headerAction{"proxies.providers", icon + " " + tr("providers.title.proxies"), icon, m.canOpenProviders(providers.Proxies)})
+		h.actions = append(h.actions, headerAction{"proxies.providers", m.icons().ButtonPrefix(widget.IconCollection) + tr("providers.title.proxies"), icon, m.canOpenProviders(providers.Proxies)})
 		if label := m.returnRuleLabel(); label != "" {
 			back := m.icons().Prefix(widget.IconReturn)
 			compact := back + "#" + strconv.Itoa(m.ruleOrigin.number)
@@ -111,13 +111,13 @@ func (m *Model) pageHeader() pageHeader {
 		} else if m.width >= 40 {
 			bulk.compact = bulk.label
 		}
-		if m.width >= 40 && m.width < 95 {
+		if m.width >= 40 && m.width < 70 {
 			compact = pause
 		}
 		h.actions = []headerAction{{"conn.pause", pause, compact, m.canPauseConnections()}, bulk}
 	case "rules":
 		icon := m.icons().Glyph(widget.IconCollection)
-		h.actions = []headerAction{{"rules.providers", icon + " " + tr("providers.title.rules"), icon, m.canOpenProviders(providers.Rules)}}
+		h.actions = []headerAction{{"rules.providers", m.icons().ButtonPrefix(widget.IconCollection) + tr("providers.title.rules"), icon, m.canOpenProviders(providers.Rules)}}
 	case "logs":
 		follow, compact := tr("logs.pause_display"), m.icons().Glyph(widget.IconPause)
 		if m.logs.Reading().Paused {
@@ -149,6 +149,9 @@ func headerButton(o dashboardOptions, action headerAction, label string, minWidt
 	options := o.secondaryButton(action.id, theme.Background)
 	options.Disabled = !action.enabled || o.Busy && !savingSettingsSwitch(o.Page, o.PendingOperation)
 	options.Width = minWidth
+	if action.id == "rules.providers" || action.id == "proxies.providers" {
+		options.LeadingIcon = widget.IconCollection
+	}
 	switch action.id {
 	case "profiles.runtime", "profiles.update-all":
 		label = action.compact

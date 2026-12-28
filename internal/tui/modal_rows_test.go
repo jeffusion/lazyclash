@@ -225,7 +225,7 @@ func TestModalPolicySwitchesEditOnlyTheDraft(t *testing.T) {
 			m = terminalConfigModel(t, b)
 			defer m.stopRuntime()
 			m.noColor, m.colorProfile = false, colorprofile.TrueColor
-			m.switchGlyphs = switchGlyphs{}
+			m.capabilities = textCapabilities(false)
 			m.network.Focus, m.network.Reveal = id, true
 			m, _ = update(m, tea.WindowSizeMsg{Width: 94, Height: 32})
 			hit := findTarget(t, m, id)

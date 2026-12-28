@@ -2,9 +2,12 @@ package tui
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
@@ -30,4 +33,22 @@ func writePTYReport(t *testing.T, path string, result any) {
 	data, err := json.Marshal(result)
 	testutil.NoError(t, err)
 	testutil.NoError(t, os.WriteFile(path, data, 0600))
+}
+
+// The PTY driver acknowledges each capture after the frame settles.
+func waitForPTYCapture(ctx context.Context, path string) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

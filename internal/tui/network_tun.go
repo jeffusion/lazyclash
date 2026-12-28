@@ -17,7 +17,7 @@ func (m *Model) canConfigureTUN() bool {
 }
 
 func (m *Model) networkTUNDocument(width int) (modal.Document, []modal.Action, string) {
-	d := modal.Document{Icons: m.icons(), Pointer: m.network.PointerFocus, Locale: m.locale, Width: width, Hover: m.hover, Plain: m.lowColor(), Busy: m.busy}
+	d := modal.Document{Decorations: m.decorations, Icons: m.icons(), Pointer: m.network.PointerFocus, Locale: m.locale, Width: width, Hover: m.hover, Plain: m.lowColor(), Busy: m.busy}
 	view := m.navigationOptions().networkView()
 	subtitle := m.tr("network.tunConfig.scope")
 	buttons := []modal.Action{{ID: "ports.cancel", Label: m.tr("profiles.close")}}

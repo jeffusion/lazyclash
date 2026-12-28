@@ -19,6 +19,7 @@ import (
 )
 
 type sidebarState struct {
+	rates       [2]string // Last displayed pair. Empty when the sidebar or footer is hidden.
 	viewport    viewport.Model
 	initialized bool
 	reveal      bool
@@ -34,6 +35,9 @@ type sidebarLayout struct {
 const sidebarStatusAndRates = 3 // Upload, download, service status.
 
 func (g sidebarLayout) hasRates() bool { return g.footerHeight >= sidebarStatusAndRates }
+
+// Round to the right when a centered label leaves an odd cell to spare.
+func (g sidebarLayout) centerX(width int) int { return (g.width - width + 1) / 2 }
 
 func sidebarGeometry(o dashboardOptions, popup bool) sidebarLayout {
 	g := dashboardGeometry(o)
@@ -101,10 +105,23 @@ func (s *sidebarState) prepare(o dashboardOptions, g sidebarLayout, popup bool, 
 }
 
 func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region {
+	lines, hits := sidebarLines(o, popup)
+	for y, line := range lines {
+		if line != "" {
+			layout.PutRows(rows, 0, y, line, o.Width)
+		}
+	}
+	return hits
+}
+
+// Build the navigation column at its own width. The persistent sidebar
+// shares rows with the body, while a popup overlays an existing screen.
+func sidebarLines(o dashboardOptions, popup bool) ([]string, []layout.Region) {
 	g := sidebarGeometry(o, popup)
 	if g.width < 4 || g.end < 4 || g.height == 0 {
-		return nil
+		return nil, nil
 	}
+	rows := make([]string, o.Height)
 	header := dashboardGeometry(o)
 	var targets []layout.Region
 	var logoTarget *layout.Region
@@ -112,10 +129,11 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 	if popup {
 		start = header.ContentY
 	}
+	blank := theme.Render(strings.Repeat(" ", g.width), theme.Foreground, theme.SidebarBackground, o.Dim)
 	for y := start; y < g.end; y++ {
-		layout.PutRows(rows, 0, y, theme.Render(strings.Repeat(" ", g.width), theme.Foreground, theme.SidebarBackground, o.Dim), o.Width)
+		rows[y] = blank
 		if popup {
-			layout.PutRows(rows, g.width-1, y, theme.Render("│", theme.Divider, theme.SidebarBackground, o.Dim), o.Width)
+			layout.PutRows(rows, g.width-1, y, theme.Render("│", theme.Divider, theme.SidebarBackground, o.Dim), g.width)
 		}
 	}
 	logoY := header.HeaderY
@@ -124,22 +142,23 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 	}
 	if g.width >= len("lazyClash")+2 {
 		wordmark := logoText(theme.SidebarBackground, o.Dim)
-		logoX := (g.width - ansi.StringWidth(wordmark) + 1) / 2
-		layout.PutRows(rows, logoX, logoY, wordmark, o.Width)
+		logoX := g.centerX(ansi.StringWidth(wordmark))
+		layout.PutRows(rows, logoX, logoY, wordmark, g.width)
 		hit := layout.Region{ID: "logo", X: 0, Y: logoY, W: g.width, H: 1, Tooltip: layout.Tooltip{Owner: "logo", Text: o.Locale.T("about.title")}}
 		logoTarget = &hit
 	}
 	pages := prefs.StartPages()
-	// A common left edge keeps icons in one column. In a narrow popup
-	// drop the whole column before clipping any page name.
-	iconGap := o.Icons.LeadingGap()
-	iconColumn := 0
-	if o.Icons == widget.NerdIcons {
+	// The first two cells are the inset and focus marker. Drop the entire
+	// icon column if any centered title would intrude on the icon or gap.
+	const iconX = 2
+	showIcons := o.Icons != widget.BasicIcons
+	if showIcons {
 		for _, page := range pages {
-			iconColumn = max(iconColumn, 1+len(iconGap)+ansi.StringWidth(pageTitle(page, o.Locale)))
-		}
-		if iconColumn > g.width-6 {
-			iconColumn = 0
+			prefix := o.Icons.PagePrefix(nil, page, false, "")
+			if iconX+ansi.StringWidth(prefix) > g.centerX(ansi.StringWidth(pageTitle(page, o.Locale))) {
+				showIcons = false
+				break
+			}
 		}
 	}
 	lines := make([]string, len(pages)*g.itemHeight)
@@ -153,7 +172,7 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 	previous := theme.SidebarBackground
 	for index, page := range pages {
 		id := "nav." + page
-		label := pageTitle(page, o.Locale)
+		label := layout.Crop(pageTitle(page, o.Locale), max(1, g.width-6))
 		labelStyle := lipgloss.NewStyle()
 		current := ""
 		background, foreground := theme.SidebarBackground, theme.Muted
@@ -173,16 +192,21 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 				background = theme.HoverBackground
 			}
 		}
-		marker := "  "
+		left := g.centerX(ansi.StringWidth(label))
+		if showIcons {
+			prefix := o.Icons.PagePrefix(o.decorations, page, page == o.Page, foreground)
+			label = layout.Pad(prefix, left-iconX) + label
+			left = iconX
+		}
+		// The row starts one cell in. Place the focus arrow before the icon
+		// or leave a space between it and a text-only label.
+		padding := left - 1
+		marker := ""
 		if o.Focus == id {
-			marker = widget.IconFocus + " "
+			marker = widget.IconFocus
 		}
-		if iconColumn > 0 {
-			label = o.Icons.Page(page, page == o.Page) + iconGap + label
-		}
-		label = layout.Crop(labelStyle.Render(label), max(1, g.width-6))
-		padding := (g.width - 2 - max(iconColumn, ansi.StringWidth(label))) / 2
-		value := strings.Repeat(" ", max(0, padding-2)) + theme.Render(ansi.Cut(marker, max(0, 2-padding), 2), theme.Focus, background, o.Dim) + label + current
+		marker = layout.Pad(marker, min(2, padding))
+		value := strings.Repeat(" ", max(0, padding-2)) + theme.Render(marker, theme.Focus, background, o.Dim) + labelStyle.Render(label) + current
 		value = layout.Pad(value, g.width-2)
 		for row := 0; row < g.itemHeight; row++ {
 			y := index*g.itemHeight + row
@@ -212,7 +236,7 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 		if row >= g.height {
 			break
 		}
-		layout.PutRows(rows, 0, g.menuY+row, line, o.Width)
+		layout.PutRows(rows, 0, g.menuY+row, line, g.width)
 	}
 	visible := targets[:0]
 	for _, target := range targets {
@@ -232,7 +256,7 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 			if o.Hover == id {
 				color = theme.Focus
 			}
-			layout.PutRows(rows, arrowX, y, theme.Render(o.Icons.Glyph(icon), color, theme.SidebarBackground, o.Dim), o.Width)
+			layout.PutRows(rows, arrowX, y, theme.Render(o.Icons.Glyph(icon), color, theme.SidebarBackground, o.Dim), g.width)
 			scrollHits = append(scrollHits, scrollArrowHit(id, arrowX, y))
 		}
 		if !s.viewport.AtTop() {
@@ -246,7 +270,7 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 			if o.Hover == sidebarScrollRailID && ansi.Strip(cell) == "┃" {
 				cell = theme.Render("┃", theme.Focus, theme.SidebarBackground, o.Dim)
 			}
-			layout.PutRows(rows, railX, g.menuY+row, cell, o.Width)
+			layout.PutRows(rows, railX, g.menuY+row, cell, g.width)
 		}
 	}
 	if logoTarget != nil {
@@ -263,18 +287,18 @@ func drawSidebar(rows []string, o dashboardOptions, popup bool) []layout.Region 
 	if y := g.menuY + g.height; halfRows && previous != theme.SidebarBackground && y < g.end {
 		// The final label may abut the rate readout or the popup border.
 		if strings.TrimSpace(ansi.Strip(ansi.Cut(rows[y], x, x+width))) == "" {
-			layout.PutRows(rows, x, y, widget.HalfRow(width, previous, theme.SidebarBackground, theme.SidebarBackground), o.Width)
+			layout.PutRows(rows, x, y, widget.HalfRow(width, previous, theme.SidebarBackground, theme.SidebarBackground), g.width)
 		}
 	}
-	return visible
+	return rows, visible
 }
 
 func (g sidebarLayout) drawFooter(rows []string, o dashboardOptions) layout.Region {
 	center := func(y int, line string) layout.Region {
 		line = layout.Crop(line, g.width)
 		w := ansi.StringWidth(line)
-		x := (g.width - w + 1) / 2
-		layout.PutRows(rows, x, y, line, o.Width)
+		x := g.centerX(w)
+		layout.PutRows(rows, x, y, line, g.width)
 		return layout.Region{X: x, Y: y, W: w, H: 1}
 	}
 	// Anchor the status by capacity alone, even when rates disappear.
@@ -283,7 +307,7 @@ func (g sidebarLayout) drawFooter(rows []string, o dashboardOptions) layout.Regi
 		statusY--
 	}
 	control, _ := corestatus.Control(o.Snapshot, o.Locale, o.CoreAction, o.Busy, o.StateUnavailable)
-	control.Icons = o.Icons
+	control.Icons, control.Decorations = o.Icons, o.decorations
 	full, color := control.StatusFace()
 	symbol, label, _ := strings.Cut(full, " ")
 	status := theme.Render(symbol, color, theme.SidebarBackground, o.Dim) + theme.Render(" "+label, theme.Foreground, theme.SidebarBackground, o.Dim)
@@ -291,13 +315,16 @@ func (g sidebarLayout) drawFooter(rows []string, o dashboardOptions) layout.Regi
 	avoidAbove := 0
 	if control.Toggle.On && g.hasRates() {
 		up, down := sidebarRates(o)
+		if o.Sidebar != nil {
+			o.Sidebar.rates = [2]string{up, down}
+		}
 		// Equal side columns keep even a rounded 1024.0 centered in the sidebar.
 		const numberWidth = 6
 		const sideWidth = (frame.SidebarWidth - numberWidth) / 2
 		idleRate := termtext.Rate(0)
 		row := func(arrow, value, color string) string {
 			number, unit, _ := strings.Cut(value, " ")
-			arrow = lipgloss.PlaceHorizontal(sideWidth, lipgloss.Center, arrow)
+			arrow = o.decorations.Icon(arrow, lipgloss.PlaceHorizontal(sideWidth, lipgloss.Center, arrow), color)
 			columns := lipgloss.PlaceHorizontal(numberWidth, lipgloss.Center, number) +
 				lipgloss.PlaceHorizontal(sideWidth, lipgloss.Center, unit)
 			valueColor := theme.Foreground

@@ -130,7 +130,7 @@ func BenchmarkProxyWheel(b *testing.B) {
 					button = tea.MouseWheelUp
 				}
 				next, _ := m.Update(tea.MouseWheelMsg{X: g.X + 8, Y: g.Y + 10, Button: button})
-				m = next.(Model)
+				m = *next.(*Model)
 				_ = m.View()
 			}
 		})

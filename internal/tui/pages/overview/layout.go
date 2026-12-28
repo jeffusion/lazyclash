@@ -83,7 +83,6 @@ func (o View) Page(width int) PageLayout {
 		return PageLayout{Block: card.Block, Cards: card.cards}
 	}
 	// Carry disabled tracks through the card geometry for image-capable terminals.
-	o.collectDisabledSwitches = o.SwitchPosition != nil
 	paired := width >= overviewPairedWidth
 	columnWidth := (width - 2) / 2
 	var body cardBlock
@@ -111,17 +110,7 @@ func (o View) Page(width int) PageLayout {
 			index++
 		}
 	}
-	page := PageLayout{Block: body.Block, Cards: body.cards, HoverRows: body.hoverRows}
-	if o.collectDisabledSwitches {
-		page.Targets = slices.DeleteFunc(page.Targets, func(hit layout.Region) bool {
-			if hit.Switch && hit.ID == "" {
-				page.DisabledSwitches = append(page.DisabledSwitches, hit)
-				return true
-			}
-			return false
-		})
-	}
-	return page
+	return PageLayout{Block: body.Block, Cards: body.cards, HoverRows: body.hoverRows, Plot: body.plot}
 }
 
 func (o View) renderCard(index, width int) cardBlock {
@@ -166,9 +155,9 @@ func (o View) stackedSummary(width int) cardBlock {
 
 type PageLayout struct {
 	layout.Block
-	Cards            []layout.Region
-	HoverRows        []layout.Region
-	DisabledSwitches []layout.Region
+	Cards     []layout.Region
+	HoverRows []layout.Region
+	Plot      *TrafficPlot
 }
 
 func (p PageLayout) FocusTargets() []layout.Region {
