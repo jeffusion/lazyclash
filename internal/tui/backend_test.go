@@ -174,6 +174,22 @@ func (f *fakeBackend) PrepareRuntimeSettingsEdit(ctx context.Context, current, s
 	restart := active && (current.HTTPControllerAddress() != settings.HTTPControllerAddress() || settings.NewSecret != "")
 	return app.RuntimeSettingsPlan{Current: current, Proposed: settings, ControllerHost: host, Active: active, Changed: current != settings, RestartRequired: restart, AppliedProfile: f.snapshot.Applied}, ctx.Err()
 }
+func (f *fakeBackend) SaveRuntimeSettingsEdit(ctx context.Context, current, settings app.RuntimeSettings) (app.RuntimeSettingsPlan, *app.RuntimeSettingsResult, error) {
+	return fakeSaveRuntimeSettings(ctx, f, current, settings)
+}
+
+func fakeSaveRuntimeSettings(ctx context.Context, f Backend, current, settings app.RuntimeSettings) (app.RuntimeSettingsPlan, *app.RuntimeSettingsResult, error) {
+	plan, err := f.PrepareRuntimeSettingsEdit(ctx, current, settings)
+	if err != nil || !plan.Changed || len(plan.Warnings()) != 0 {
+		return plan, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return plan, nil, err
+	}
+	result, err := f.ApplyRuntimeSettings(ctx, plan)
+	return plan, &result, err
+}
+
 func (f *fakeBackend) SaveBypassRules(_ context.Context, original, custom proxy.BypassRules) error {
 	if f.snapshot.BypassRules != original {
 		return errors.New("changed bypass list")

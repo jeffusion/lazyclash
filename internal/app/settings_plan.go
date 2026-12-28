@@ -190,10 +190,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	plan.guard = a.settingsIdentity(deployed.target, guard, m.BinarySHA, status)
 	checked := &checkedRuntimeSettings{before: m, target: deployed.target, users: users, config: effective}
 	if plan.Changed {
-		if err := a.checkListenerFiles(ctx, proposed); err != nil {
-			return plan, nil, err
-		}
-		if err := checkRuntimePorts(ctx, m, proposed, status); err != nil {
+		if err := a.checkRuntimeListeners(ctx, m, proposed, status); err != nil {
 			return plan, nil, err
 		}
 		checked.geo, err = a.prepareGeoCandidate(ctx, bin, effective)
@@ -210,6 +207,13 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	}
 	plan.seal = runtimeSettingsSeal(plan)
 	return plan, checked, nil
+}
+
+func (a *App) checkRuntimeListeners(ctx context.Context, current manifest, proposed RuntimeSettings, status service.Status) error {
+	if err := a.checkListenerFiles(ctx, proposed); err != nil {
+		return err
+	}
+	return checkRuntimePorts(ctx, current, proposed, status)
 }
 
 // Include the exact instance, files and process in both review and commit.

@@ -52,6 +52,14 @@ func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 	if msg.id != m.id || !m.network.Open || msg.kind == "prepare" && m.network.Step != "preparing" {
 		return nil
 	}
+	if msg.kind == "listener-check" {
+		if m.network.Step != "applying" {
+			return nil
+		}
+		// The direct save stopped before committing. Handle its validation
+		// error or review exactly as a separately prepared plan.
+		msg.kind = "prepare"
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}

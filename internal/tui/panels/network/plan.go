@@ -65,6 +65,7 @@ func (p *Model) Prepared(plan app.RuntimeSettingsPlan, locale i18n.Localizer) Pl
 }
 
 func (p *Model) BeginApply() {
+	p.Access.randomPort = nil
 	p.Step, p.Focus, p.Problem = "applying", "ports.cancel", ""
 	p.Cancelling, p.RefreshError, p.Applied = false, "", false
 	p.Viewport.GotoTop()

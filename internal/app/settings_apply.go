@@ -12,6 +12,42 @@ import (
 	"github.com/nelvko/lazyclash/internal/service"
 )
 
+// SaveRuntimeSettingsEdit checks an explicit listener edit and, when there are
+// no warnings, consumes the validated candidate under the same instance lock.
+// A nil result means no write was attempted. A changed plan returned without
+// a result or error needs review and the usual ApplyRuntimeSettings recheck.
+func (a *App) SaveRuntimeSettingsEdit(ctx context.Context, original, proposed RuntimeSettings) (RuntimeSettingsPlan, *RuntimeSettingsResult, error) {
+	var plan RuntimeSettingsPlan
+	var result *RuntimeSettingsResult
+	err := a.locked(ctx, func() error {
+		var checked *checkedRuntimeSettings
+		var err error
+		plan, checked, err = a.prepareRuntimeSettingsLocked(ctx, &original, proposed, nil)
+		if err != nil {
+			return err
+		}
+		defer checked.geo.Close()
+		if !plan.Changed || len(plan.Warnings()) != 0 {
+			return nil
+		}
+		// The core validation can take seconds. Preserve the installation
+		// and credential checks that would follow a separate review.
+		current, target, err := a.load()
+		if err != nil {
+			return err
+		}
+		if target != checked.target || current.ID != checked.before.ID || current.BinarySHA != checked.before.BinarySHA {
+			return diag.New("diagnostic.settings.reviewChanged", "installation or service changed since review; review the port settings again")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result = new(RuntimeSettingsResult)
+		return a.applyCheckedRuntimeSettingsLocked(ctx, plan, checked, TerminalPreferences{}, TerminalPreferences{}, result)
+	})
+	return plan, result, err
+}
+
 // ApplyRuntimeSettings accepts only a reviewed, unchanged plan. The persistent
 // generation pointer and manifest move together; the existing apply journal
 // restores the previous ports and prior running state after errors or crashes.
@@ -96,7 +132,7 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	defer tx.discard()
 	// Validation may be slow; inspect again immediately before authorizing
 	// any live change. A different running process needs a new user review.
-	status, err := a.Service.Inspect(ctx)
+	status, err := a.serviceProcess(ctx)
 	if err != nil {
 		return err
 	}
@@ -106,6 +142,13 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	if err := a.verifyService(ctx); err != nil {
 		return err
 	}
+	if !fresh.RestartRequired {
+		// A port can be claimed while the candidate is being validated,
+		// even if the instance is stopped. Restarts probe after stopping.
+		if err := a.checkRuntimeListeners(ctx, checked.before, fresh.Proposed, status); err != nil {
+			return err
+		}
+	}
 	// A saved address edited while paused changes only the manifest.
 	// No live patch or recovery restart is needed for that generation switch.
 	hot := fresh.Active && !fresh.RestartRequired && (fresh.accountsChanged || fresh.Current.activeListeners() != active)
@@ -113,6 +156,9 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	tx.ListenerPatch = hot && !fresh.accountsChanged
 	if enabled != nil {
 		tx.PreviousTerminalDefault = &originalPrefs.DefaultEnabled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := tx.begin(); err != nil {
 		return err
@@ -142,15 +188,12 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 		}
 	}
 	if fresh.RestartRequired {
-		stopped, err := a.Service.Inspect(ctx)
+		stopped, err := a.serviceProcess(ctx)
 		if err != nil || stopped.Active {
 			return rollback(errors.Join(diag.New("diagnostic.settings.stopRequired", "managed service did not stop before changing ports"), err))
 		}
 		// Once our old sockets are gone, repeat the preflight without exemptions.
-		if err := a.checkListenerFiles(ctx, fresh.Proposed); err != nil {
-			return rollback(err)
-		}
-		if err := checkRuntimePorts(ctx, manifest{}, fresh.Proposed, service.Status{}); err != nil {
+		if err := a.checkRuntimeListeners(ctx, manifest{}, fresh.Proposed, service.Status{}); err != nil {
 			return rollback(err)
 		}
 	}

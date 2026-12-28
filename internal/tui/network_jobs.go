@@ -101,9 +101,28 @@ func (m *Model) prepareNetwork() tea.Cmd {
 		return nil
 	}
 	original := p.Current
+	if p.Kind == "proxy" || p.Kind == "lan" || p.Kind == "rules" {
+		return m.saveListenerEdit(original, settings)
+	}
 	return m.checkNetwork(func(ctx context.Context) (app.RuntimeSettingsPlan, error) {
 		return backend.PrepareRuntimeSettingsEdit(ctx, original, settings)
 	})
+}
+
+// The application can commit ordinary edits immediately. Treat the
+// whole job as a write so quitting waits for a possible rollback.
+func (m *Model) saveListenerEdit(original, settings app.RuntimeSettings) tea.Cmd {
+	ctx := m.newJob("ports-apply")
+	id, backend := m.id, m.backend
+	m.network.BeginApply()
+	m.message = m.tr("ports.applying_message")
+	return tea.Batch(func() tea.Msg {
+		plan, result, err := backend.SaveRuntimeSettingsEdit(ctx, original, settings)
+		if result == nil {
+			return networkMsg{id: id, kind: "listener-check", plan: plan, err: err}
+		}
+		return networkApplyResult(ctx, id, backend, *result, err)
+	}, m.spinner.Tick)
 }
 
 func (m *Model) checkNetwork(prepare func(context.Context) (app.RuntimeSettingsPlan, error)) tea.Cmd {
@@ -149,10 +168,14 @@ func applyNetworkCommand(p *network.Model, ctx context.Context, id uint64, backe
 		} else {
 			result, err = backend.ApplyRuntimeSettings(ctx, plan)
 		}
-		// Changed survives a failure to publish the new endpoint after commit.
-		return networkMsg{id: id, kind: "apply", result: result, err: err,
-			saveOutcome: observeSave(ctx, backend, err == nil || result.Changed)}
+		return networkApplyResult(ctx, id, backend, result, err)
 	}
+}
+
+func networkApplyResult(ctx context.Context, id uint64, backend snapshotReader, result app.RuntimeSettingsResult, err error) networkMsg {
+	// Changed survives a failure to publish the new endpoint after commit.
+	return networkMsg{id: id, kind: "apply", result: result, err: err,
+		saveOutcome: observeSave(ctx, backend, err == nil || result.Changed)}
 }
 
 func (m *Model) saveCoreEditor() tea.Cmd {

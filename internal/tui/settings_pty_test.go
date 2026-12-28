@@ -296,6 +296,10 @@ func (b *settingsPTYBackend) PrepareRuntimeSettingsEdit(ctx context.Context, cur
 	return b.fakeBackend.PrepareRuntimeSettingsEdit(ctx, current, settings)
 }
 
+func (b *settingsPTYBackend) SaveRuntimeSettingsEdit(ctx context.Context, current, settings app.RuntimeSettings) (app.RuntimeSettingsPlan, *app.RuntimeSettingsResult, error) {
+	return fakeSaveRuntimeSettings(ctx, b, current, settings)
+}
+
 func (b *settingsPTYBackend) ApplyRuntimeSettings(ctx context.Context, plan app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

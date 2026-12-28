@@ -75,6 +75,7 @@ type Backend interface {
 	GetProxyAddress(context.Context, app.ProxyAuthSettings, string) (string, error)
 	GetTerminalProxyAddress(context.Context, app.ProxyAuthSettings, string, int) (string, error)
 	PrepareRuntimeSettingsEdit(context.Context, app.RuntimeSettings, app.RuntimeSettings) (app.RuntimeSettingsPlan, error)
+	SaveRuntimeSettingsEdit(context.Context, app.RuntimeSettings, app.RuntimeSettings) (app.RuntimeSettingsPlan, *app.RuntimeSettingsResult, error)
 	ApplyTerminalSettings(context.Context, app.RuntimeSettingsPlan, app.TerminalPreferences, app.TerminalPreferences) (app.RuntimeSettingsResult, error)
 	ApplyRuntimeSettings(context.Context, app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error)
 }

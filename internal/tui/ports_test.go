@@ -118,17 +118,18 @@ func saveOrdinaryPorts(t *testing.T, m Model) (Model, tea.Cmd) {
 	m.network.Field("ports.http").SetValue("19090")
 	m.layout()
 	m, cmd := clickTarget(t, m, "ports.save")
-	m, cmd = update(m, actionCmd(t, cmd)())
-	if !m.busy || m.network.Step != "applying" || cmd == nil {
-		t.Fatal("ordinary Save did not start applying the prepared settings")
+	if !m.busy || m.job != "ports-apply" || m.network.Step != "applying" || cmd == nil {
+		t.Fatal("ordinary Save did not schedule a single write")
 	}
 	return m, cmd
 }
 
-// finishDirectSave executes both backend commands and verifies there was no confirmation or success dialog.
-func finishDirectSave(t *testing.T, m Model, prepare tea.Cmd) Model {
+// finishDirectSave verifies that an ordinary change needs no user confirmation.
+func finishDirectSave(t *testing.T, m Model, apply tea.Cmd) Model {
 	t.Helper()
-	m, apply := update(m, actionCmd(t, prepare)())
+	if m.network.Step == "preparing" {
+		m, apply = update(m, actionCmd(t, apply)())
+	}
 	if !m.busy || m.network.Step != "applying" || apply == nil {
 		t.Fatalf("ordinary change stopped at %s: %s", m.network.Step, m.network.Problem)
 	}
@@ -348,9 +349,12 @@ func TestRuntimePortsConflictPreservesDraftAndAllowsCorrectionBeforeReview(t *te
 		}
 		return app.RuntimeSettingsPlan{Proposed: settings, Active: true, Changed: true}, nil
 	}
-	b.applySettings = func(context.Context, app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error) {
+	b.applySettings = func(_ context.Context, plan app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error) {
 		applies++
-		return app.RuntimeSettingsResult{}, nil
+		if checks != 2 || plan.Proposed.MixedPort != 18081 || plan.Proposed.HTTPPort != 19090 || plan.Proposed.ControllerPort != 9097 {
+			t.Fatal("apply did not receive the independently checked, corrected settings")
+		}
+		return app.RuntimeSettingsResult{Changed: true, Settings: plan.Proposed}, nil
 	}
 	m := portsModel(t, b)
 	enablePortFields(t, &m, "ports.http")
@@ -367,8 +371,8 @@ func TestRuntimePortsConflictPreservesDraftAndAllowsCorrectionBeforeReview(t *te
 	m, _ = update(m, paste("18081"))
 	m, cmd = update(m, special(tea.KeyEnter))
 	m, _ = update(m, actionCmd(t, cmd)())
-	if checks != 2 || applies != 0 || m.network.Step != "applying" || m.network.Problem != "" || (m.network.Plan.Proposed.MixedPort != 18081 || m.network.Plan.Proposed.HTTPPort != 19090 || m.network.Plan.Proposed.ControllerPort != 9097) {
-		t.Fatal("corrected ports were not reviewed independently before applying")
+	if checks != 2 || applies != 1 || m.network.Open || !m.network.Applied || m.network.Problem != "" {
+		t.Fatal("corrected ports did not apply exactly once")
 	}
 }
 
