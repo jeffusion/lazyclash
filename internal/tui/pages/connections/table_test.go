@@ -58,6 +58,23 @@ func TestConnectionTableNumbersAlignWithTheirHeaders(t *testing.T) {
 	}
 }
 
+func TestDestinationHostPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		host, sniffHost, want string
+	}{
+		{"original.example", "sniffed.example", "original.example:443"},
+		{"", "sniffed.example", "sniffed.example:443"},
+		{"", "", "[2001:db8::1]:443"},
+	} {
+		c := fixtureConnection("target", tc.host, 0)
+		c.Metadata.SniffHost = tc.sniffHost
+		c.Metadata.DestinationIP = "2001:db8::1"
+		if got := Destination(c); got != tc.want {
+			t.Errorf("Destination(host=%q, sniffHost=%q) = %q, want %q", tc.host, tc.sniffHost, got, tc.want)
+		}
+	}
+}
+
 func TestConnectionTablePrioritizesHostAndPreservesOutbound(t *testing.T) {
 	v := ListView{}
 	c := fixtureConnection("long", "abcdefghijklmnopqrstuvw.xy", 0)

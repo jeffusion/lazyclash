@@ -19,7 +19,7 @@ func (f Filter) Matcher() (func(controller.Connection) bool, error) {
 	}
 	return func(c controller.Connection) bool {
 		md := c.Metadata
-		for _, value := range []string{c.ID, md.Host, md.SourceIP, md.SourcePort, md.DestinationIP, md.DestinationPort,
+		for _, value := range []string{c.ID, md.Host, md.SniffHost, md.SourceIP, md.SourcePort, md.DestinationIP, md.DestinationPort,
 			md.Network, md.Type, md.Process, md.ProcessPath, c.Rule, c.RulePayload} {
 			if match(value) {
 				return true

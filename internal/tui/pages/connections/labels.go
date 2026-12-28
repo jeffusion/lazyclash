@@ -1,6 +1,7 @@
 package connections
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"strings"
@@ -68,12 +69,10 @@ func Text(s string) string {
 }
 
 func Destination(c controller.Connection) string {
-	host := c.Metadata.Host
-	if host == "" {
-		host = c.Metadata.DestinationIP
-	}
-	return Address(host, c.Metadata.DestinationPort)
+	md := c.Metadata
+	return Address(cmp.Or(md.Host, md.SniffHost, md.DestinationIP), md.DestinationPort)
 }
+
 func Address(host, port string) string {
 	if host == "" {
 		return "--"

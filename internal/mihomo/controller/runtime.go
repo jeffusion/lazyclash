@@ -31,6 +31,7 @@ type ConnectionMetadata struct {
 	DestinationIP   string `json:"destinationIP"`
 	DestinationPort string `json:"destinationPort"`
 	Host            string `json:"host"`
+	SniffHost       string `json:"sniffHost"`
 	DNSMode         string `json:"dnsMode"`
 	Process         string `json:"process"`
 	ProcessPath     string `json:"processPath"`
