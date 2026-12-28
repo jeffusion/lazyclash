@@ -74,7 +74,11 @@ func (h generationHistory) encode(owner service.InstanceRecord, name string) []b
 	// A checksum detects accidental edits to this private file, including a
 	// copy from a different installation. The receipts still need checking.
 	h.Checksum = ""
-	payload, _ := json.Marshal([]any{owner, name, h})
+	// Granting or revoking NET_ADMIN changes the launch policy of the same
+	// installation. Bind receipts only to its stable identity. canDetach
+	// still rechecks the full registration before removing any directory.
+	identity := service.InstanceRecord{ID: owner.ID, Backend: owner.Backend}
+	payload, _ := json.Marshal([]any{identity, name, h})
 	h.Checksum = digest(payload)
 	raw, _ := json.Marshal(h)
 	return raw

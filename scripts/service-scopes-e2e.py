@@ -893,6 +893,8 @@ def run_scopes(args, work, binary):
         check_recovery(root, fixture, dns, has_ipv6)
         enable_tun(user)
         check_hot_switch(user, user_mixed)
+        assert_subscription_generations(user)
+        print("Both authorized scopes kept only the current and previous subscription generations", flush=True)
         # Cleanup exercises a live authorized user uninstall.
     except BaseException as error:
         failure = error
