@@ -54,7 +54,32 @@ func testRegistry(t *testing.T) (*Client, Owner) {
 	testutil.NoError(t, err)
 	id := Identity{"lazyclash-registry-test", strings.Repeat("d", 24)}
 	c := &Client{Approval: Approval{Identity: id}, registry: reg, lock: f, pid: os.Getpid(), Operation: NewOperation()}
-	return c, Owner{Identity: id, UID: uid, PID: c.pid, StartTicks: st.StartTicks, Namespace: reg.namespace, Boot: reg.boot, Operation: c.Operation, Phase: Preparing}
+	return c, Owner{Identity: id, UID: uid, PID: c.pid, StartTicks: st.StartTicks, Namespace: reg.namespace, PIDNamespace: reg.pidNamespace,
+		Boot: reg.boot, Operation: c.Operation, Phase: Preparing}
+}
+
+func TestNamespaceReservationSurvivesHiddenProcess(t *testing.T) {
+	c, o := testRegistry(t)
+	for _, cause := range []error{os.ErrNotExist, os.ErrPermission} {
+		peer := o
+		peer.UID++
+		// This PID exists but the caller cannot see its /proc entry.
+		if live, err := peer.matchProcess(process.Stat{}, cause); !live || err != nil {
+			t.Fatalf("hidden peer lost a pending reservation for %v: %v", cause, err)
+		}
+		if live, err := o.matchProcess(process.Stat{}, cause); live || !errors.Is(err, cause) {
+			t.Fatalf("accepted an unverifiable local process for %v: %v", cause, err)
+		}
+	}
+	testutil.NoError(t, c.publish(o))
+	other := c.registry
+	other.pidNamespace = "pid:[0]"
+	if got, err := other.find(); err == nil || got.PID != o.PID {
+		t.Fatalf("used a PID outside its namespace: %+v, %v", got, err)
+	}
+	if got, err := c.registry.find(); err != nil || got.PID != o.PID {
+		t.Fatalf("lost the original reservation: %+v, %v", got, err)
+	}
 }
 
 func TestNamespaceOwnerTransactionAndStaleWriter(t *testing.T) {
@@ -127,7 +152,7 @@ func TestNamespaceOwnerDoesNotInferReleaseFromProcessExit(t *testing.T) {
 }
 
 func TestInvalidSharedOwnerCannotBeFollowedOrOverwritten(t *testing.T) {
-	for _, name := range []string{"link", "fifo", "large", "wrong mode", "malformed", "uid", "namespace", "device", "instance", "operation", "phase"} {
+	for _, name := range []string{"link", "fifo", "large", "wrong mode", "malformed", "uid", "namespace", "pid namespace", "device", "instance", "operation", "phase"} {
 		t.Run(name, func(t *testing.T) {
 			c, o := testRegistry(t)
 			p := c.registry.path(o.UID)
@@ -145,6 +170,8 @@ func TestInvalidSharedOwnerCannotBeFollowedOrOverwritten(t *testing.T) {
 				o.UID++
 			case "namespace":
 				o.Namespace += "x"
+			case "pid namespace":
+				o.PIDNamespace = ""
 			case "device":
 				o.Device = "../lo"
 			case "instance":

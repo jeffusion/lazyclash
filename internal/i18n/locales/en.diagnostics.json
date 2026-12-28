@@ -596,6 +596,7 @@
   "diagnostic.release.trust": "Cannot verify the official Mihomo release. Check direct HTTPS access to the GitHub release API and retry.",
   "diagnostic.release.digest": "Mihomo does not match the official SHA-256 digest. Download the release again.",
   "diagnostic.tun.dns": "Mihomo DNS is unavailable for TUN interception: %w",
+  "diagnostic.tun.pidNamespace": "Cannot verify the TUN owner from this PID namespace. Check the original instance before retrying.",
   "diagnostic.tun.reserved": "%s is switching TUN. Wait for that operation to finish.",
   "diagnostic.tun.occupied": "TUN is in use by %s (%s, %s). Turn it off in that instance first.",
   "diagnostic.tun.deviceConflict": "Network device %q is still present or in use.",

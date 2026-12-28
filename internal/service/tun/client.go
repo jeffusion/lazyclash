@@ -22,13 +22,14 @@ const (
 // used to select a process to signal, an executable, or a privileged path.
 type Owner struct {
 	Identity
-	UID        int    `json:"uid"`
-	PID        int    `json:"pid"`
-	StartTicks uint64 `json:"start_ticks"`
-	Namespace  string `json:"namespace"`
-	Boot       string `json:"boot"`
-	Operation  string `json:"operation"`
-	Phase      string `json:"phase"`
+	UID          int    `json:"uid"`
+	PID          int    `json:"pid"`
+	StartTicks   uint64 `json:"start_ticks"`
+	Namespace    string `json:"namespace"`
+	PIDNamespace string `json:"pid_namespace"`
+	Boot         string `json:"boot"`
+	Operation    string `json:"operation"`
+	Phase        string `json:"phase"`
 	Resources
 	InvocationHash string     `json:"invocation_hash,omitempty"`
 	RulesDigest    string     `json:"rules_digest,omitempty"`
@@ -90,7 +91,7 @@ type Client struct {
 }
 
 type registry struct {
-	directory, namespace, boot string
+	directory, namespace, pidNamespace, boot string
 }
 
 func (c *Client) VerifyAuthorization() error {

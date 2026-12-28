@@ -90,7 +90,8 @@ func (c *Client) Prepare(ctx context.Context) error {
 		p.IPv6 = true
 	}
 	o := Owner{Identity: c.Identity, UID: os.Geteuid(), PID: c.pid, StartTicks: st.StartTicks,
-		Namespace: c.registry.namespace, Boot: c.registry.boot, Operation: c.Operation, Phase: Preparing, Resources: p, InvocationHash: c.invocationHash}
+		Namespace: c.registry.namespace, PIDNamespace: c.registry.pidNamespace, Boot: c.registry.boot,
+		Operation: c.Operation, Phase: Preparing, Resources: p, InvocationHash: c.invocationHash}
 	if old.PID != 0 {
 		if !c.Owns(old) || old.PID != c.pid || old.StartTicks != st.StartTicks {
 			return &OccupiedError{old}
@@ -139,7 +140,7 @@ func (c *Client) Commit(ctx context.Context, pid int, cfg mihomo.TUNConfig) erro
 	if err := VerifyProcess(pid, c.CoreUID, true); err != nil {
 		return err
 	}
-	alive, err := o.alive()
+	alive, err := c.registry.alive(o)
 	if err != nil || !alive {
 		return errors.New("Mihomo changed during the TUN operation")
 	}
@@ -291,7 +292,7 @@ func (c *Client) Cleanup(ctx context.Context, completed string) error {
 		return nil
 	}
 	if o.Boot == c.registry.boot {
-		live, err := o.alive()
+		live, err := c.registry.alive(o)
 		if err != nil {
 			return err
 		}

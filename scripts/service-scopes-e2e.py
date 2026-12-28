@@ -488,6 +488,7 @@ def check_tun_family(instance, fixture, dns, has_ipv6):
     assert owner["phase"] == "active" and owner["pid"] == status["Service"]["PID"]
     assert owner["uid"] == (0 if instance.root else os.getuid())
     assert owner["namespace"] == os.readlink("/proc/self/ns/net")
+    assert owner["pid_namespace"] == os.readlink("/proc/self/ns/pid")
     assert owner["index"] == socket.if_nametoindex(device)
     assert instance.process()[2] == 1 << 12
     addresses = json.loads(run(["/usr/sbin/ip", "-j", "addr", "show", "dev", device]).stdout)[0]["addr_info"]

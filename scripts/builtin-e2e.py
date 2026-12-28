@@ -676,6 +676,7 @@ def check_interrupted_tun_activation(root, peer):
             assert blocked and blocked["TUNOccupied"] and not blocked["TUNActual"]
             owner = blocked["TUNOwner"]
             assert owner["pid"] == pid and owner["operation"] == operation and owner["phase"] == "preparing"
+            assert owner["pid_namespace"] == os.readlink("/proc/self/ns/pid")
             assert journal.exists()
             report("Interrupted API request kept its journal and blocked another instance")
         finally:
@@ -751,6 +752,7 @@ def check_native_handoff(temp, stack, binaries, first, root, fixture):
     for i, s in enumerate(states):
         assert s["TUNOccupied"] == (i != active)
         assert s["TUNOwner"]["uid"] == uids[active]
+        assert s["TUNOwner"]["pid_namespace"] == os.readlink("/proc/self/ns/pid")
         assert s["TUNOwner"]["index"] == socket.if_nametoindex(f"Handoff{active}")
     original = [instance.assert_identity(tun=(i == active)) for i, instance in enumerate(instances)]
     check_outbound(active)

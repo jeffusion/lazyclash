@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,11 +84,15 @@ func localRegistry() (registry, error) {
 	if err != nil {
 		return registry{}, err
 	}
+	pidNS, err := process.NamespaceID(0, process.PIDNamespace)
+	if err != nil {
+		return registry{}, err
+	}
 	boot, err := process.BootID()
 	if err != nil {
 		return registry{}, err
 	}
-	return registry{ownerDirectory, ns, boot}, nil
+	return registry{directory: ownerDirectory, namespace: ns, pidNamespace: pidNS, boot: boot}, nil
 }
 
 func (r registry) path(uid int) string {
@@ -135,7 +140,8 @@ func (r registry) read(uid int) (Owner, []byte, error) {
 }
 
 func (o Owner) valid() bool {
-	return o.Identity.valid() && o.PID > 1 && o.StartTicks > 0 && o.Boot != "" && ValidOperation(o.Operation) &&
+	return o.Identity.valid() && o.PID > 1 && o.PID <= math.MaxInt32 && o.StartTicks > 0 &&
+		o.PIDNamespace != "" && o.Boot != "" && ValidOperation(o.Operation) &&
 		(o.Phase == Preparing || o.Phase == Closing || o.Phase == Active && o.Index > 0 && o.Device != "") &&
 		(o.InvocationHash == "" || hexDigest.MatchString(o.InvocationHash)) && o.Resources.valid() && (o.Previous == nil || o.Previous.valid())
 }
@@ -144,10 +150,26 @@ func (p Resources) valid() bool {
 	return p.Index >= 0 && (p.Device == "" || mihomo.ValidDevice(p.Device)) && p.Table >= 0 && p.Rule >= 0 && p.Fallback >= 0
 }
 
-func (o Owner) alive() (bool, error) {
-	st, err := process.ReadStat(o.PID)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+func (r registry) alive(o Owner) (bool, error) {
+	if o.PIDNamespace != r.pidNamespace {
+		return false, diag.New("diagnostic.tun.pidNamespace", "Cannot verify the TUN owner from this PID namespace. Check the original instance before retrying.")
+	}
+	return o.matchProcess(process.ReadStat(o.PID))
+}
+
+func (o Owner) matchProcess(st process.Stat, err error) (bool, error) {
+	// With hidepid=2, even an active owner's /proc entry can return ENOENT.
+	// Signal 0 delivers nothing. It can distinguish a hidden PID from a
+	// missing one, but never proves identity for local commit or cleanup.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+		switch unix.Kill(o.PID, 0) {
+		case unix.ESRCH:
+			return false, nil
+		case nil, unix.EPERM:
+			if o.UID != os.Geteuid() {
+				return true, nil
+			}
+		}
 	}
 	if err != nil {
 		return false, err
@@ -200,7 +222,7 @@ func (r registry) find() (Owner, error) {
 		if raw == nil || o.Boot != r.boot {
 			continue
 		}
-		live, err := o.alive()
+		live, err := r.alive(o)
 		if err != nil {
 			return o, err
 		}
@@ -281,7 +303,7 @@ func (c *Client) publish(o Owner) error {
 		return errors.New("TUN reservation changed during the operation")
 	}
 	if raw != nil && old.Boot == c.registry.boot && (!c.Owns(old) || old.PID != c.pid || old.StartTicks != c.current.StartTicks) {
-		live, err := old.alive()
+		live, err := c.registry.alive(old)
 		if err != nil {
 			return err
 		}
