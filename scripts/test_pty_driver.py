@@ -32,6 +32,20 @@ class PollingTerminal(smoke.Terminal):
 
 
 class PollingTests(unittest.TestCase):
+    def test_committed_install_only_retries_an_explicit_read_failure(self):
+        actions = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["wait_install_actions"]
+        normal = "Import config  Start core"
+        for screen, clicks in ((normal, []), ("Could not refresh the service status.  ›[Refresh]", ["[Refresh]"])):
+            with self.subTest(screen=screen):
+                terminal = Mock()
+                terminal.screen.text.return_value = screen
+                terminal.wait_until.side_effect = lambda ready, *a, **kw: self.assertTrue(ready())
+                terminal.click_text.side_effect = lambda label: setattr(terminal.screen.text, "return_value", normal)
+                terminal.wait.side_effect = lambda label, **kw: self.assertIn(label, terminal.screen.text())
+                actions(terminal)
+                self.assertEqual([c.args[0] for c in terminal.click_text.call_args_list], clicks)
+                terminal.key.assert_not_called()
+
     def test_kitty_counts_startup_icons_through_the_first_plot_only(self):
         graphics = runpy.run_path(str(Path(__file__).with_name("graphics-pty.py")))
         end = graphics["FRAME_END"]

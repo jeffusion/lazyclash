@@ -25,6 +25,21 @@ def wait_log_subscription(terminal):
                         "Log subscription did not become ready", timeout=20)
 
 
+def wait_install_actions(terminal):
+    # The write already committed. On a slow disk or an emulated guest
+    # follow the wizard's explicit read-only recovery, never retry Install.
+    def refresh_offered():
+        text = terminal.screen.text()
+        return "Could not refresh the service status." in text and "[Refresh]" in text
+
+    terminal.wait_until(lambda: "Import config" in terminal.screen.text() or refresh_offered(),
+                        "Verified install did not offer actions or status recovery", timeout=30)
+    if refresh_offered():
+        terminal.click_text("[Refresh]")
+    terminal.wait("Import config", timeout=120)
+    terminal.wait("Start core")
+
+
 def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
     def status():
         return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=15))
@@ -216,8 +231,7 @@ def main():
             # On emulated Linux the real version probes, config validation
             # and systemd registration can outlast the normal UI deadline.
             terminal.wait("is installed and verified", timeout=240, after=mark)
-            terminal.wait("Import config")
-            terminal.wait("Start core")
+            wait_install_actions(terminal)
             if args.conflict_port:
                 for unexpected in (f"127.0.0.1:{args.conflict_port} is unavailable", "Start port conflict", "Change port"):
                     if unexpected in terminal.text():
