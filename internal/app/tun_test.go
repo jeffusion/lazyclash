@@ -179,6 +179,52 @@ func TestTUNHotSwitchNeverTouchesCoreManager(t *testing.T) {
 	}
 }
 
+func TestTUNSwitchChoosesAPIFromEffectiveConfigAndReadsBackBothDirections(t *testing.T) {
+	const patch, reload, readback = "PATCH /configs", "PUT /configs?force=true", "GET /configs"
+	for _, tc := range []struct {
+		name, hijack, request string
+		ipv6Route             bool
+	}{
+		{"switch-only", "[]", patch, true},
+		{"internal-dns", "[any:53]", reload, true},
+		{"without-ipv6-route", "[]", reload, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, base := installedApp(t)
+			s := attachTUN(t, a, base)
+			a.tunIPv6Available = func(context.Context) bool { return tc.ipv6Route }
+			override := []byte("dns: {enable: false}\ntun: {device: TestLink, dns-mode: disabled, dns-hijack: " + tc.hijack + "}\n")
+			testutil.NoError(t, editProfileOverrides(t, a, "", override))
+			_, path, _ := a.paths()
+			ordinary := read(t, path)
+			var calls []string
+			transport := a.HTTP.Transport
+			a.HTTP.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/configs" {
+					calls = append(calls, r.Method+" "+r.URL.RequestURI())
+					if r.Method == http.MethodPut {
+						var body struct{ Payload string }
+						testutil.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+						if body.Payload != string(read(t, path)) {
+							t.Fatal("reload payload and published configuration differ")
+						}
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			s.active = true
+			testutil.NoError(t, a.SetTUN(t.Context(), true))
+			testutil.NoError(t, a.SetTUN(t.Context(), false))
+			if !reflect.DeepEqual(calls, []string{tc.request, readback, tc.request, readback}) {
+				t.Fatalf("controller calls %v", calls)
+			}
+			if len(s.actions) != 0 || !bytes.Equal(ordinary, read(t, path)) {
+				t.Fatal("toggle changed service state or left a modified DNS or address policy")
+			}
+		})
+	}
+}
+
 func TestTUNRecoveryRejectsReversedTransitionBeforeStop(t *testing.T) {
 	a, base := installedApp(t)
 	s := attachTUN(t, a, base)
