@@ -19,8 +19,8 @@ func (m View) Hints() shortcuts.Hints {
 		h.Group(tr("navigation.rules.empty"))
 		return h
 	}
-	if index, found := list.Positions[focus]; found {
-		rule := list.Rows[index]
+	if index, found := list.targetPosition(focus); found {
+		rule := *list.Rows[index]
 		if m.Expanded == Identity(rule) {
 			h.Add(shortcuts.Activate, tr("navigation.rules.collapse"))
 		} else if m.CanExpand(rule) {

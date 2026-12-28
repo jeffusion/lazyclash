@@ -1,8 +1,28 @@
 package widget
 
 import (
+	"regexp"
+	"strings"
 	"testing"
 )
+
+func TestLiteralMatcherAgreesWithRegexp(t *testing.T) {
+	for _, query := range []string{"host", "eDGe", "sK", ".example", "[a]"} {
+		match, err := (MatchOptions{}).Matcher(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
+		for _, n := range []int{0, 120, 126, 127, 128, 129, 300} {
+			for _, suffix := range []string{"HoST", "EDGE", "ſK", ".EXAMPLE", "[A]", "🚀", "\xff"} {
+				v := strings.Repeat("A", n) + suffix
+				if match(v) != re.MatchString(v) {
+					t.Fatalf("%q differs from regexp after %d bytes before %q", query, n, suffix)
+				}
+			}
+		}
+	}
+}
 
 func TestSearchMatcherModesAndUnicodeWords(t *testing.T) {
 	for _, tc := range []struct {
@@ -14,6 +34,12 @@ func TestSearchMatcherModesAndUnicodeWords(t *testing.T) {
 		{name: "whitespace query matches all", query: " \t\n ", value: "event", regex: true, wholeWord: true, want: true},
 		{name: "trim query", query: "  alpha ", value: "ALPHA event", want: true},
 		{name: "case sensitive", query: "Alpha", value: "alpha event", caseSensitive: true},
+		{name: "mixed ASCII case", query: "eDgE", value: "EDGE-01.example", want: true},
+		{name: "Unicode simple fold", query: "sk", value: "ſK", want: true},
+		{name: "case sensitive fold", query: "sk", value: "ſK", caseSensitive: true},
+		{name: "Turkish dotted I", query: "i", value: "İ"},
+		{name: "non-ASCII pattern", query: "ſ", value: "S", want: true},
+		{name: "invalid UTF-8 query", query: "\xff", value: "\xff", invalid: true},
 		{name: "literal punctuation", query: "a.b", value: "a.b", want: true},
 		{name: "literal punctuation does not expand", query: "a.b", value: "axb"},
 		{name: "literal invalid expression", query: "[", value: "[TCP] event", want: true},

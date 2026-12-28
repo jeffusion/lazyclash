@@ -146,14 +146,14 @@ func (m *Model) Reconcile(idle bool) (id string, moved bool) {
 		m.Selected = ""
 		if len(list.Rows) > 0 {
 			m.SelectedIndex = min(m.SelectedIndex, len(list.Rows)-1)
-			m.Selected = Identity(list.Rows[m.SelectedIndex])
+			m.Selected = Identity(*list.Rows[m.SelectedIndex])
 		}
 	}
 	if _, found := list.Position(m.Expanded); !found {
 		m.Expanded = ""
 	}
 	if m.Selected != "" {
-		id = ID(list.Rows[m.SelectedIndex])
+		id = ID(*list.Rows[m.SelectedIndex])
 	}
 	return id, previous != m.SelectedIndex
 }
@@ -161,14 +161,14 @@ func (m *Model) Reconcile(idle bool) (id string, moved bool) {
 func (m *Model) SelectedID(idle bool) string {
 	list := m.List(idle)
 	if index, found := list.Position(m.Selected); found {
-		return ID(list.Rows[index])
+		return ID(*list.Rows[index])
 	}
 	return ""
 }
 
 func (m *Model) Select(id string, idle bool) (controller.Rule, bool) {
 	list := m.List(idle)
-	if index, found := list.Positions[id]; found {
+	if index, found := list.targetPosition(id); found {
 		m.Blur()
 		return m.setSelection(list, index), true
 	}
@@ -176,7 +176,7 @@ func (m *Model) Select(id string, idle bool) (controller.Rule, bool) {
 }
 
 func (m *Model) setSelection(list *List, index int) controller.Rule {
-	rule := list.Rows[index]
+	rule := *list.Rows[index]
 	m.SelectedIndex, m.Selected = index, Identity(rule)
 	return rule
 }

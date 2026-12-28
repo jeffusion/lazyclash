@@ -123,7 +123,7 @@ func (m View) rulesRowLayout(width, prefix int, list *List) rulesRowLayout {
 			offsets := make([]int, len(list.Rows)+1)
 			for i, rule := range list.Rows {
 				offsets[i+1] = offsets[i] + 2
-				if m.inlineRule(rule, width, list.NumberWidth) {
+				if m.inlineRule(*rule, width, list.NumberWidth) {
 					offsets[i+1]--
 				}
 			}
@@ -134,7 +134,7 @@ func (m View) rulesRowLayout(width, prefix int, list *List) rulesRowLayout {
 	if index, ok := list.Position(m.Expanded); ok {
 		height := layout.top(index+1) - layout.top(index)
 		layout.expanded = index
-		layout.extraHeight = m.RowHeight(list.Rows[index], width, list.NumberWidth) - height
+		layout.extraHeight = m.RowHeight(*list.Rows[index], width, list.NumberWidth) - height
 	}
 	return layout
 }
@@ -212,14 +212,14 @@ func (m View) Window(width, start, height int) frame.Body {
 	body.Lines = leading.Lines[first:last:last]
 	if height == 0 {
 		for index, rule := range list.Rows {
-			body.Targets = append(body.Targets, rows.target(rule, index))
+			body.Targets = append(body.Targets, rows.target(*rule, index))
 		}
 		return body
 	}
 
 	var links []layout.Region
 	for index := rows.positionAt(start); index < len(list.Rows); index++ {
-		rule := list.Rows[index]
+		rule := *list.Rows[index]
 		target := rows.target(rule, index)
 		if target.Y >= end {
 			break
@@ -548,7 +548,7 @@ func (m View) empty(width, height int, state widget.EmptyStateOptions) layout.Bl
 func (m View) FocusValid() bool {
 	list := m.List(m.Idle)
 	if strings.HasPrefix(m.Controls.Focus, "rule.") {
-		_, found := list.Positions[m.Controls.Focus]
+		_, found := list.targetPosition(m.Controls.Focus)
 		return found
 	}
 	leading := m.rulesBodyLeading(m.Width, list)
@@ -565,9 +565,9 @@ func (m View) FocusValid() bool {
 func (m View) Target(id string) (layout.Region, bool) {
 	list := m.List(m.Idle)
 	leading := m.rulesBodyLeading(m.Width, list)
-	if index, ok := list.Positions[id]; ok {
+	if index, ok := list.targetPosition(id); ok {
 		rows := m.rulesRowLayout(m.Width, len(leading.Lines), list)
-		return rows.target(list.Rows[index], index), true
+		return rows.target(*list.Rows[index], index), true
 	}
 	return layout.Find(leading.Targets, id)
 }
@@ -580,7 +580,7 @@ func (m View) SelectedRegion() (layout.Region, bool) {
 	}
 	leading := m.rulesBodyLeading(m.Width, list)
 	rows := m.rulesRowLayout(m.Width, len(leading.Lines), list)
-	hit := rows.target(list.Rows[index], index)
+	hit := rows.target(*list.Rows[index], index)
 	hit.H = min(hit.H, max(1, m.Height))
 	return hit, true
 }
