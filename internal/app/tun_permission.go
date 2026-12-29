@@ -27,8 +27,8 @@ type permissionJournal struct {
 	Phase              string
 }
 
-// TUNAuthorization is a foreground use case. The TUI lends its controlling
-// terminal for this entire operation. Passwords never enter application state.
+// TUNAuthorization checks the host before requesting a grant. Only the
+// administrator prompt borrows the TUI's controlling terminal.
 func (a *App) TUNAuthorization(ctx context.Context, revoke bool, review TUNReview) error {
 	if !a.serviceCapabilities().TUN.Supported {
 		return errors.New("network authorization requires Linux")
@@ -44,27 +44,29 @@ func (a *App) TUNAuthorization(ctx context.Context, revoke bool, review TUNRevie
 		if (review.Authorized || review.NeedsRepair) != m.networkAdmin || revoke && !m.networkAdmin || !revoke && review.Authorized {
 			return errors.New("network authorization changed. Review the current installation")
 		}
+		if !revoke && a.hasLiveListeners() {
+			if err := tun.CheckDevice(); err != nil {
+				return err
+			}
+		}
+		if !revoke && status.Active {
+			owner, err := tun.Current()
+			if err != nil {
+				return err
+			}
+			if a.foreignTUN(owner, m.ID) {
+				return &tun.OccupiedError{Owner: owner}
+			}
+		}
 		return a.changePermission(ctx, m, base, status, revoke, false)
 	})
 }
 
+// changePermission also handles revocation during uninstall. Only a
+// foreground grant needs device and ownership preflight.
 func (a *App) changePermission(ctx context.Context, m manifest, base deployedConfig, status service.Status, revoke, removing bool) error {
 	if serviceChanging(status) || !status.Active && !serviceStopped(status) {
 		return errors.New("service state is changing")
-	}
-	if !revoke && a.hasLiveListeners() {
-		if err := tun.CheckDevice(); err != nil {
-			return err
-		}
-	}
-	if !revoke && status.Active {
-		owner, err := tun.Current()
-		if err != nil {
-			return err
-		}
-		if a.foreignTUN(owner, m.ID) {
-			return &tun.OccupiedError{Owner: owner}
-		}
 	}
 	next := m
 	next.networkAdmin = !revoke

@@ -115,7 +115,8 @@ func checkArchive(r io.Reader, expected string) error {
 // VerifyOfficialCore repeats provenance verification *inside* the authorization
 // boundary. A user-writable receipt, filename or -v output is never sufficient.
 // For an unpinned release independently re-fetch the exact archive and compare
-// its decompressed bytes to the candidate in root-owned staging.
+// its decompressed digest to the requested SHA-256. The privileged installer
+// checks that same digest against the file in root-owned staging.
 func VerifyOfficialCore(ctx context.Context, version, asset, binarySHA string) error {
 	r := Info{Version: version, Asset: asset, URL: releaseFiles + version + "/" + asset, Platform: "linux/" + runtime.GOARCH}
 	if err := validRelease(r); err != nil {

@@ -98,6 +98,7 @@ func TestTUNAuthorizationCancellationLeavesGeoRepairPrivate(t *testing.T) {
 		t.Run(fmt.Sprintf("active-%v", active), func(t *testing.T) {
 			a, svc := installedApp(t)
 			attachTUN(t, a, svc)
+			a.tunIPv6Available = func(context.Context) bool { return false }
 			svc.active = active
 			m, base, status, err := a.loadManaged(t.Context())
 			testutil.NoError(t, err)
