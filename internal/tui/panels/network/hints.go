@@ -89,10 +89,13 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		}
 	case "bypass.lan", "bypass.refresh":
 		label = m.Locale.T(p.Focus)
-	case "tun.revoke":
-		label = m.Locale.T("tun.revoke")
+	case "tun.revoke", "tun.exclusions", "tun.clearList":
+		label = m.Locale.T(p.Focus)
 	case "ports.apply":
 		label = m.Locale.T(p.ApplyLabelKey())
+		if p.Kind == "tun.exclusions" {
+			label = m.SaveLabel()
+		}
 	case "ports.retry":
 		label = m.Locale.T("ports.retry")
 	default:

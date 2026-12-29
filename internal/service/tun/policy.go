@@ -28,7 +28,7 @@ type policyRule struct {
 func (c tunClaim) policy(family string) []policyRule {
 	var rules []policyRule
 	r := c.Resources
-	add := func(offset int, source string, uid, table int) {
+	add := func(offset int, source, destination string, uid, table int) {
 		priority := r.Rule + offset
 		args := []string{"priority", strconv.Itoa(priority)}
 		match := map[string]any{"priority": priority, "src": "all"}
@@ -40,6 +40,14 @@ func (c tunClaim) policy(family string) []policyRule {
 			// packets must never be steered into an unprivileged TUN queue.
 			args = append(args, "iif", "lo")
 			match["iif"] = "lo"
+			if destination != "" {
+				args = append(args, "to", destination)
+				prefix := netip.MustParsePrefix(destination)
+				match["dst"] = prefix.Addr().String()
+				if prefix.Bits() < prefix.Addr().BitLen() {
+					match["dstlen"] = prefix.Bits()
+				}
+			}
 			if source != "" {
 				prefix := netip.MustParsePrefix(source)
 				args = append(args, "from", source)
@@ -67,22 +75,37 @@ func (c tunClaim) policy(family string) []policyRule {
 
 	// Install jump targets and exceptions before any catch-all. New route
 	// lookups need a source, established proxy connections already have one.
-	if family == "-6" || c.OwnerUID == 0 {
-		add(10, "", 0, 0)
+	var destinations []string
+	for _, cidr := range c.ExcludeCIDRs {
+		if netip.MustParsePrefix(cidr).Addr().Is4() == (family == "-4") {
+			destinations = append(destinations, cidr)
+		}
 	}
+	if family == "-6" || c.OwnerUID == 0 || len(destinations) != 0 {
+		add(10, "", "", 0, 0)
+	}
+	shift := 0
 	if c.OwnerUID == 0 {
 		// The dedicated proxy identity must follow the original policy, even
 		// when there is no default route in main.
-		add(0, "", c.CoreUID, 0)
+		add(0, "", "", c.CoreUID, 0)
+	}
+	// All destinations have the same action. Resume the host's policy
+	// after our block, including any VPN rules, without forcing table main.
+	if len(destinations) != 0 {
+		shift++
+		for _, dst := range destinations {
+			add(shift, "", dst, c.OwnerUID, 0)
+		}
 	}
 	if family == "-4" {
-		add(1, subnet4.Masked().String(), c.OwnerUID, r.Table)
-		add(2, "0.0.0.0/32", c.OwnerUID, r.Table)
+		add(shift+1, subnet4.Masked().String(), "", c.OwnerUID, r.Table)
+		add(shift+2, "0.0.0.0/32", "", c.OwnerUID, r.Table)
 	} else {
-		add(1, subnet6.Masked().String(), c.OwnerUID, r.Table)
-		add(2, "::/1", c.OwnerUID, 0)
-		add(3, "8000::/1", c.OwnerUID, 0)
-		add(4, "", c.OwnerUID, r.Table)
+		add(shift+1, subnet6.Masked().String(), "", c.OwnerUID, r.Table)
+		add(shift+2, "::/1", "", c.OwnerUID, 0)
+		add(shift+3, "8000::/1", "", c.OwnerUID, 0)
+		add(shift+4, "", "", c.OwnerUID, r.Table)
 	}
 	return rules
 }

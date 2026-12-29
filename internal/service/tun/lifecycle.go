@@ -15,9 +15,12 @@ import (
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
+var errExclusionsChanged = errors.New("destination exclusions differ from the current TUN session; restart TUN")
+
 // Lifecycle is private to the privileged worker. It takes only verified
 // identities. The worker never opens files in the core installation.
 type Lifecycle struct {
+	excludeCIDRs      []string
 	Name, InstanceID  string
 	ownerUID, coreUID int
 	grant, invocation string
@@ -40,6 +43,9 @@ func (t Lifecycle) CheckConflict(ctx context.Context) error {
 	c, _, err := t.claim()
 	if err == nil {
 		if t.ownsInstallation(c) {
+			if !slices.Equal(c.ExcludeCIDRs, t.excludeCIDRs) {
+				return errExclusionsChanged
+			}
 			return nil
 		}
 		return conflict(c)
@@ -86,6 +92,9 @@ func (t Lifecycle) Prepare(ctx context.Context) error {
 	c, _, err := t.claim()
 	if err == nil {
 		if t.owns(c) && c.IfIndex != 0 {
+			if !slices.Equal(c.ExcludeCIDRs, t.excludeCIDRs) {
+				return errExclusionsChanged
+			}
 			return nil
 		}
 		return conflict(c)
@@ -102,7 +111,8 @@ func (t Lifecycle) Prepare(ctx context.Context) error {
 		return err
 	}
 	c = tunClaim{Service: t.Name, Instance: t.InstanceID, OwnerUID: t.ownerUID, CoreUID: t.coreUID, Grant: t.grant,
-		Resources: r, Invocation: t.invocation, Alias: "lazyclash:" + t.InstanceID + ":" + t.invocation, Zone: 1024 + int(zone.Int64())}
+		ExcludeCIDRs: t.excludeCIDRs,
+		Resources:    r, Invocation: t.invocation, Alias: "lazyclash:" + t.InstanceID + ":" + t.invocation, Zone: 1024 + int(zone.Int64())}
 	if err := t.save(c, nil); err != nil {
 		return err
 	}
@@ -222,6 +232,9 @@ func (t Lifecycle) routesReady(ctx context.Context, publish bool) error {
 	}
 	if !t.owns(c) {
 		return conflict(c)
+	}
+	if !slices.Equal(c.ExcludeCIDRs, t.excludeCIDRs) {
+		return errExclusionsChanged
 	}
 	if !publish && !c.Ready {
 		return errors.New("TUN routing is not active")

@@ -99,7 +99,7 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 					return fmt.Errorf("running TUN differs from saved policy; restart the service")
 				}
 				if enabled {
-					network, err := a.networkFor(m.ID, "")
+					network, err := a.tunPolicy(m, "")
 					if err != nil {
 						return err
 					}
@@ -115,7 +115,7 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 			return nil
 		}
 		change := &tunTransition{Old: m.TUN, New: enabled, Operation: tun.NewOperation()}
-		c, err := a.networkFor(m.ID, change.Operation)
+		c, err := a.tunPolicy(m, change.Operation)
 		if err != nil {
 			return err
 		}
@@ -135,6 +135,9 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 		nextManifest.TUN = enabled
 		nextConfig, err := a.tunConfig(ctx, &nextManifest, base.raw)
 		if err != nil {
+			return err
+		}
+		if err := validateTUNPolicy(nextManifest, nextConfig); err != nil {
 			return err
 		}
 		candidate, err := a.prepareGeoCandidate(ctx, bin, nextConfig)
@@ -334,7 +337,7 @@ func (a *App) TUNAuthorization(ctx context.Context, revoke bool, review TUNRevie
 }
 
 func (a *App) checkTUNConflict(ctx context.Context, m manifest) error {
-	c, err := a.networkFor(m.ID, "")
+	c, err := a.tunPolicy(m, "")
 	if err != nil {
 		return err
 	}
@@ -412,8 +415,11 @@ func (a *App) ServiceLifecycle(ctx context.Context, action string) error {
 		}
 		return c.Cleanup(ctx)
 	}
-	m, _, err := a.load()
+	m, deployed, err := a.loadCurrent()
 	if err != nil {
+		return err
+	}
+	if err := validateTUNPolicy(m, deployed.raw); err != nil {
 		return err
 	}
 	switch action {
@@ -428,7 +434,7 @@ func (a *App) ServiceLifecycle(ctx context.Context, action string) error {
 	if !m.TUN {
 		return nil
 	}
-	c, err := a.networkFor(m.ID, operation)
+	c, err := a.tunPolicy(m, operation)
 	if err != nil {
 		return err
 	}

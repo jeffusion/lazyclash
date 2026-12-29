@@ -70,6 +70,17 @@ func (m *Model) networkTUNDocument(width int) (modal.Document, []modal.Action, s
 	d.Line(m.tunImpact(s.Service.Active))
 	d.Hint(m.tr("network.tunConfig.preset"))
 	buttons = []modal.Action{{ID: "ports.cancel", Label: m.tr("ports.cancel")}}
+	d.Blank()
+	count := m.tr("tun.exclusions.unset")
+	if len(s.TUNExcludeCIDRs) > 0 {
+		count = m.tr("tun.exclusions.count", len(s.TUNExcludeCIDRs))
+	}
+	d.Value(m.tr("tun.exclusions"), count)
+	if reason := m.tunExclusionBlock(); reason != "" {
+		d.Hint(reason)
+	} else {
+		buttons = append(buttons, modal.Action{ID: "tun.exclusions", Label: m.tr("tun.exclusions")})
+	}
 	if user && s.Capabilities.TUNAuthorized && !s.TUN && !m.network.TUN.Enabled {
 		buttons = append(buttons, modal.Action{ID: "tun.revoke", Label: m.tr("tun.revoke")})
 	}
@@ -91,6 +102,10 @@ func (m *Model) networkTUNActivate(id string) tea.Cmd {
 		return nil
 	}
 	switch id {
+	case "tun.exclusions":
+		if m.tunExclusionBlock() == "" {
+			m.network.OpenTUNExclusions(m.snapshot)
+		}
 	case "tun.revoke":
 		if m.snapshot.Capabilities.TUNScope != "uid" || !m.snapshot.Capabilities.TUNAuthorized || m.snapshot.TUN || m.network.TUN.Enabled {
 			return nil

@@ -28,7 +28,7 @@ func (p *Model) accessLayout() bool {
 }
 
 func (p *Model) proxySettings() bool {
-	return p.Kind == "bypass" || p.Kind == "terminal" || p.Kind == "system" || p.Kind == "tun"
+	return p.Kind == "bypass" || p.Kind == "terminal" || p.Kind == "system" || p.Kind == "tun" || p.Kind == "tun.exclusions"
 }
 
 func (p *Model) DialogWidth(w int, activation string, icons widget.Icons) int {
@@ -229,6 +229,8 @@ func (p *Model) DrawDialog(surface widget.Surface, dialog Dialog, inset int, sub
 		title = "access." + p.Kind + "Title"
 	} else if p.Kind == "tun" {
 		title = tunTitle
+	} else if p.Kind == "tun.exclusions" {
+		title = p.Kind
 	} else if p.Kind != "" {
 		title = "network." + p.Kind + "Config.title"
 	}

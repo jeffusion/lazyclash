@@ -19,9 +19,10 @@ import (
 )
 
 type Snapshot struct {
-	TUN       bool
-	TUNActual *bool // Listener and routing observed together. Nil when unknown.
-	TUNError  string
+	TUN             bool
+	TUNExcludeCIDRs []string `json:"-" yaml:"-"`
+	TUNActual       *bool    // Listener and routing observed together. Nil when unknown.
+	TUNError        string
 
 	TUNDiagnostic       error `json:"-"`
 	Installed           bool
@@ -157,7 +158,7 @@ func (a *App) Snapshot(ctx context.Context) (Snapshot, error) {
 		readCtx, stop := snapshotReadContext(ctx, 2*time.Second)
 		query.fetch(readCtx, client)
 		if query.configErr == nil && query.config.TUN {
-			n, err := a.networkFor(query.source.Installation, "")
+			n, err := a.policyNetwork(query.source.Installation, "", out.TUNExcludeCIDRs)
 			if err == nil {
 				query.routed, err = n.Active(readCtx, query.source.PID)
 			}
@@ -186,6 +187,7 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 	}
 	if err == nil {
 		out.TUN = m.TUN
+		out.TUNExcludeCIDRs = m.TUNExcludeCIDRs
 		out.Installed = true
 		out.ConfigReady = true
 		out.Version = m.Version

@@ -13,6 +13,7 @@ import (
 
 type Client struct {
 	Service, Instance, Key string
+	ExcludeCIDRs           []string
 	// A cold start uses the manager's invocation ID across pre/post hooks.
 	// An interactive transition gets a fresh operation ID.
 	Operation string
@@ -62,11 +63,13 @@ func (c Client) valid() bool {
 }
 
 // The wire format deliberately has no UID, filesystem path, interface name,
-// routing option or shell command. The worker reconstructs the policy.
+// arbitrary routing option or shell command. The worker validates destination
+// prefixes and reconstructs the policy. Strict older decoders reject nonempty lists.
 type request struct {
 	Verb, Service, Instance, Key, Operation string
 	PID                                     int
 	StartTicks                              uint64
+	ExcludeCIDRs                            []string `json:",omitempty"`
 }
 
 type response struct {
@@ -75,5 +78,5 @@ type response struct {
 }
 
 func (c Client) identity() request {
-	return request{Service: c.Service, Instance: c.Instance, Key: c.Key, Operation: c.Operation}
+	return request{Service: c.Service, Instance: c.Instance, Key: c.Key, Operation: c.Operation, ExcludeCIDRs: c.ExcludeCIDRs}
 }

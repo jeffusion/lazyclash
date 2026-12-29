@@ -25,12 +25,13 @@ type tunClaim struct {
 	Zone                          int
 	Filter                        string
 	Ready                         bool
+	ExcludeCIDRs                  []string `json:",omitempty"`
 	Routes4, Routes6              []json.RawMessage
 }
 
 func (c tunClaim) valid() bool {
 	r, err := mihomo.ManagedTUN(c.Service)
-	return err == nil && c.Resources == r && validID.MatchString(c.Instance) &&
+	return err == nil && validExclusions(c.ExcludeCIDRs) && c.Resources == r && validID.MatchString(c.Instance) &&
 		validInvocation.MatchString(c.Invocation) && c.Zone >= 1024 && c.Zone < 65535 &&
 		c.OwnerUID >= 0 && c.CoreUID > 0 && (c.OwnerUID == 0 || c.CoreUID == c.OwnerUID) &&
 		c.IfIndex >= 0 && c.Alias == "lazyclash:"+c.Instance+":"+c.Invocation &&
@@ -69,6 +70,9 @@ func protectedTUNDir(path string) error {
 }
 
 func (t Lifecycle) validate() error {
+	if !validExclusions(t.excludeCIDRs) {
+		return fmt.Errorf("invalid TUN exclusions")
+	}
 	privileged := canManage()
 	if t.privileged != nil {
 		privileged = t.privileged()

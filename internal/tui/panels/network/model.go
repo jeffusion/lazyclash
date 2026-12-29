@@ -1,6 +1,9 @@
 package network
 
 import (
+	"strings"
+
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 
@@ -74,6 +77,22 @@ type Editor struct {
 
 type TUNDraft struct {
 	Original, Enabled bool
+	Review            app.TUNReview
+	Exclusions        []string
+}
+
+const TUNExclusionField = "tun.cidrs"
+
+func (p *Model) OpenTUNExclusions(s app.Snapshot) {
+	parent := *p
+	parent.Focus = "tun.exclusions"
+	*p = New()
+	p.Kind, p.Open, p.Parent = "tun.exclusions", true, &parent
+	p.Step, p.Focus, p.Reveal = "edit", TUNExclusionField, true
+	p.TUN.Review = s.TUNReview()
+	p.Access.Areas = map[string]*textarea.Model{
+		TUNExclusionField: widget.NewTextarea(strings.Join(s.TUNExcludeCIDRs, "\n"), "192.0.2.0/24", 4),
+	}
 }
 
 func (d TUNDraft) Changed() bool {

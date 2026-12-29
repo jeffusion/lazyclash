@@ -64,6 +64,10 @@ func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 	}
 	p.Cancelling, p.Reveal = false, true
 	m.reconcileSave(msg.saveOutcome)
+	if msg.kind == "tun.exclusions" {
+		m.acceptTUNExclusions(msg)
+		return nil
+	}
 	if msg.kind == "bypass" || msg.kind == "bypass-refresh" {
 		m.acceptBypass(msg)
 		return nil
@@ -231,6 +235,9 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 			m.cancelTask(false)
 		}
 		return nil
+	}
+	if p.Kind == "tun.exclusions" && id != "ports.cancel" {
+		return m.tunExclusionAction(id)
 	}
 	if strings.HasPrefix(id, "bypass.") {
 		return m.bypassAction(id)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,11 @@ func (w *worker) identity(r request) (Lifecycle, error) {
 	t := Lifecycle{Name: r.Service, InstanceID: r.Instance, ownerUID: w.uid, coreUID: w.uid, invocation: NewOperation()}
 	if !validName(r.Service) || !validID.MatchString(r.Instance) || !validInvocation.MatchString(r.Operation) || !validKey.MatchString(r.Key) {
 		return t, errors.New("invalid TUN request")
+	}
+	var err error
+	t.excludeCIDRs, err = NormalizeExclusions(r.ExcludeCIDRs)
+	if err != nil {
+		return t, err
 	}
 	if w.uid == 0 {
 		uid, _, err := service.ServiceIdentity(r.Service)
@@ -129,6 +135,11 @@ func (w *worker) handle(ctx context.Context, r request) (bool, error) {
 				return false, nil
 			}
 			return false, errors.New("TUN conflict: another installation owns the network session")
+		}
+		if r.Verb != "withdraw" && r.Verb != "release" {
+			if !slices.Equal(t.excludeCIDRs, w.lease.excludeCIDRs) {
+				return false, errExclusionsChanged
+			}
 		}
 		t = *w.lease
 	}
@@ -266,7 +277,7 @@ func (w *worker) expired(now time.Time) bool {
 	// A listener can be detached independently of the core (e.g. reload).
 	// Allow a brief reattachment, but never leave a dead queue routing traffic.
 	c, _, err := w.lease.claim()
-	if err != nil || !w.lease.owns(c) {
+	if err != nil || !w.lease.owns(c) || !slices.Equal(c.ExcludeCIDRs, w.lease.excludeCIDRs) {
 		return true
 	}
 	if firewallChanged(w.firewallFD) {

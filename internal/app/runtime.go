@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
+	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
 	"github.com/nelvko/lazyclash/internal/service"
 )
@@ -159,6 +160,19 @@ func (a *App) waitReady(ctx context.Context, m manifest) error {
 			}
 			cfg, err := client.Configuration(ctx)
 			if err == nil && cfg.TUN {
+				if len(m.TUNExcludeCIDRs) != 0 {
+					n, err := a.tunPolicy(m, "")
+					if err != nil {
+						return err
+					}
+					active, err := n.Active(ctx, status.PID)
+					if err != nil {
+						return err
+					}
+					if !active {
+						return diag.New("diagnostic.snapshot.tunMissing", "Mihomo has opened TUN but its routes are inactive.")
+					}
+				}
 				return nil
 			}
 		}
@@ -253,6 +267,9 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 		return err
 	}
 	if m.TUN {
+		if err := mihomo.ValidateTUNExclusions(deployed.raw, m.TUNExcludeCIDRs); err != nil {
+			return err
+		}
 		if err := a.checkTUNConflict(ctx, m); err != nil {
 			return err
 		}

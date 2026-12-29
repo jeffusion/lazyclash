@@ -17,6 +17,7 @@ import (
 type manifest struct {
 	Backend            string                 `json:"backend"`
 	TUN                bool                   `json:"tun"`
+	TUNExcludeCIDRs    []string               `json:"tun_exclude_cidrs,omitempty"`
 	LifecycleSHA       string                 `json:"lifecycle_sha256,omitempty"`
 	Build              *buildRecord           `json:"build,omitempty"`
 	EditNotices        int                    `json:"edit_notices,omitempty"`
@@ -198,6 +199,10 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	m.proxyUsers, m.accessRules = applied.ProxyUsers, applied.AccessRules
 	m.groupOrder = applied.GroupOrder
 	m.Mode, m.CoreSettings = applied.Mode, applied.General
+	m.TUNExcludeCIDRs, err = NormalizeTUNExclusions(m.TUNExcludeCIDRs)
+	if err != nil {
+		return m, deployedConfig{}, err
+	}
 	m.DNSOverride, err = m.DNSOverride.Normalize()
 	if err != nil {
 		return m, deployedConfig{}, err

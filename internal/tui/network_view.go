@@ -18,6 +18,10 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 		return m.networkTUNDocument(width)
 	}
 	d := modal.Document{Icons: m.icons(), Pointer: m.network.PointerFocus, Locale: m.locale, Width: width, Hover: m.hover, Plain: m.lowColor(), Busy: m.busy}
+	if p.Kind == "tun.exclusions" {
+		buttons := m.tunExclusionDocument(&d)
+		return d, buttons, ""
+	}
 	if p.StartConflict != nil {
 		buttons := m.startPortDocument(&d)
 		return d, buttons, ""
