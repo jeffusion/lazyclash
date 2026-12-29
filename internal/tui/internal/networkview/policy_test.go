@@ -79,8 +79,10 @@ func TestTemporaryBashRequiresVerifiedListenerOrStoppedCore(t *testing.T) {
 	v.StateUnavailable = true
 	check("dashboard.status.unknown", "", false, 17891)
 	v.StateUnavailable = false
-	s.Service.State = "reloading"
-	check("dashboard.status.unknown", "", false, 17891)
+	for _, state := range []string{"activating", "reloading", "deactivating"} {
+		s.Service.State = state
+		check("dashboard.status.unknown", "", false, 0)
+	}
 	s.Service.State = "active"
 	s.TerminalPortIssue = app.TerminalPortDisabled
 	check("dashboard.status.unavailable", "", false, 0)
