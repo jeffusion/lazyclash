@@ -31,6 +31,11 @@ func TestTerminalSettingsDistinguishExternalAddressesFromTakeover(t *testing.T) 
 			t.Fatalf("%s: external proxy shown = %t", state, show)
 		}
 	}
+	m.snapshot.TerminalProxy = shellproxy.Status{State: "unsupported", Shell: "dash", External: true, CanStartBash: true}
+	state, help := m.terminalState(m.navigationOptions().networkView())
+	if state != m.tr("terminal.state.external") || help != m.tr("dashboard.network.temporaryHelp") {
+		t.Fatalf("inherited proxy hid temporary Bash guidance: %s / %s", state, help)
+	}
 }
 
 func TestTerminalAuthMismatchExplainsBothAccessMethods(t *testing.T) {

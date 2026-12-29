@@ -173,20 +173,20 @@ func (m *Model) terminalState(view networkview.State) (state, help string) {
 	case status.ShowExternal():
 		state = m.tr("terminal.state.external")
 	case !view.HasAutomaticTerminal():
-		if m.snapshot.TerminalCanOpenBash() {
-			help = m.tr("dashboard.network.temporaryHelp")
-		} else if !shellproxy.ManualShell(status.Shell) {
-			help = m.tr("network.manualConfig.direct")
-		}
-		return m.tr(view.ManualStatusKey()), help
+		state = m.tr(view.ManualStatusKey())
 	case status.RevisionOnly:
 		state = m.tr("terminal.state.unchanged", m.terminalDefaultLabel(status.Desired))
 	default:
 		state = m.tr("terminal.state." + status.State)
 	}
-	if m.snapshot.TerminalListenerIssue() == app.TerminalCoreStopped {
+	switch {
+	case m.snapshot.TerminalCanOpenBash():
+		help = m.tr("dashboard.network.temporaryHelp")
+	case !view.HasAutomaticTerminal() && !shellproxy.ManualShell(status.Shell):
+		help = m.tr("network.manualConfig.direct")
+	case m.snapshot.TerminalListenerIssue() == app.TerminalCoreStopped && (view.HasAutomaticTerminal() || status.ShowExternal()):
 		help = m.tr("network.manualConfig.stopped")
-	} else if status.Managed && m.snapshot.TerminalAuthRequired {
+	case status.Managed && m.snapshot.TerminalAuthRequired:
 		help = m.tr("network.terminalConfig.authHelp")
 	}
 	return state, help
