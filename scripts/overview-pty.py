@@ -1609,17 +1609,20 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     terminal.wait(words["terminal.title"])
     open_terminal_settings(terminal, words)
     help_text = words["network.terminalConfig.defaultHelp"]
+    label = words["network.manualConfig.variables"]
     for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
-        label = words["network.manualConfig.variables" if width > 40 else "network.manualConfig.variablesShort"]
         terminal.wait(label)
         text = terminal_dialog_text(terminal, words, profile)
         assert text.count("Bash") == 2 and text.count("127.0.0.1:17897") == 1, text
-        assert any(label in line and re.search("Bash.*⧉", line) for line in text.splitlines()), text
+        lines = text.splitlines()
+        label_row = next(y for y, line in enumerate(lines) if label in line)
+        action_row = next(y for y, line in enumerate(lines) if re.search("Bash.*⧉", line))
+        assert action_row == label_row or (width == 40 and action_row == label_row + 1), text
         labels = (words["network.terminalConfig.shell"], words["network.terminalConfig.state"],
                   words["network.manualConfig.address"])
-        rows = [y for y, line in enumerate(text.splitlines()) if any(label in line for label in labels)]
+        rows = [y for y, line in enumerate(lines) if any(label in line for label in labels)]
         step = 1 if height == 16 else 2
         assert len(rows) == 3 and rows[1] - rows[0] == rows[2] - rows[1] == step, text
         assert words["network.terminalConfig.default"] in text and help_text[:16] not in text
@@ -1627,6 +1630,14 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
         preview.capture(terminal, output, f"terminal-settings-{width}x{height}", args)
     terminal.resize(120, 32)
     terminal.settle()
+    row = terminal.screen.require_text(label)[1]
+    x, y = next(point for point in text_points(terminal, "⧉") if point[1] == row)
+    terminal.hover(x, y)
+    terminal.wait_until(lambda: any(abs(tx - x) < 6 and abs(ty - y) <= 2
+                                   for tx, ty in text_points(terminal, words["tooltip.copy"])),
+                        "missing short copy hint next to the icon")
+    assert words["network.manualConfig.applyHelp"][:14] not in terminal.screen.text()
+    preview.capture(terminal, output, "copy-hover-120x32", args)
     terminal.key(b"\x1bOP")
     terminal.wait(words["network.manualConfig.applyHelp"][:14])
     preview.capture(terminal, output, "copy-help-120x32", args)

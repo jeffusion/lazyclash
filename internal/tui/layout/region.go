@@ -29,6 +29,7 @@ type Tooltip struct {
 	Owner, Text  string
 	HoverID      string          // Optional subregion with its own hint but the same click action.
 	MessageKey   string          // Shared controls can defer translation until their frame is displayed.
+	HelpKey      string          // Optional longer explanation requested with F1 or ?.
 	OnFocus      bool            // Show automatically after keyboard focus settles on this action.
 	HasConfigKey bool            // The last line lists the associated YAML keys.
 	KeepKeyHints bool            // Keep the focused control's shortcuts in the footer while shown.

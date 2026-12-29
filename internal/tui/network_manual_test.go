@@ -10,6 +10,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/i18n"
 	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
+	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 )
 
@@ -123,6 +124,66 @@ func TestTerminalDefaultExplanationOnlyOnDemand(t *testing.T) {
 		if !m.network.Open || m.network.Focus != "terminal.default" || m.tooltip.open != "" {
 			t.Fatal("closing the explanation dismissed the editor")
 		}
+	}
+}
+
+func TestTerminalCopyLabelAndHelp(t *testing.T) {
+	for _, tc := range []struct{ lang, label string }{
+		{i18n.Chinese, "代理环境变量"},
+		{i18n.English, "Proxy environment variables"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			b := hostTUNBackend()
+			b.snapshot.Service.Active, b.snapshot.TerminalPort = true, 18081
+			m := terminalConfigModel(t, b)
+			defer m.stopRuntime()
+			m.locale = i18n.New(tc.lang)
+			m.width, m.height = 120, 32
+			m.network.Terminal.CopyFormat = "powershell"
+			for _, width := range []int{50, 28} {
+				doc, _, _ := m.networkDocument(width)
+				format, ok := layout.Find(doc.Targets, network.TerminalFormatID)
+				copy, enabled := layout.Find(doc.Targets, "terminal.copyApply")
+				if !ok || !enabled || format.Y != copy.Y || format.X+format.W >= copy.X || copy.X+copy.W != width {
+					t.Fatalf("misaligned format and copy button at width %d: %+v %+v", width, format, copy)
+				}
+				labelRow := copy.Y
+				if width == 28 {
+					labelRow--
+				}
+				if labelRow < 0 || !strings.HasPrefix(ansi.Strip(doc.Lines[labelRow]), tc.label) ||
+					!strings.Contains(ansi.Strip(doc.Lines[copy.Y]), "PowerShell") {
+					t.Fatalf("missing full label or format at width %d:\n%s", width, ansi.Strip(strings.Join(doc.Lines, "\n")))
+				}
+			}
+			m.layout()
+			icon := findTarget(t, m, "terminal.copyApply")
+			check := func(key string) {
+				t.Helper()
+				tip := tooltipAnchor(m.tooltip.anchors, m.tooltip.open)
+				if tip.ID != icon.ID || tip.Tooltip.Text != m.tr(key) || m.tooltip.bounds.W == 0 {
+					t.Fatalf("expected visible %s, got %q", key, tip.Tooltip.Text)
+				}
+			}
+			m, _ = update(m, tea.MouseMotionMsg{X: icon.X + icon.W/2, Y: icon.Y})
+			m, _ = update(m, m.tooltip.generation)
+			check("tooltip.copy")
+			m, _ = update(m, special(tea.KeyF1))
+			check("network.manualConfig.applyHelp")
+			m, _ = update(m, special(tea.KeyF1))
+			if m.tooltip.open != "" || !m.network.Open || m.network.Focus != icon.ID {
+				t.Fatal("F1 did not dismiss help and keep focus")
+			}
+			m, _ = update(m, shiftTab(), special(tea.KeyTab))
+			m = finishFocusTooltip(t, m)
+			check("tooltip.copy")
+			m, _ = update(m, key("?"))
+			check("network.manualConfig.applyHelp")
+			m, _ = update(m, special(tea.KeyEscape))
+			if m.tooltip.open != "" || !m.network.Open || m.network.Focus != icon.ID {
+				t.Fatal("Escape dismissed the editor instead of the help")
+			}
+		})
 	}
 }
 

@@ -87,7 +87,10 @@ func (m Editor) TerminalCommands(d *modal.Document, env TerminalEnvironment, exp
 
 	// Show the actual shell name for the shared Bash / Zsh / Dash syntax.
 	// The full menu can grow to the left without moving the copy icon.
-	copy := m.copyButton("terminal.copyApply", "network.manualConfig.applyHelp", enabled)
+	copy := m.copyButton("terminal.copyApply", "tooltip.copy", enabled)
+	if len(copy.Targets) > 0 {
+		copy.Targets[0].Tooltip.HelpKey = "network.manualConfig.applyHelp"
+	}
 	trigger := widget.Select{Icons: d.Icons, Value: ShellName(format)}
 	if format == "" {
 		trigger.Placeholder = m.Locale.T("network.manualConfig.choose")
@@ -129,9 +132,6 @@ func (m Editor) terminalAction(d *modal.Document, key string, actions layout.Blo
 	d.PreferGap()
 	left := d.Width - ansi.StringWidth(actions.Lines[0])
 	label := m.Locale.T("network.manualConfig." + key)
-	if key == "variables" && ansi.StringWidth(label)+2 > left {
-		label = m.Locale.T("network.manualConfig.variablesShort")
-	}
 	if ansi.StringWidth(label)+2 > left {
 		d.Hint(label)
 		label = ""
