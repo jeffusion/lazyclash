@@ -65,7 +65,6 @@ func New() Model {
 // A saved or suspended model does not retain presentation state from an old frame.
 type Editor struct {
 	DNSInterfaces  func(int) []string
-	ProbeDNSIPv4   func(string, bool) (app.DNSProbeResult, app.DNSProbeResult)
 	Panel          *Model
 	Rows           modal.Rows
 	Locale         i18n.Localizer

@@ -195,8 +195,8 @@ func (m *Model) renderNetwork(base string) (string, []layout.Region) {
 
 func (m *Model) networkEditor() network.Editor {
 	return network.Editor{
-		DNSInterfaces: app.DNSInterfaces, ProbeDNSIPv4: m.probeDNSIPv4,
-		Panel: &m.network, Rows: m.modalRows(), Locale: m.locale, HideScrollbars: m.hideScrollbars,
+		DNSInterfaces: app.DNSInterfaces,
+		Panel:         &m.network, Rows: m.modalRows(), Locale: m.locale, HideScrollbars: m.hideScrollbars,
 		Height: m.height, Shape: m.controlShape(), TUN: m.snapshot.TUN, Busy: m.busy,
 	}
 }

@@ -10,6 +10,13 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
+func (m Editor) savedDNSCount(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return m.Locale.T("dns.inherit")
+	}
+	return m.Locale.T("dns.serverCount", strings.Count(value, "\n")+1)
+}
+
 // DNSActions replaces the instance footer while a nested dialog is open.
 func (m Editor) DNSActions() []modal.Action {
 	page := m.Panel.Core.page
@@ -74,10 +81,7 @@ func (m Editor) dnsFields(d *modal.Document) {
 					continue
 				}
 				// Render a non-interactive summary, never the editor or its raw values.
-				summary := t("dns.inherit")
-				if saved := strings.TrimSpace(field[2]); saved != "" {
-					summary = t("dns.serverCount", strings.Count(saved, "\n")+1)
-				}
+				summary := m.savedDNSCount(field[2])
 				d.Line(theme.Render(t(field[1]), theme.Disabled, theme.ModalBackground, false))
 				d.Lines = append(d.Lines, widget.InputFrame([]string{summary, ""}, d.Width, theme.Disabled, theme.ModalBackground)...)
 			}

@@ -210,10 +210,8 @@ func (m Editor) dnsBasic(d *modal.Document) {
 		}
 		return
 	}
-	if len(c.sources) == 0 {
-		d.Blank()
-		d.ReviewRow(m.Locale.T("dns.upstreams"), m.Locale.T("dns.inherit"))
-	}
+	d.Blank()
+	d.ReviewRow(m.Locale.T("dns.upstreams"), m.savedDNSCount(c.savedDNS.Nameservers))
 }
 
 func (m Editor) keepAliveInput(d *modal.Document, columns widget.FieldLayout, id string, label widget.InputLabel, saved string) {

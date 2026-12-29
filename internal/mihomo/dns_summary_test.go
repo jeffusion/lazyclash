@@ -22,3 +22,22 @@ func TestAppliedDNSServerSummary(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestDNSOriginsFollowNativeTUNPolicy(t *testing.T) {
+	for _, tc := range []struct{ fields, source string }{
+		{"dns-mode: disabled, dns-hijack: []", "subscription"},
+		{"dns-mode: native, dns-hijack: []", "instance"},
+		{"dns-mode: disabled, dns-hijack: ['any:53']", "instance"},
+	} {
+		opts := buildOptions("tun: {" + tc.fields + "}\ndns: {enable: false}\n")
+		opts.TUN = true
+		_, view, err := BuildWithReport(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := view.DNSOrigins.Fields
+		if fields["enable"] != tc.source || fields["nameserver"] != "" || fields["default-nameserver"] != "" {
+			t.Errorf("DNS origins for %s: %v", tc.fields, fields)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
@@ -247,7 +248,14 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 		return nil
 	}
 	if p.Kind == network.DNSQueryID && id != "ports.cancel" {
-		return m.networkEditor().DNSQueryAction(id, m.snapshot, m.snapshotStale || m.snapshotReadError != nil)
+		var source app.ConfigSource
+		if !m.snapshotStale && m.snapshotReadError == nil {
+			source = m.snapshot.DNSProbeSource()
+		}
+		ctx, backend := m.ctx, m.backend
+		return m.networkEditor().DNSQueryAction(id, func(name string) (app.DNSProbeResult, app.DNSProbeResult) {
+			return backend.ProbeDNSIPv4(ctx, name, source)
+		})
 	}
 	if strings.HasPrefix(id, "bypass.") {
 		return m.bypassAction(id)

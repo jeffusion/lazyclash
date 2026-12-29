@@ -19,10 +19,10 @@ func TestDNSQueryFromSettings(t *testing.T) {
 	m.closeNetwork()
 	m.layout()
 	calls := 0
-	m.probeDNSIPv4 = func(name string, tun bool) (app.DNSProbeResult, app.DNSProbeResult) {
+	b.probeDNSIPv4 = func(name string, source app.ConfigSource) (app.DNSProbeResult, app.DNSProbeResult) {
 		calls++
-		if name != "test.example" || !tun {
-			t.Fatalf("query %q, tun=%t", name, tun)
+		if name != "test.example" || source == (app.ConfigSource{}) || source != m.snapshot.Source {
+			t.Fatalf("query %q, source=%+v", name, source)
 		}
 		return app.DNSProbeResult{Status: "ok", Answer: "192.0.2.1, 192.0.2.2", Elapsed: 15 * time.Millisecond}, app.DNSProbeResult{Status: "timeout", Elapsed: 3 * time.Second}
 	}
@@ -36,6 +36,8 @@ func TestDNSQueryFromSettings(t *testing.T) {
 	}
 	m, _ = update(m, paste("test.example"))
 	active := true
+	m.snapshot.Service.PID, m.snapshot.Service.StartTimestampMonotonic = 4242, 1
+	m.snapshot.Source = app.ConfigSource{Installation: "test", Generation: m.snapshot.Generation, PID: 4242, Started: 1}
 	m.snapshot.Service.Active, m.snapshot.TUN, m.snapshot.TUNActual = true, true, &active
 	cmd := m.networkKey(special(tea.KeyEnter))
 	if cmd == nil || m.activateNetwork("ports.dnsTest") != nil || m.busy {
@@ -58,11 +60,11 @@ func TestDNSQueryFromSettings(t *testing.T) {
 }
 
 func TestDNSQueryLateSameName(t *testing.T) {
-	m, _ := coreEditorModel(t, network.DNSOverrideID, false)
+	m, b := coreEditorModel(t, network.DNSOverrideID, false)
 	open := func() { m.network = network.NewDNSQuery("test.example", nil); m.layout() }
 	open()
-	m.probeDNSIPv4 = func(_ string, tun bool) (app.DNSProbeResult, app.DNSProbeResult) {
-		if tun {
+	b.probeDNSIPv4 = func(_ string, source app.ConfigSource) (app.DNSProbeResult, app.DNSProbeResult) {
+		if source != (app.ConfigSource{}) {
 			t.Fatal("queried unconfirmed TUN")
 		}
 		return app.DNSProbeResult{Status: "empty", Elapsed: time.Millisecond}, app.DNSProbeResult{Status: "skipped", Elapsed: 99 * time.Millisecond}

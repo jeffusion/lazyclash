@@ -41,7 +41,7 @@ func NewDNSQuery(domain string, parent *Model) Model {
 	return p
 }
 
-func (m Editor) DNSQueryAction(id string, s app.Snapshot, stale bool) tea.Cmd {
+func (m Editor) DNSQueryAction(id string, probe func(string) (app.DNSProbeResult, app.DNSProbeResult)) tea.Cmd {
 	p := m.Panel
 	if id == queryID {
 		p.Focus, p.Reveal = id, true
@@ -59,13 +59,8 @@ func (m Editor) DNSQueryAction(id string, s app.Snapshot, stale bool) tea.Cmd {
 	p.Problem = ""
 	p.Viewport.GotoTop()
 	p.query.pending, p.query.result = &name, nil
-	tun := !stale && s.Service.Active && s.ServiceError == "" && s.TUN && s.TUNError == "" && s.TUNActual != nil && *s.TUNActual
-	probe := m.ProbeDNSIPv4
-	if probe == nil {
-		probe = app.ProbeDNSIPv4
-	}
 	return func() tea.Msg {
-		system, core := probe(name, tun)
+		system, core := probe(name)
 		return DNSResult{&name, system, core}
 	}
 }

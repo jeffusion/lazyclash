@@ -134,7 +134,7 @@
   "settings.dnsGroup": "DNS",
   "settings.dnsOverride": "DNS 覆写",
   "settings.dnsQuery": "DNS 查询",
-  "settings.dnsQuery.tooltip": "输入域名后按 Enter 查询 IPv4 地址。使用系统和可用的 TUN DNS，不保存或应用草稿。",
+  "settings.dnsQuery.tooltip": "按 Enter 查询系统的 IPv4 解析结果。TUN 接管 DNS 时同时查询 Mihomo，结果可能与应用收到的 Fake-IP 不同。不保存或应用草稿。",
   "settings.dnsOverride.tooltip": "为当前实例的所有订阅统一设置 DNS。关闭并保存后沿用原配置。\ndns",
   "settings.dnsInherited": "未覆写",
   "settings.dnsApplied": "已覆写",

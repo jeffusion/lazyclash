@@ -63,6 +63,12 @@ rules: ['MATCH,DIRECT']
 	if s.DNSPolicies[1].RealSource != "unknown" || s.DNSPolicies[1].ServerSource != "unknown" {
 		t.Fatal("guessed source")
 	}
+	s.DNSPolicies[0].Domain, s.DNSDomains[0] = "draft", "draft"
+	again, err := a.Snapshot(ctx)
+	testutil.NoError(t, err)
+	if !reflect.DeepEqual(again.DNSPolicies, want) || again.DNSDomains[0] != "z" {
+		t.Fatal("mutating a snapshot changed the cached DNS policy")
+	}
 	saveDNS(t, a, mihomo.DNSOverride{})
 	s, err = a.Snapshot(ctx)
 	if err != nil || len(s.DNSPolicies) != 4 || s.DNSPolicies[1].ServerSource != "global" || s.DNSPolicies[2].Real {

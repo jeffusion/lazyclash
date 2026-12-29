@@ -139,6 +139,9 @@ func TestDNSOverrideTabsOnlyShowDraft(t *testing.T) {
 					if strings.Contains(text, "lab.example") || (!enabled && strings.Contains(text, "private")) || strings.Contains(text, "查看已应用配置") || strings.Contains(text, "View applied settings") {
 						t.Fatal(tab, text)
 					}
+					if !enabled && tab == basicID && !strings.Contains(text, l.T("dns.serverCount", 1)) {
+						t.Fatal("missing saved DNS count", text)
+					}
 					for _, hit := range d.Targets {
 						if hit.ID == oldID {
 							t.Fatal(tab, hit)

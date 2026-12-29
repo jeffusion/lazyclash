@@ -45,7 +45,6 @@ var dnsTabs = []string{basicID, routesID, advancedID}
 type dnsEditor struct {
 	tab, page    string
 	rules        []mihomo.DNSRoute
-	sources      map[string]string
 	index        int // -1 for a new rule. Inputs and switches are a private working copy.
 	real, suffix bool
 	interfaces   []string
@@ -57,7 +56,6 @@ type dnsEditor struct {
 func (p *Model) initDNS(s app.Snapshot) {
 	c := p.Core
 	c.tab = basicID
-	c.sources = s.DNSSources
 	if s.Service.Active && s.ServiceError == "" {
 		c.pid = s.Service.PID
 	}

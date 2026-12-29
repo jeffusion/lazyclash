@@ -17,7 +17,6 @@ import (
 	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/testutil"
-	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
 )
 
 // TestSettingsPTYFixture runs the real TUI using only an opt-in memory backend.
@@ -76,24 +75,18 @@ func runSettingsPTY(t *testing.T, dns bool) {
 	language := ptyLanguage("SETTINGS")
 	b.preferences.Language = language
 	if dns {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		m := New(ctx, b, b)
-		m.probeDNSIPv4 = func(name string, tun bool) (app.DNSProbeResult, app.DNSProbeResult) {
+		b.probeDNSIPv4 = func(name string, source app.ConfigSource) (app.DNSProbeResult, app.DNSProbeResult) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			if tun {
+			if source != (app.ConfigSource{}) {
 				t.Error("unexpected TUN lookup in inactive fixture")
 			}
 			b.dnsLookups = append(b.dnsLookups, name)
 			return app.DNSProbeResult{Status: "ok", Answer: "192.0.2.11, 192.0.2.12", Elapsed: 17 * time.Millisecond},
 				app.DNSProbeResult{Status: "skipped"}
 		}
-		_, err := terminal.NewProgram(m, os.Stdout).Run()
-		testutil.NoError(t, err)
-	} else {
-		testutil.NoError(t, Run(context.Background(), b, b))
 	}
+	testutil.NoError(t, Run(context.Background(), b, b))
 	b.mu.Lock()
 	saved := b.preferences
 	coreChanges := b.coreChanges
