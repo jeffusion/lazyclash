@@ -75,6 +75,10 @@ type scrollReport struct {
 	// the order even when the next discovery query is still in flight.
 	afterDA1 int
 	marked   bool // the first cells may now be visible
+	// On SSH the last mode queries and DA1 precede the reset. Only
+	// the mode reply after the reset confirms the complete grid.
+	resetModes int
+	atReset    bool
 }
 
 // If a terminal stops replying, keep consuming outstanding reports but
@@ -194,12 +198,21 @@ func (p *OutputPace) ScrollAtPress(retry uint64) (shown, previous uint64, ok boo
 					return 0, 0, false
 				}
 			}
-			uncertain := report.marked || s.missingBoundary || s.remote && report.afterDA1 == 0
+			if s.remote && report.kind == gridStart {
+				// A progressive terminal may have painted the row after
+				// losing every header reply. With a single pending grid
+				// only clicks common to both layouts are unambiguous.
+				return s.shown, s.sent, len(s.pending) == 2 && s.deferred == 0
+			}
+			uncertain := report.atReset || report.marked || s.missingBoundary || s.remote && report.afterDA1 == 0
 			if report.kind == gridEnd && (uncertain || !s.synchronized || at.Sub(report.start) >= scrollReplyLimit) {
 				// Rows on either side of the cursor can already belong
 				// to different frames during a progressive paint. Even
 				// synchronized output can time out during a long transfer.
-				return s.shown, s.sent, len(s.pending) == 1
+				// With a deferred query the only remaining report belongs
+				// to a grid between shown and sent. A reversal can put the
+				// same card at both ends while another one is visible.
+				return s.shown, s.sent, len(s.pending) == 1 && s.deferred == 0
 			}
 		}
 		// A stalled Kitty can deliver the preceding wheel events and

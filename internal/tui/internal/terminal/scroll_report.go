@@ -40,6 +40,13 @@ func (s *scrollOutput) reply(v tea.ModeReportMsg, at time.Time) bool {
 	for s.pending[0].kind == openingProgress {
 		s.accept(at)
 	}
+	// DA1 follows both mode queries, so it also accounts for missing
+	// replies. Until then each one only signals a possible reset.
+	if first := &s.pending[0]; first.resetModes > 0 && !first.marked {
+		first.resetModes--
+		first.atReset = true
+		return true
+	}
 	// A set report belongs inside the update. A reset at the
 	// checkpoint can also mean the terminal resumed painting early.
 	if s.synchronized && v.Value == ansi.ModeSet {

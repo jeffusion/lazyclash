@@ -166,6 +166,10 @@ func TestPressStraddlesSynchronizedPaintEnd(t *testing.T) {
 	// marker cannot make a subsequent receipt refer to the wrong grid.
 	next := p.NextScroll()
 	write(next)
+	p.scroll.reply(mode, time.Now()) // first pre-reset mode report
+	press(id, next)
+	p.scroll.reply(mode, time.Now()) // second pre-reset mode report, DA1 lost
+	press(id, next)
 	p.scroll.reply(mode, time.Now())
 	press(next, next)
 	// Do not assume the next close marker will arrive. Return to

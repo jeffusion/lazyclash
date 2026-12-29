@@ -149,6 +149,8 @@ func TestRemoteKittyReleaseAfterSlowPaint(t *testing.T) {
 				filter(nil, mode)
 				filter(nil, mode) // progress inside the first synchronized update
 				time.Sleep(240 * ms)
+				filter(nil, mode) // both mode queries just before reset
+				filter(nil, mode)
 				mode.Value = ansi.ModeReset
 				if tt.name != "missing boundary" {
 					filter(nil, attrs)

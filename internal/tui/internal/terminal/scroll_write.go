@@ -92,14 +92,18 @@ func (p *OutputPace) scrollFrame(b []byte, now time.Time) ([]byte, uint64) {
 		}
 	}
 	// Leave the original io.Writer input untouched even if it needed no anchors.
-	buf := make([]byte, 0, i+len(tail)+3*len(query)+len(ansi.RequestPrimaryDeviceAttributes))
+	buf := make([]byte, 0, i+len(tail)+5*len(query)+len(ansi.RequestPrimaryDeviceAttributes))
 	deferQuery := track && s.responds && s.deferQuery(i+len(tail))
 	first := !s.primed && (len(s.pending) == 0 || s.pending[len(s.pending)-1].kind == openingProgress)
+	if track && s.responds && (first || len(s.pending) == 0) {
+		// A queued motion can be read together with a later press.
+		// Only completed reads predate the first outstanding grid.
+		s.before = p.reads.Load()
+	}
 	var boundary int
 	if track && s.responds && !deferQuery && (!s.synchronized || first) {
 		// A reply before the first cells establishes the original list.
 		// Progressive terminals also need the start of each later paint.
-		s.before = p.readCutoff()
 		s.pending = append(s.pending, scrollReport{kind: gridStart, start: now})
 		if !s.remote || !s.synchronized {
 			buf = append(buf, query...)
@@ -161,13 +165,19 @@ func (s *scrollOutput) deferQuery(size int) bool {
 }
 
 // A press can fall between the reset and the closing mode query.
-// Bracket that interval with a distinct DA1 immediately before reset.
+// On SSH, keep three replies together just before reset. Even if two
+// adjacent replies are lost we can no longer assume the old grid is visible.
 func (s *scrollOutput) markSynchronized(b []byte, reset int, first bool, report *scrollReport) []byte {
+	const mode = ansi.RequestModeSynchronizedOutput
 	// A monochrome session skips image discovery. Keep its first
 	// mode request inside the synchronized block as well, so Kitty
 	// can demonstrate support without a new device-attribute query.
 	if s.answeredDA1 > 0 {
-		const marker = ansi.RequestPrimaryDeviceAttributes
+		marker := ansi.RequestPrimaryDeviceAttributes
+		if s.remote {
+			marker = mode + mode + ansi.RequestPrimaryDeviceAttributes
+			report.resetModes = 2
+		}
 		b = slices.Insert(b, reset, []byte(marker)...)
 		report.afterDA1 = s.askedDA1
 		report.size += len(marker)
@@ -179,7 +189,6 @@ func (s *scrollOutput) markSynchronized(b []byte, reset int, first bool, report 
 	// A mode report inside the paint separates overlapping updates
 	// even after two adjacent replies go missing. The first grid also
 	// measures transit before any cells and progress during transfer.
-	const mode = ansi.RequestModeSynchronizedOutput
 	begin, mid := insideUpdate(b[:reset])
 	if mid > 0 && s.answeredDA1 > 0 {
 		b = slices.Insert(b, mid, []byte(mode)...)

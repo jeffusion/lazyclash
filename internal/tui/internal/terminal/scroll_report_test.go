@@ -22,10 +22,153 @@ func sshScrollTest(t *testing.T, term string) (*OutputPace, func(uint64) string)
 	return p, write
 }
 
+func TestDeferredScrollCannotHideAnIntermediateGrid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, write := sshScrollTest(t, "xterm")
+		// Scroll down and back. The initial and final layouts agree,
+		// but the same coordinates select a different node in between.
+		for range 2 {
+			id := p.NextScroll()
+			var v tea.View
+			p.TagScroll(&v, id)
+			cells := strings.Repeat("\x1b[34mABCDE", 3200)
+			raw := ansi.SetModeSynchronizedOutput + ansi.SetWindowTitle(v.WindowTitle) + cells + ansi.ResetModeSynchronizedOutput
+			_, got := p.scrollFrame([]byte(raw), time.Now())
+			p.scrollWritten(got, time.Now(), time.Now())
+		}
+		report := tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeSet}
+		p.scroll.reply(report, time.Now()) // first header
+		p.scroll.reply(report, time.Now()) // midway through the first grid
+		p.scroll.reply(report, time.Now()) // both mode queries just before reset
+		p.scroll.reply(report, time.Now())
+		p.scroll.attributes()
+		if p.scroll.deferred == 0 || len(p.scroll.pending) != 1 || !p.scroll.pending[0].marked {
+			t.Fatal("expected the first grid boundary and a deferred second query")
+		}
+		// The first reset has displayed the intermediate grid, but
+		// its closing report hasn't reached the application yet.
+		p.recordRead([]byte("\x1b[<0;32;16M"))
+		p.TrackInput(tea.MouseClickMsg{Button: tea.MouseLeft})
+		if shown, other, ok := p.ScrollAtPress(0); ok {
+			t.Fatalf("accepted layouts %d and %d while grid 1 could be visible", shown, other)
+		}
+
+		report.Value = ansi.ModeReset
+		p.scroll.reply(report, time.Now())
+		if msg := p.refresh(new(bytes.Buffer)); msg != ScrollRefreshMsg(2) {
+			t.Fatalf("expected a fresh tag, got %v", msg)
+		}
+		next := p.NextScroll()
+		write(next)
+		p.scroll.attributes()
+		p.scroll.reply(report, time.Now())
+		if !p.ScrollDisplayed(next) {
+			t.Fatal("fresh receipt did not restore the final grid")
+		}
+	})
+}
+
+func TestScrollBoundaryAndClickShareAnAlreadyPendingRead(t *testing.T) {
+	for _, discovery := range []bool{true, false} {
+		p, _, write := testScrollOutput(t)
+		p.scroll.environment(tea.EnvMsg{"TERM=xterm", "SSH_TTY=/dev/pts/4"})
+		p.scroll.reply(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeReset}, time.Now())
+		if discovery {
+			p.scrollFrame([]byte(ansi.RequestPrimaryDeviceAttributes), time.Now())
+			p.scroll.attributes()
+		}
+		// A motion made the terminal readable before the write. The
+		// reader resumes after reset and drains the motion, replies and
+		// a press against the new grid together.
+		p.started.Store(1)
+		id := p.NextScroll()
+		body, _, _ := strings.Cut(write(id), ansi.ResetModeSynchronizedOutput)
+		modes := strings.Count(body, ansi.RequestModeSynchronizedOutput)
+		if discovery {
+			modes-- // Lose the last pre-reset mode reply and the adjacent DA1.
+		}
+		if modes < 1 {
+			t.Fatalf("missing header in %q", body)
+		}
+		p.recordRead([]byte("\x1b[<35;16;22M" + strings.Repeat("\x1b[?2026;1$y", modes) + "\x1b[<0;32;16M"))
+		for range modes {
+			p.scroll.reply(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeSet}, time.Now())
+		}
+		p.TrackInput(tea.MouseClickMsg{Button: tea.MouseLeft})
+		if shown, other, ok := p.ScrollAtPress(0); ok && shown != id && other != id {
+			t.Errorf("discovery=%t: accepted layouts %d and %d after the terminal displayed %d", discovery, shown, other, id)
+		}
+	}
+}
+
+func TestSSHClickWithMissingHeaderAndPendingRead(t *testing.T) {
+	for _, completed := range []bool{true, false} {
+		p, _, write := testScrollOutput(t)
+		p.scroll.environment(tea.EnvMsg{"TERM=xterm", "SSH_TTY=/dev/pts/4"})
+		p.scroll.reply(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeReset}, time.Now())
+		// Without DA1 the only marker before reset is the header.
+		// Drop it. Only the motion may have arrived before the write.
+		batch := []byte("\x1b[<35;16;22M\x1b[<0;32;16M")
+		p.started.Store(1)
+		if completed {
+			p.recordRead(batch)
+		}
+		write(p.NextScroll())
+		if !completed {
+			p.recordRead(batch)
+		}
+		p.TrackInput(tea.MouseClickMsg{Button: tea.MouseLeft})
+		shown, other, ok := p.ScrollAtPress(0)
+		if old := ok && shown == 0 && other == 0; old != completed {
+			t.Fatalf("completed before write=%t: got %d/%d, valid=%t", completed, shown, other, ok)
+		}
+	}
+}
+
+func TestProgressiveSSHClickAfterLosingAllStartReplies(t *testing.T) {
+	for _, protocol := range []string{"mode", "attributes", "both"} {
+		t.Run(protocol, func(t *testing.T) {
+			p, _, write := testScrollOutput(t)
+			p.scroll.environment(tea.EnvMsg{"TERM=xterm", "SSH_TTY=/dev/pts/4"})
+			mode := func() { p.scroll.reply(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput}, time.Now()) }
+			if protocol != "attributes" {
+				mode()
+			}
+			if protocol != "mode" {
+				p.scrollFrame([]byte(ansi.RequestPrimaryDeviceAttributes), time.Now())
+				p.scroll.attributes()
+			}
+			reply := mode
+			if protocol == "attributes" {
+				reply = func() { p.scroll.attributes() }
+			}
+			first := p.NextScroll()
+			write(first)
+			reply()
+			if protocol == "both" {
+				p.scroll.attributes()
+			}
+			reply()
+			if !p.ScrollDisplayed(first) {
+				t.Fatal("missing first grid")
+			}
+			next := p.NextScroll()
+			write(next)
+			// The second update has replaced the row under the pointer.
+			// Its header replies were lost and the end is still in flight.
+			p.recordRead([]byte("\x1b[<0;32;16M"))
+			p.TrackInput(tea.MouseClickMsg{Button: tea.MouseLeft})
+			if a, b, ok := p.ScrollAtPress(0); !ok || a != first || b != next {
+				t.Fatalf("expected both possible grids, got %d/%d, valid=%t", a, b, ok)
+			}
+		})
+	}
+}
+
 func TestLostAdjacentScrollReplies(t *testing.T) {
 	// H is a mode report inside a synchronized update, A the DA1
 	// boundary, M the mode report immediately after the reset.
-	const sequence = "HHAMHAMHAM"
+	const sequence = "HHHHAMHHHAMHHHAM"
 	for _, reportSet := range []bool{true, false} {
 		for skip := 0; skip <= 2; skip++ {
 			for start := 0; start <= len(sequence)-skip; start++ {
@@ -39,7 +182,7 @@ func TestLostAdjacentScrollReplies(t *testing.T) {
 						frame := write(p.NextScroll())
 						body, tail, found := strings.Cut(frame, ansi.RequestPrimaryDeviceAttributes)
 						if !found || !strings.HasPrefix(body, ansi.SetModeSynchronizedOutput) ||
-							tail != ansi.ResetModeSynchronizedOutput+query || strings.Count(body, query) != max(1, 2-i) {
+							tail != ansi.ResetModeSynchronizedOutput+query || strings.Count(body, query) != max(3, 4-i) {
 							t.Fatalf("unexpected frame %d: %q", i, frame)
 						}
 					}
@@ -57,6 +200,9 @@ func TestLostAdjacentScrollReplies(t *testing.T) {
 						time.Sleep(20 * time.Millisecond)
 						if r == 'M' {
 							visible++
+							// The press can follow reset but precede the
+							// closing mode reply, even after two lost replies.
+							check(i)
 						}
 						if i >= start && i < start+skip {
 							continue
