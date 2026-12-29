@@ -268,6 +268,10 @@ class Screen:
         return "\n".join("".join(line).rstrip() for line in self.cells)
 
 
+class WaitTimeout(AssertionError):
+    """The PTY did not reach the requested state before its deadline or EOF."""
+
+
 def wait_runtime_saved(terminal, ready, problem, *, restart=False, confirmation="Runtime settings applied"):
     """Wait for an actionable settings row after the application task ends."""
     refresh = False
@@ -287,8 +291,19 @@ def wait_runtime_saved(terminal, ready, problem, *, restart=False, confirmation=
         # moves to another setting and stays there after the fresh read.
         return ready(text, refresh)
 
+    def applied():
+        return finished(allow_refresh=True)
+
     # A confirmed restart waits for the service hooks as well as validation.
-    terminal.wait_until(lambda: finished(allow_refresh=True), problem, timeout=120 if restart else 30)
+    try:
+        terminal.wait_until(applied, problem, timeout=120 if restart else 30)
+    except WaitTimeout:
+        # A hot change also validates a full configuration. Give the original
+        # operation the remaining budget only while its progress is visible.
+        if (restart or terminal.closed or terminal.screen.synchronized or terminal.screen.state != "text"
+                or "Applying runtime settings" not in terminal.screen.text()):
+            raise
+        terminal.wait_until(applied, problem, timeout=90)
     if refresh:
         # Follow a committed save's explicit recovery instructions exactly
         # once. Never resubmit the draft or dismiss a publication failure.
@@ -386,7 +401,7 @@ class Terminal:
                 self.read(interval)
             if stop_on_close and self.closed:
                 break
-        raise AssertionError(description + "\n" + self.screen.text())
+        raise WaitTimeout(description + "\n" + self.screen.text())
 
     def wait(self, needle, timeout=20, after=0):
         self.wait_until(
@@ -490,9 +505,11 @@ class Terminal:
     def wait_proxy_port_saved(self, port):
         # Wait through validation, the listener change and the fresh snapshot.
         # A typed value in the open editor is not evidence of a completed save.
+        expected = re.compile(r"(?<!\d)" + re.escape(str(port)) + r"(?!\d)")
+
         def ready(text, refreshed):
             return ("Edit Proxy Ports" not in text and (refreshed or "Enter Edit ports" in text)
-                    and any("Proxy Ports" in row and str(port) in row for row in text.splitlines()))
+                    and any("Proxy Ports" in row and expected.search(row) for row in text.splitlines()))
 
         wait_runtime_saved(self, ready, "Proxy port did not return to the updated settings row")
 

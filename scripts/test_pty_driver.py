@@ -146,14 +146,50 @@ class PollingTests(unittest.TestCase):
         self.assertEqual(terminal.intervals, [0.1])
 
     def test_proxy_save_waits_for_the_new_port_on_the_actionable_settings_row(self):
-        terminal = PollingTerminal([{}, {}, {}, {}])
+        terminal = PollingTerminal([{}, {}, {}, {}, {}])
         saved = "Proxy Ports  17897\nEnter Edit ports"
         terminal.screen.text = Mock(side_effect=[
             "Edit Proxy Ports\n" + saved, "Proxy Ports  17897\nSaving",
-            "Proxy Ports  7897\nOther row 17897\nEnter Edit ports", saved,
+            "Proxy Ports  7897\nOther row 17897\nEnter Edit ports", "Proxy Ports  178970\nEnter Edit ports", saved,
         ])
         terminal.wait_proxy_port_saved(17897)
-        self.assertEqual(len(terminal.intervals), 4)
+        self.assertEqual(len(terminal.intervals), 5)
+
+    def test_hot_save_waits_once_more_only_for_a_visible_operation(self):
+        terminal = PollingTerminal()
+        terminal.key = Mock()
+        timeouts = []
+        saved = "Proxy Ports  17897\nEnter Edit ports"
+
+        def observe(done, problem, *, timeout):
+            timeouts.append(timeout)
+            terminal.screen.text = lambda: "Applying runtime settings\n" + saved
+            self.assertFalse(done())
+            if len(timeouts) == 1:
+                raise smoke.WaitTimeout(problem)
+            terminal.screen.text = lambda: saved
+            self.assertTrue(done())
+
+        terminal.wait_until = observe
+        terminal.wait_proxy_port_saved(17897)
+        self.assertEqual(timeouts, [30, 90])
+        terminal.key.assert_not_called()
+
+    def test_hot_save_never_extends_a_stalled_or_incomplete_screen(self):
+        for message, closed, synchronized, state in (
+            ("Edit Proxy Ports", False, False, "text"),
+            ("Applying runtime settings", True, False, "text"),
+            ("Applying runtime settings", False, True, "text"),
+            ("Applying runtime settings", False, False, "csi"),
+        ):
+            with self.subTest(message=message, closed=closed, synchronized=synchronized, state=state):
+                terminal = PollingTerminal()
+                terminal.screen.text = lambda: message
+                terminal.closed, terminal.screen.synchronized, terminal.screen.state = closed, synchronized, state
+                terminal.wait_until = Mock(side_effect=smoke.WaitTimeout("not saved"))
+                with self.assertRaisesRegex(AssertionError, "not saved"):
+                    terminal.wait_proxy_port_saved(17897)
+                terminal.wait_until.assert_called_once()
 
     def test_controller_save_waits_for_an_actionable_listener_row(self):
         action = "Enter Edit HTTP(S) Listener"

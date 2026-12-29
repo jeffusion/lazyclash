@@ -737,7 +737,10 @@ def main():
         if controller_secret:
             # PTY waits include the screen. Emit only known public labels for diagnostics.
             labels = ("Confirm changes", "Changes to apply", "Save", "Apply settings",
-                      "Apply & restart", "reopen the editor", "unavailable", "API access key", "Back to Settings")
+                      "Apply & restart", "reopen the editor", "unavailable", "API access key", "Back to Settings",
+                      "Applying runtime settings", "Runtime settings applied", "Could not refresh the dashboard",
+                      "Could not publish", "Edit Proxy Ports", "Proxy Ports", "Enter Edit ports", "Enter Choose language",
+                      "Edit External Control (API)", "Enter Edit HTTP(S) Listener")
             visible = ", ".join(label for label in labels if terminal.screen.find_text(label))
             raise AssertionError(f"{runtime_stage}: {str(exc).splitlines()[0]} (visible: {visible})") from None
         raise
