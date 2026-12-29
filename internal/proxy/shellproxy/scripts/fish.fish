@@ -93,8 +93,9 @@ end
 function __lazyclash_sync
     set -l fish_trace
     test -n "$__lazyclash_dir"; or return 0
-    set -l __lc_record
-    read -z __lc_record 2>/dev/null < "$__lazyclash_dir/request"; or return 0
+    # read -z also succeeds on a valid prefix terminated by NUL. Reject
+    # embedded NULs and preserve the exact line ending for validation.
+    set -l __lc_record (string replace -ar '\x00' '?' 2>/dev/null < "$__lazyclash_dir/request" | string collect -N)
     string match -qr '\A2 [1-9][0-9]{0,18} [a-z]+ 127\.0\.0\.1 (0|[1-9][0-9]{0,4})\n\z' -- "$__lc_record"; or return 0
     set -l __lc_fields (string split ' ' -- (string trim -- "$__lc_record"))
     set -l __lc_rev "$__lc_fields[2]"

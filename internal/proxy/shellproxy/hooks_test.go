@@ -181,6 +181,9 @@ func TestHooksMissingOrCorruptRequestRetainsAppliedEnvironment(t *testing.T) {
 		"2 2 off 127.0.0.1 0 \n",
 		"2 2 off 127.0.0.1 0\n\n",
 		"2 2 off 127.0.0.1 0\nextra",
+		"2 2 off 127.0.0.1 0\n\x00",
+		"2 2 off 127.0.0.1 0\n\x00extra",
+		"2 2 off 127.0.0.1 0\x00\n",
 		"2 2 off 127.0.0.1 01\n",
 		"2 18446744073709551616 off 127.0.0.1 0\n",
 	}
@@ -197,7 +200,9 @@ func TestHooksMissingOrCorruptRequestRetainsAppliedEnvironment(t *testing.T) {
 				if _, err := parseRequest([]byte(data)); err == nil {
 					t.Fatalf("manager accepted malformed request %q", data)
 				}
-				fmt.Fprintf(&body, "printf '%%s' %s > %s/request\n", hookQuote(data), hookQuote(dir))
+				fixture := filepath.Join(dir, fmt.Sprintf("invalid-%d", i))
+				testutil.NoError(t, os.WriteFile(fixture, []byte(data), 0600))
+				fmt.Fprintf(&body, "cp %s %s/request\n", hookQuote(fixture), hookQuote(dir))
 				fmt.Fprintf(&body, "__lazyclash_sync\ntest \"$http_proxy\" = http://127.0.0.1:17891 %s exit %d\n", fail, i+2)
 			}
 			fmt.Fprintf(&body, "rm %s/request\n__lazyclash_sync\ntest \"$http_proxy\" = http://127.0.0.1:17891 %s exit 20\nexit 0", hookQuote(dir), fail)
@@ -447,9 +452,10 @@ grep -q '^2 3 1 17891 0 0 - 1$' "$__lazyclash_dir/ack"; or exit 6
 exit 0`
 			} else {
 				body = `. %s || exit 1
+set -C
 saved_path=$PATH
 export http_proxy=edited
-printf '2 2 off 127.0.0.1 0\n' > %s/request
+printf '2 2 off 127.0.0.1 0\n' >| %s/request
 PATH=/nonexistent
 __lazyclash_sync 2>/dev/null
 [ "${http_proxy+x}" != x ] || exit 2
@@ -457,7 +463,7 @@ export http_proxy=external
 PATH=$saved_path
 __lazyclash_sync
 [ "$http_proxy" = external ] || exit 3
-printf '2 3 on 127.0.0.1 17891\n' > %s/request
+printf '2 3 on 127.0.0.1 17891\n' >| %s/request
 PATH=/nonexistent
 __lazyclash_sync 2>/dev/null
 [ "$http_proxy" = http://127.0.0.1:17891 ] || exit 4

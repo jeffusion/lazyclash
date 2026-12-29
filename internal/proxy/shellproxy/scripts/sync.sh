@@ -147,7 +147,10 @@ __lazyclash_process() {
         fi
         __lazyclash_processed=$__lc_key
     fi
-    (umask 077; printf '2 %s %s %s %s %s %s %s\n' "$__lc_rev" "$__lazyclash_applied" "$__lazyclash_port" "$__lc_detach" "$__lazyclash_error" "${__lc_auth:--}" "$__lc_er" > "$__lazyclash_dir/ack.$__lazyclash_pid.tmp" && command mv -f -- "$__lazyclash_dir/ack.$__lazyclash_pid.tmp" "$__lazyclash_dir/ack") || return 0
+    # A failed rename leaves our private temporary file for the retry,
+    # including in interactive shells with noclobber enabled.
+    local __lc_tmp="$__lazyclash_dir/ack.$__lazyclash_pid.tmp"
+    (umask 077; printf '2 %s %s %s %s %s %s %s\n' "$__lc_rev" "$__lazyclash_applied" "$__lazyclash_port" "$__lc_detach" "$__lazyclash_error" "${__lc_auth:--}" "$__lc_er" >| "$__lc_tmp" && command mv -f -- "$__lc_tmp" "$__lazyclash_dir/ack") || return 0
     __lazyclash_revision=$__lc_key
     if [ "$__lazyclash_error" = 0 ] && [ "$__lc_detach" = 1 ]; then
         unset LAZYCLASH_SHELL_SESSION
