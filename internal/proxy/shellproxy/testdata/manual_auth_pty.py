@@ -29,6 +29,8 @@ try:
                 raise RuntimeError(f"shell closed before prompt {index + 1}")
             transcript.extend(chunk)
         cursor = len(transcript)
+        if termios.tcgetattr(fd)[3] & termios.ECHO:
+            raise RuntimeError(f"input prompt {index + 1} appeared before echo was disabled")
         os.write(fd, entry.encode() + b"\r")
 
     deadline = time.monotonic() + 8

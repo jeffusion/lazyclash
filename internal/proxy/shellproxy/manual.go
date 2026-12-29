@@ -20,6 +20,9 @@ var fishManual string
 //go:embed scripts/manual.nu
 var nuManual string
 
+//go:embed scripts/manual-auth-read.sh
+var authenticatedInput string
+
 //go:embed scripts/manual-auth-posix.sh
 var posixAuthenticatedSetup string
 
@@ -100,7 +103,15 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
 		if shell == "nu" {
 			quoted = "r#'" + pattern + "'#"
 		}
-		setup = strings.ReplaceAll(auth, "@AUTH_PATTERN@", quoted)
+		// Fish can display a read -s prompt before disabling terminal echo.
+		// Use the same guarded terminal read as the POSIX shells.
+		reader := strings.TrimSpace(authenticatedInput)
+		if shell == "fish" {
+			reader = integrationQuote(reader, shell)
+		} else {
+			reader = "        " + strings.ReplaceAll(reader, "\n", "\n        ")
+		}
+		setup = strings.NewReplacer("@AUTH_PATTERN@", quoted, "@AUTH_READ@", reader).Replace(auth)
 	}
 	apply = strings.NewReplacer(
 		"@PROXY_SETUP@", strings.TrimRight(setup, "\n"),
