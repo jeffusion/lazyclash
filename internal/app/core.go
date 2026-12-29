@@ -17,6 +17,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/mihomo/release"
 	"github.com/nelvko/lazyclash/internal/prefs"
+	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
 )
@@ -390,27 +391,22 @@ func (a *App) replaceCoreLocked(ctx context.Context, newBin, version, asset stri
 		return err
 	}
 	defer candidate.Close()
-	if candidate.filesChanged() {
-		status, err := a.profileServiceStatus(ctx)
+	var status service.Status
+	if candidate.filesChanged() || m.networkAdmin {
+		status, err = a.profileServiceStatus(ctx)
 		if err != nil {
 			return err
 		}
+	}
+	if candidate.filesChanged() {
 		if status.Active && !restart {
 			return diag.New("diagnostic.geo.runningRepair", "the replacement core needs different GEO files; stop the service before replacing it without a restart")
 		}
-		// Repair the deployed generation first. Its old binary must also accept
-		// these exact files, since the binary replacement may still roll back.
+		// The old binary must also accept these exact files because the
+		// binary replacement can still roll back after a GEO repair.
 		if err := a.validateGeoCandidateConfig(ctx, bin, cfg, candidate); err != nil {
 			return err
 		}
-		if err := a.publishPreparedGeo(ctx, old, m, cfg, status, candidate); err != nil {
-			return err
-		}
-		m, deployed, err = a.loadCurrent()
-		if err != nil {
-			return err
-		}
-		old, cfg = deployed.target, deployed.raw
 	}
 	previous := m
 	oldSHA := m.BinarySHA
@@ -421,27 +417,33 @@ func (a *App) replaceCoreLocked(ctx context.Context, newBin, version, asset stri
 	m.Version, m.CoreAsset = version, asset
 	allowOccupied := false
 	if m.networkAdmin {
-		status, err := a.verifiedStatus(ctx)
-		if err != nil {
-			return err
-		}
-		if status.Active != restart || serviceChanging(status) {
+		if status.Active != restart {
 			return generationChanged()
 		}
 		if os.Geteuid() != 0 {
-			return a.publishPermission(ctx, previous, m, deployed, cfg, newBin, status, false)
+			return a.publishPermission(ctx, previous, m, deployed, cfg, newBin, status, false, candidate)
 		}
-		// System instances keep the existing root-owned binary replacement
-		// and restart journal. The service grants the capability at exec.
+		// System instances keep their root-owned binary replacement and
+		// restart journal. Approval still precedes a possible GEO repair.
 		req := tun.Change{Approval: a.tunApproval(m), Operation: tun.NewOperation(), Previous: oldSHA}
-		permission, err := beginPermission(ctx, req, newBin)
+		approval, err := a.authorizePermission(ctx, req, newBin, deployed, status)
 		if err != nil {
 			return err
 		}
-		if err := permission.Finish(true); err != nil {
+		if err := approval.Close(); err != nil {
 			return err
 		}
 		allowOccupied = a.dormantUpgrade(ctx, previous, status)
+	}
+	if candidate.filesChanged() {
+		if err := a.publishPreparedGeo(ctx, old, previous, cfg, status, candidate); err != nil {
+			return err
+		}
+		previous, deployed, err = a.loadCurrent()
+		if err != nil {
+			return err
+		}
+		old, cfg, m.GeoSources = deployed.target, deployed.raw, previous.GeoSources
 	}
 	tx, err := a.stageGeneration(old, m, cfg, candidate)
 	if err != nil {

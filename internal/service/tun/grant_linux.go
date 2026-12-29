@@ -166,10 +166,10 @@ func (a Approval) verifySource(ctx context.Context, uid int) error {
 	return ctx.Err()
 }
 
-// Begin stages a single protected replacement. sudo reads passwords only
-// from its controlling terminal. The pipe carries binary bytes and one
-// commit decision. No user path is opened by the privileged process.
-func (r Change) Begin(ctx context.Context, source string) (Permission, error) {
+// Authorize binds a single interactive sudo to the requested digest.
+// The terminal returns to the caller before any prerequisite GEO repair.
+// Only Stage sends the image, after the application journal is durable.
+func (r Change) Authorize(ctx context.Context, source string) (_ Authorization, err error) {
 	if !r.Identity.valid() || !ValidOperation(r.Operation) {
 		return nil, errors.New("invalid network permission request")
 	}
@@ -184,15 +184,18 @@ func (r Change) Begin(ctx context.Context, source string) (Permission, error) {
 		}
 		return localPermission{}, nil
 	}
-	var file *os.File
+	auth := &foregroundAuthorization{}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, auth.Close())
+		}
+	}()
 	if !r.Revoke {
-		var err error
-		file, err = os.Open(source)
+		auth.file, err = os.Open(source)
 		if err != nil {
 			return nil, err
 		}
-		defer file.Close()
-		stat, err := file.Stat()
+		stat, err := auth.file.Stat()
 		if err != nil || !stat.Mode().IsRegular() {
 			return nil, errors.New("invalid core for authorization")
 		}
@@ -212,35 +215,86 @@ func (r Change) Begin(ctx context.Context, source string) (Permission, error) {
 		return nil, err
 	}
 	cmd.Stderr = os.Stderr
+	auth.size = r.Size
+	if err := auth.start(ctx, cmd); err != nil {
+		return nil, err
+	}
+	return auth, nil
+}
+
+type foregroundAuthorization struct {
+	pending *foregroundApproval
+	out     io.Reader
+	file    *os.File
+	size    int64
+}
+
+func (a *foregroundAuthorization) start(ctx context.Context, cmd *exec.Cmd) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		in.Close()
+		return err
 	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	a.pending = &foregroundApproval{cmd: cmd, in: in}
+	a.out = out
+	return a.expect("approved\n", nil)
+}
+
+// Read only fixed responses. The privileged process never takes a path,
+// command or capability list from the calling user.
+func (a *foregroundAuthorization) expect(response string, err error) error {
+	buf := make([]byte, len(response))
+	if err == nil {
+		_, err = io.ReadFull(a.out, buf)
+	}
+	if err == nil && string(buf) == response {
+		return nil
+	}
+	if waitErr := a.Close(); waitErr != nil {
+		return AuthorizationError(waitErr)
+	}
+	return errors.Join(err, errors.New("incomplete network authorization"))
+}
+
+func (a *foregroundAuthorization) Stage(ctx context.Context) (Permission, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	p := a.pending
+	if p == nil {
+		return nil, errors.New("network authorization already used")
+	}
+	_, err := p.in.Write([]byte{1})
+	if err == nil && a.file != nil {
+		_, err = io.CopyN(p.in, a.file, a.size)
+	}
+	if err := a.expect("ready\n", err); err != nil {
 		return nil, err
 	}
-	if file != nil {
-		_, err = io.CopyN(in, file, r.Size)
+	a.pending = nil // Finish now owns the final commit or rollback.
+	return p, nil
+}
+
+func (a *foregroundAuthorization) Close() error {
+	if a.file != nil {
+		a.file.Close()
+		a.file = nil
 	}
-	var ready [6]byte
-	if err == nil {
-		_, err = io.ReadFull(out, ready[:])
+	if p := a.pending; p != nil {
+		a.pending = nil
+		return p.Finish(false)
 	}
-	if err != nil || string(ready[:]) != "ready\n" {
-		in.Close()
-		if waitErr := cmd.Wait(); waitErr != nil {
-			return nil, AuthorizationError(waitErr)
-		}
-		return nil, errors.Join(err, errors.New("incomplete network authorization"))
-	}
-	return &foregroundApproval{cmd: cmd, in: in}, nil
+	return nil
 }
 
 type foregroundApproval struct {
@@ -279,7 +333,28 @@ func runApproval(ctx context.Context, raw string) error {
 	if !change.valid() {
 		return errors.New("invalid network authorization parameters")
 	}
-	return change.publish(ctx, uid)
+	// Approve the exact digest before the caller publishes any independent
+	// database repair. Rehash the bytes in the protected directory before
+	// setting an ACL or file capability. EOF here leaves no staged grant.
+	identity, err := account(uid)
+	if err != nil {
+		return err
+	}
+	if !change.Revoke {
+		if err := change.verifySource(ctx, uid); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintln(os.Stdout, "approved"); err != nil {
+		return err
+	}
+	if proceed, err := permissionDecision(ctx); err != nil || !proceed {
+		return err
+	}
+	if !callerUID(pid, uid) {
+		return errors.New("cannot confirm the approved calling user")
+	}
+	return change.publish(ctx, uid, identity)
 }
 
 func callerUID(pid, uid int) bool {
@@ -296,7 +371,7 @@ func callerUID(pid, uid int) bool {
 	return false
 }
 
-func (r Change) stage(ctx context.Context, uid int, dir string) error {
+func (r Change) stage(ctx context.Context, uid int, dir, identity string, source io.Reader) error {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
@@ -306,18 +381,14 @@ func (r Change) stage(ctx context.Context, uid int, dir string) error {
 		return err
 	}
 	h := sha256.New()
-	_, copyErr := io.CopyN(io.MultiWriter(f, h), os.Stdin, r.Size)
+	_, copyErr := io.CopyN(io.MultiWriter(f, h), source, r.Size)
 	if err := errors.Join(copyErr, f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	if fmt.Sprintf("%x", h.Sum(nil)) != r.SHA256 {
 		return diag.New("diagnostic.release.digest", "Mihomo does not match the official SHA-256 digest. Download the release again.")
 	}
-	if err := r.verifySource(ctx, uid); err != nil {
-		return err
-	}
-	identity, err := account(uid)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	data, _ := json.Marshal(receipt{r.Approval, identity, r.Operation})
@@ -335,7 +406,7 @@ func (r Change) stage(ctx context.Context, uid int, dir string) error {
 
 // No directory or file chosen by the caller participates in publication.
 // Exchange the whole directory (receipt, ACLs and image) on the same mount.
-func (r Change) publish(ctx context.Context, uid int) (result error) {
+func (r Change) publish(ctx context.Context, uid int, identity string) (result error) {
 	if err := trustedDir(mihomo.ProtectedCores, true); err != nil {
 		return err
 	}
@@ -352,11 +423,10 @@ func (r Change) publish(ctx context.Context, uid int) (result error) {
 			result = errors.Join(result, retireStaging(uid))
 		}
 	}()
-	id, err := account(uid)
-	if err != nil {
-		return err
+	if id, err := account(uid); err != nil || id != identity {
+		return errors.Join(err, errors.New("the approved account changed before publication"))
 	}
-	p := protectedChange{Request: r, Account: id}
+	p := protectedChange{Request: r, Account: identity}
 	if r.Previous != "" {
 		p.Old, err = receiptFor(uid)
 		if err != nil || p.Old.Identity != r.Identity || p.Old.SHA256 != r.Previous || p.Old.Operation == r.Operation {
@@ -372,7 +442,7 @@ func (r Change) publish(ctx context.Context, uid int) (result error) {
 		return err
 	}
 	if !r.Revoke {
-		if err := r.stage(ctx, uid, candidate); err != nil {
+		if err := r.stage(ctx, uid, candidate, identity, os.Stdin); err != nil {
 			return err
 		}
 		if err := ensureOwnerDirectory(uid); err != nil {
@@ -415,6 +485,11 @@ func (r Change) publish(ctx context.Context, uid int) (result error) {
 	if _, err := fmt.Fprintln(os.Stdout, "ready"); err != nil {
 		return err
 	}
+	commit, result = permissionDecision(ctx)
+	return result
+}
+
+func permissionDecision(ctx context.Context) (bool, error) {
 	answer := make(chan bool, 1)
 	go func() {
 		var choice [1]byte
@@ -422,12 +497,12 @@ func (r Change) publish(ctx context.Context, uid int) (result error) {
 		answer <- err == nil && choice[0] == 1
 	}()
 	select {
-	case commit = <-answer:
-		return nil
+	case choice := <-answer:
+		return choice, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	case <-time.After(10 * time.Minute):
-		return errors.New("timed out waiting for the core permission transaction")
+		return false, errors.New("timed out waiting for the core permission transaction")
 	}
 }
 

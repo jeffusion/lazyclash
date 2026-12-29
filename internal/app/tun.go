@@ -23,6 +23,41 @@ type tunTransition struct {
 	New       bool   `json:"new"`
 }
 
+// Both the approved transition and its rollback must accept the same GEO
+// data. An ordinary hot switch and first authorization use the same checks.
+func (a *App) validateTUNRepair(ctx context.Context, bin string, previous, nextConfig []byte, candidate *geoCandidate) error {
+	sources, err := mihomo.GeoSources(previous)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(sources, candidate.Sources) {
+		return diag.New("diagnostic.geo.tunSources", "GEO data sources changed; apply the profile before changing TUN")
+	}
+	if err := a.validateGeoCandidateConfig(ctx, bin, previous, candidate); err != nil {
+		return err
+	}
+	after, err := inspectGeoFiles(ctx, candidate.Data, true)
+	if err != nil {
+		return err
+	}
+	// The previous DNS policy may initialize another database. Confirm
+	// that the proposed policy also accepts the resulting files.
+	if !maps.Equal(after, candidate.After) {
+		if err := a.validateGeoCandidateConfig(ctx, bin, nextConfig, candidate); err != nil {
+			return err
+		}
+		stable, err := hashGeoFiles(ctx, candidate.Data)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(stable, after) {
+			return diag.New("diagnostic.geo.changed", "GEO data changed during validation")
+		}
+		candidate.After = after
+	}
+	return nil
+}
+
 func (a *App) validateTUN(m manifest, enabled bool) error {
 	if enabled != m.TUN {
 		return fmt.Errorf("saved TUN policy differs from the managed configuration")
@@ -160,36 +195,9 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 		}
 		defer candidate.Close()
 		if candidate.filesChanged() {
-			// Repair the old configuration first. A rejected TUN permission change
-			// can then restore that generation without downloading its GEO inputs.
-			sources, err := mihomo.GeoSources(base.raw)
-			if err != nil {
+			// Keep a separately committed repair usable for rollback.
+			if err := a.validateTUNRepair(ctx, bin, base.raw, nextConfig, candidate); err != nil {
 				return err
-			}
-			if !maps.Equal(sources, candidate.Sources) {
-				return diag.New("diagnostic.geo.tunSources", "GEO data sources changed; apply the profile before changing TUN")
-			}
-			if err := a.validateGeoCandidateConfig(ctx, bin, base.raw, candidate); err != nil {
-				return err
-			}
-			after, err := inspectGeoFiles(ctx, candidate.Data, true)
-			if err != nil {
-				return err
-			}
-			// The previous DNS policy may initialize another database. Confirm
-			// that the proposed policy also accepts the resulting files.
-			if !maps.Equal(after, candidate.After) {
-				if err := a.validateGeoCandidateConfig(ctx, bin, nextConfig, candidate); err != nil {
-					return err
-				}
-				stable, err := hashGeoFiles(ctx, candidate.Data)
-				if err != nil {
-					return err
-				}
-				if !maps.Equal(stable, after) {
-					return diag.New("diagnostic.geo.changed", "GEO data changed during validation")
-				}
-				candidate.After = after
 			}
 			if err := a.publishPreparedGeo(ctx, base.target, m, base.raw, status, candidate); err != nil {
 				return err

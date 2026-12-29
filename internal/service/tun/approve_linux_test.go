@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,80 @@ import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 	"github.com/nelvko/lazyclash/internal/version"
 )
+
+func TestApprovalWaitsForJournalBeforeSendingTheImage(t *testing.T) {
+	// Capture only the synthetic input to an unprivileged pipe peer.
+	const peer = `set -eu
+printf 'approved\n'
+if [ "$1" = stage ]; then
+    dd bs=1 count=5 of="$2" 2>/dev/null
+    printf 'ready\n'
+fi
+cat >> "$2"`
+	for _, tc := range []struct {
+		name, phase string
+		commit      bool
+		want        string
+	}{
+		{"decline before stage", "stop", false, ""},
+		{"cancel after approval", "cancel", false, ""},
+		{"restore old image", "stage", false, "\x01core"},
+		{"commit new image", "stage", true, "\x01core\x01"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path, capture := filepath.Join(dir, "source"), filepath.Join(dir, "capture")
+			testutil.NoError(t, os.WriteFile(path, []byte("core"), 0600))
+			f, err := os.Open(path)
+			testutil.NoError(t, err)
+			auth := &foregroundAuthorization{file: f, size: 4}
+			defer auth.Close()
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", peer, "peer", tc.phase, capture)
+			testutil.NoError(t, auth.start(t.Context(), cmd))
+			switch tc.phase {
+			case "cancel":
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				if _, err := auth.Stage(ctx); !errors.Is(err, context.Canceled) {
+					t.Fatal("cancelled request entered staging", err)
+				}
+			case "stage":
+				permission, err := auth.Stage(t.Context())
+				testutil.NoError(t, err)
+				if _, err := auth.Stage(t.Context()); err == nil {
+					t.Fatal("one approval allowed a second publication")
+				}
+				testutil.NoError(t, permission.Finish(tc.commit))
+			}
+			testutil.NoError(t, auth.Close())
+			got, err := os.ReadFile(capture)
+			testutil.NoError(t, err)
+			if string(got) != tc.want {
+				t.Fatalf("staging bytes %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApprovalRehashesTheProtectedCopyBeforeMakingItExecutable(t *testing.T) {
+	for _, payload := range []string{"wrong", "cut"} {
+		t.Run(payload, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "protected")
+			change := Change{Approval: Approval{SHA256: hash("right")}, Size: 5}
+			if err := change.stage(t.Context(), os.Geteuid(), dir, "account", strings.NewReader(payload)); err == nil {
+				t.Fatal("accepted bytes that differ from the approved digest")
+			}
+			info, err := os.Stat(filepath.Join(dir, "mihomo"))
+			testutil.NoError(t, err)
+			if info.Mode().Perm()&0111 != 0 {
+				t.Fatal("an unverified image was executable")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "approval.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("an unverified image received an approval receipt")
+			}
+		})
+	}
+}
 
 func TestApprovalCommandPinsCallerAndRejectsEnvironment(t *testing.T) {
 	c := Change{Approval: Approval{Identity: Identity{"lazyclash-test", strings.Repeat("f", 24)}}, Operation: NewOperation()}

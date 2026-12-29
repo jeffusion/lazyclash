@@ -103,39 +103,23 @@ func (a *App) changePermission(ctx context.Context, m manifest, base deployedCon
 	}
 	defer candidate.Close()
 	if candidate.filesChanged() {
-		if err := a.validateGeoCandidateConfig(ctx, bin, base.raw, candidate); err != nil {
+		if err := a.validateTUNRepair(ctx, bin, base.raw, cfg, candidate); err != nil {
 			return err
 		}
-		if err := a.publishPreparedGeo(ctx, base.target, m, base.raw, status, candidate); err != nil {
-			return err
-		}
-		m, base, status, err = a.loadManaged(ctx)
-		if err != nil {
-			return err
-		}
-		next.GeoSources = m.GeoSources
 	}
-	return a.publishPermission(ctx, m, next, base, cfg, bin, status, removing)
+	return a.publishPermission(ctx, m, next, base, cfg, bin, status, removing, candidate)
 }
 
 // The privileged side owns only the protected core directory. User files,
 // generation publication, service changes and readiness remain in this
 // transaction, which can also be resumed without running sudo again.
-func (a *App) publishPermission(ctx context.Context, old, next manifest, base deployedConfig, cfg []byte, source string, status service.Status, removing bool) (result error) {
+func (a *App) publishPermission(ctx context.Context, old, next manifest, base deployedConfig, cfg []byte, source string, status service.Status, removing bool, candidate *geoCandidate) (result error) {
 	allowOccupied := old.networkAdmin && next.networkAdmin && a.dormantUpgrade(ctx, old, status)
-	tx, err := a.stageApply(base.target, next, cfg, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.discard()
-	if err := a.checkGenerationOwner(tx.Old, ""); err != nil {
-		return err
-	}
 	req := tun.Change{Approval: a.tunApproval(next), Operation: tun.NewOperation(), Revoke: !next.networkAdmin}
 	if old.networkAdmin {
 		req.Previous = old.BinarySHA
 	}
-	j := permissionJournal{Old: tx.Old, New: tx.New, OldGuard: tx.OldGuard, NewGuard: tx.NewGuard, Before: old.networkAdmin, After: next.networkAdmin, Active: status.Active, Process: profileProcess(status), Request: req, Removing: removing, Phase: "requested"}
+	j := permissionJournal{Before: old.networkAdmin, After: next.networkAdmin, Request: req, Removing: removing}
 	if j.Before != j.After && os.Geteuid() != 0 {
 		// Bind cleanup to this installation's original binary on grant and
 		// to the verified, private probe copy on revoke. A same-byte file
@@ -149,12 +133,40 @@ func (a *App) publishPermission(ctx context.Context, old, next manifest, base de
 		}
 		j.PlainIdentity = removalIdentity(info)
 		if req.Revoke {
-			ordinary := service.BinaryPath(filepath.Dir(tx.current), false)
+			ordinary := service.BinaryPath(filepath.Join(a.Home, "installation"), false)
 			if _, err := os.Lstat(ordinary); !errors.Is(err, os.ErrNotExist) {
 				return errors.Join(err, errors.New("ordinary core path is already occupied"))
 			}
 		}
 	}
+	authorization, err := a.authorizePermission(ctx, req, source, base, status)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, authorization.Close()) }()
+	// Replacing missing databases can restart the old core. Keep validation
+	// private until the administrator has accepted the exact image. A repair
+	// remains a separate recoverable transaction before the protected swap.
+	if candidate.filesChanged() {
+		if err := a.publishPreparedGeo(ctx, base.target, old, base.raw, status, candidate); err != nil {
+			return err
+		}
+		old, base, status, err = a.loadManaged(ctx)
+		if err != nil {
+			return err
+		}
+		next.GeoSources = old.GeoSources
+	}
+	tx, err := a.stageApply(base.target, next, cfg, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.discard()
+	if err := a.checkGenerationOwner(tx.Old, ""); err != nil {
+		return err
+	}
+	j.Old, j.New, j.OldGuard, j.NewGuard = tx.Old, tx.New, tx.OldGuard, tx.NewGuard
+	j.Active, j.Process = status.Active, profileProcess(status)
 	path := filepath.Join(a.Home, permissionJournalName)
 	save := func(phase string) error {
 		j.Phase = phase
@@ -207,7 +219,7 @@ func (a *App) publishPermission(ctx context.Context, old, next manifest, base de
 			return err
 		}
 	}
-	permission, err = beginPermission(ctx, req, source)
+	permission, err = authorization.Stage(ctx)
 	if err != nil {
 		return err
 	}
@@ -377,18 +389,56 @@ func (a *App) confirmPermission(ctx context.Context, m manifest, generation stri
 	return nil
 }
 
-func beginPermission(ctx context.Context, req tun.Change, source string) (permission tun.Permission, err error) {
-	begin := func() error {
+// No publication, including an independent GEO repair, may cross a declined
+// prompt or a change of the installation, source image or running process.
+func (a *App) authorizePermission(ctx context.Context, req tun.Change, source string, base deployedConfig, status service.Status) (_ tun.Authorization, err error) {
+	guard, err := a.generationGuard(base.target)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(source)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.Join(err, generationChanged())
+	}
+	var authorization tun.Authorization
+	authorize := func() error {
 		var err error
-		permission, err = req.Begin(ctx, source)
+		authorization, err = req.Authorize(ctx, source)
 		return err
 	}
 	if ask, ok := ctx.Value(permissionPromptKey{}).(func(func() error) error); ok {
-		err = ask(begin)
+		err = ask(authorize)
 	} else {
-		err = begin()
+		err = authorize()
 	}
-	return permission, err
+	if authorization != nil {
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, authorization.Close())
+			}
+		}()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if authorization == nil {
+		return nil, errors.New("missing network authorization")
+	}
+	if err := a.checkProfileProcess(ctx, status); err != nil {
+		return nil, err
+	}
+	if err := a.checkGenerationOwner(base.target, ""); err != nil {
+		return nil, err
+	}
+	current, err := a.generationGuard(base.target)
+	if err != nil || current != guard {
+		return nil, errors.Join(err, generationChanged())
+	}
+	now, err := os.Lstat(source)
+	if err != nil || !os.SameFile(info, now) || info.Size() != now.Size() || !info.ModTime().Equal(now.ModTime()) {
+		return nil, errors.Join(err, generationChanged())
+	}
+	return authorization, nil
 }
 
 type permissionPromptKey struct{}

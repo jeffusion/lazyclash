@@ -9,7 +9,7 @@ import (
 )
 
 func runApproval(context.Context, string) error                           { return unavailable }
-func (Change) Begin(context.Context, string) (Permission, error)          { return nil, unavailable }
+func (Change) Authorize(context.Context, string) (Authorization, error)   { return nil, unavailable }
 func (Approval) Check(int) error                                          { return unavailable }
 func Current() (Owner, error)                                             { return Owner{}, unavailable }
 func CheckDevice() error                                                  { return unavailable }

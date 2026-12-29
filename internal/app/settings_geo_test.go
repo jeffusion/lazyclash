@@ -93,6 +93,38 @@ func TestListenerEditRequestsNewReviewWhenGeoRepairRequiresRestart(t *testing.T)
 	assertMissing(t, filepath.Join(data, "GeoSite.dat"))
 }
 
+func TestTUNAuthorizationCancellationLeavesGeoRepairPrivate(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		t.Run(fmt.Sprintf("active-%v", active), func(t *testing.T) {
+			a, svc := installedApp(t)
+			attachTUN(t, a, svc)
+			svc.active = active
+			m, base, status, err := a.loadManaged(t.Context())
+			testutil.NoError(t, err)
+			_, config, live := a.paths()
+			validations := 0
+			a.Validate = func(_ context.Context, _, _, data string) error {
+				validations++
+				return os.WriteFile(filepath.Join(data, "GeoSite.dat"), geotest.GeoSite(), 0600)
+			}
+			declined := errors.New("declined")
+			ctx := WithPermissionPrompt(t.Context(), func(func() error) error { return declined })
+			err = a.changePermission(ctx, m, base, status, false, false)
+			if !errors.Is(err, declined) || validations < 2 {
+				t.Fatalf("expected cancellation after validating both policies, checks=%d, error=%v", validations, err)
+			}
+			_, current, err := a.loadCurrent()
+			testutil.NoError(t, err)
+			if len(svc.actions) != 0 || svc.active != active || current.target != base.target || !bytes.Equal(read(t, config), base.raw) {
+				t.Fatalf("declining the prompt changed the service or generation: %v %s -> %s", svc.actions, base.target, current.target)
+			}
+			assertMissing(t, filepath.Join(live, "GeoSite.dat"))
+			assertMissing(t, filepath.Join(a.Home, permissionJournalName))
+			assertMissing(t, filepath.Join(a.Home, applyJournalName))
+		})
+	}
+}
+
 func TestTUNEditKeepsValidatedGeoRepairAcrossPolicyFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

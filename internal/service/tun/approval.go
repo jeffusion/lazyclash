@@ -122,6 +122,14 @@ func AuthorizationError(err error) error {
 	return diag.New("diagnostic.runtime.tunDenied", "TUN authorization was cancelled or failed. Check the administrator prompt and permissions.")
 }
 
+// Authorization is for one specific image and installation. Before Stage,
+// the protected installation has not changed and no recovery record is
+// needed. Close abandons any unused approval.
+type Authorization interface {
+	Stage(context.Context) (Permission, error)
+	Close() error
+}
+
 // Permission is scoped to one foreground management transaction. A failed
 // operation or closed stdin restores the previous protected directory.
 type Permission interface {
@@ -130,6 +138,10 @@ type Permission interface {
 
 type localPermission struct{}
 
+func (localPermission) Stage(ctx context.Context) (Permission, error) {
+	return localPermission{}, ctx.Err()
+}
+func (localPermission) Close() error      { return nil }
 func (localPermission) Finish(bool) error { return nil }
 
 var unavailable = errors.New("network authorization requires Linux")
