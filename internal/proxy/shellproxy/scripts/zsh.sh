@@ -38,25 +38,30 @@ __lazyclash_cleanup() {
     fi
     return 0
 }
-if [[ ${parameters[precmd_functions]-} == *readonly* || ${parameters[zshexit_functions]-} == *readonly* ]]; then return 1; fi
-if [[ ${__lazyclash_pid:-} != $$ || -z ${__lazyclash_dir:-} ]]; then
-    typeset -g __lazyclash_pid=$$
-    typeset -g __lazyclash_attachment=$(@LAZYCLASH_EXECUTABLE@ __shell _attach --shell zsh --pid "$__lazyclash_pid") || return 1
-    typeset -g __lazyclash_session=${__lazyclash_attachment%%$'\n'*}
-    __lazyclash_attachment=${__lazyclash_attachment#*$'\n'}
-    typeset -g __lazyclash_dir=${__lazyclash_attachment%%$'\n'*}
-    typeset -g __lazyclash_endpoint=${__lazyclash_attachment#*$'\n'}
-    unset __lazyclash_attachment
-    [[ -n $__lazyclash_session && -d $__lazyclash_dir && -n $__lazyclash_endpoint ]] || return 1
-    unset LAZYCLASH_SHELL_BYPASS_BASE
-    typeset -g __lazyclash_processed='' __lazyclash_applied=0 __lazyclash_port=0 __lazyclash_revision=''
-    typeset -ga __lazyclash_names=(no_proxy NO_PROXY http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY)
-    typeset -ga __lazyclash_old_values __lazyclash_old_present __lazyclash_old_exported
-fi
-autoload -Uz add-zsh-hook
-add-zsh-hook precmd __lazyclash_precmd || return 1
-add-zsh-hook zshexit __lazyclash_cleanup || return 1
-export LAZYCLASH_SHELL_SESSION="$__lazyclash_pid:$__lazyclash_session"
-__lazyclash_sync
-if [[ -n ${__lazyclash_revision:-} ]]; then @LAZYCLASH_EXECUTABLE@ __shell _finalize --session "$__lazyclash_session" || :; fi
-return 0
+
+# Keep the caller's options, including allexport and ksharrays, local to it.
+() {
+    emulate -L zsh
+    if [[ ${parameters[precmd_functions]-} == *readonly* || ${parameters[zshexit_functions]-} == *readonly* ]]; then return 1; fi
+    if [[ ${__lazyclash_pid:-} != $$ || -z ${__lazyclash_dir:-} ]]; then
+        typeset -g __lazyclash_pid=$$
+        typeset -g __lazyclash_attachment=$(@LAZYCLASH_EXECUTABLE@ __shell _attach --shell zsh --pid "$__lazyclash_pid") || return 1
+        typeset -g __lazyclash_session=${__lazyclash_attachment%%$'\n'*}
+        __lazyclash_attachment=${__lazyclash_attachment#*$'\n'}
+        typeset -g __lazyclash_dir=${__lazyclash_attachment%%$'\n'*}
+        typeset -g __lazyclash_endpoint=${__lazyclash_attachment#*$'\n'}
+        unset __lazyclash_attachment
+        [[ -n $__lazyclash_session && -d $__lazyclash_dir && -n $__lazyclash_endpoint ]] || return 1
+        unset LAZYCLASH_SHELL_BYPASS_BASE
+        typeset -g __lazyclash_processed='' __lazyclash_applied=0 __lazyclash_port=0 __lazyclash_revision=''
+        typeset -ga __lazyclash_names=(no_proxy NO_PROXY http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY)
+        typeset -ga __lazyclash_old_values __lazyclash_old_present __lazyclash_old_exported
+    fi
+    autoload -Uz add-zsh-hook
+    add-zsh-hook precmd __lazyclash_precmd || return 1
+    add-zsh-hook zshexit __lazyclash_cleanup || return 1
+    export LAZYCLASH_SHELL_SESSION="$__lazyclash_pid:$__lazyclash_session"
+    __lazyclash_sync
+    if [[ -n ${__lazyclash_revision:-} ]]; then @LAZYCLASH_EXECUTABLE@ __shell _finalize --session "$__lazyclash_session" || :; fi
+    return 0
+}

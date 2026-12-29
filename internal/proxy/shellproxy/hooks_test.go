@@ -242,13 +242,37 @@ exit 0`, setup, hookQuote("-first\rsecond\nthird, second"), hookQuote(script), f
 	}
 }
 
+func TestHooksKeepPrivateStateLocalWithAllexport(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh"} {
+		t.Run(shell, func(t *testing.T) {
+			script, dir := hookFixture(t, shell)
+			runHookShell(t, shell, fmt.Sprintf(`
+set -a
+source %s || exit 1
+case $- in *a*) ;; *) exit 2 ;; esac
+printf '1 2 127.0.0.1 17892\n' > %s/endpoint
+__lazyclash_sync
+case $- in *a*) ;; *) exit 3 ;; esac
+python3 -c 'import os
+assert os.environ["http_proxy"] == "http://127.0.0.1:17892"
+assert "LAZYCLASH_SHELL_SESSION" in os.environ
+assert not any("__lazyclash_" in k for k in os.environ)
+assert "__lazyclash_prompt" not in os.environ.get("PROMPT_COMMAND", "")' || exit 4
+exit 0
+`, hookQuote(script), hookQuote(dir)))
+		})
+	}
+}
+
 func TestBashPromptArrayAndStatusPreserved(t *testing.T) {
 	script, _ := hookFixture(t, "bash")
 	runHookShell(t, "bash", fmt.Sprintf(`
 if [ "${BASH_VERSINFO[0]}" -lt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then exit 0; fi
+set -a
 PROMPT_COMMAND=('existing_one' 'existing_two')
 . %s || exit 1
 . %s || exit 2
+case $- in *a*) set +a ;; *) exit 7 ;; esac
 [ "${#PROMPT_COMMAND[@]}" = 3 ] || exit 3
 [ "${PROMPT_COMMAND[0]}" = existing_one ] || exit 4
 [ "${PROMPT_COMMAND[1]}" = existing_two ] || exit 5
@@ -356,7 +380,7 @@ func TestReadonlyPromptConfigurationDoesNotClaimLoaded(t *testing.T) {
 			if shell == "zsh" {
 				setup = "typeset -ar precmd_functions=(original)"
 			}
-			runHookShell(t, shell, fmt.Sprintf("%s\n. %s && exit 1\n[ \"${LAZYCLASH_SHELL_SESSION+x}\" != x ] || exit 2\n[ \"${http_proxy+x}\" != x ] || exit 3\nexit 0", setup, hookQuote(script)))
+			runHookShell(t, shell, fmt.Sprintf("%s\nset -a\n. %s && exit 1\ncase $- in *a*) ;; *) exit 4 ;; esac\n[ \"${LAZYCLASH_SHELL_SESSION+x}\" != x ] || exit 2\n[ \"${http_proxy+x}\" != x ] || exit 3\nexit 0", setup, hookQuote(script)))
 		})
 	}
 }

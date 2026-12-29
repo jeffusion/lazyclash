@@ -1,5 +1,8 @@
 # Managed by lazyclash. Source this file; do not execute it.
 case $- in *i*) ;; *) return 0 ;; esac
+# allexport would pass the prompt functions and this session's file paths
+# to every child Bash, even one that never sources its own integration.
+if [[ $- == *a* ]]; then set +a; __lazyclash_reexport=1; else __lazyclash_reexport=0; fi
 
 __lazyclash_writable() {
     local __lc_decl __lc_flags
@@ -36,12 +39,13 @@ __lazyclash_matches() {
 __lazyclash_sync() {
     # xtrace prints expanded arguments, including authenticated proxy URLs.
     # Request actions and bypass entries must match Go's case-sensitive rules.
-    local __lc_trace=0 __lc_nocase=0 __lc_result=0
-    if [[ $- == *x* ]]; then set +x; __lc_trace=1; fi
+    local __lc_options=$- __lc_nocase=0 __lc_result=0
+    set +ax
     if shopt -q nocasematch; then shopt -u nocasematch; __lc_nocase=1; fi
     __lazyclash_process 0 || __lc_result=$?
     if [ "$__lc_nocase" = 1 ]; then shopt -s nocasematch; fi
-    if [ "$__lc_trace" = 1 ]; then set -x; fi
+    if [[ $__lc_options == *a* ]]; then set -a; fi
+    if [[ $__lc_options == *x* ]]; then set -x; fi
     return "$__lc_result"
 }
 
@@ -57,38 +61,43 @@ __lazyclash_cleanup() {
     fi
 }
 
-# A readonly prompt configuration cannot host an additive hook.
-__lazyclash_pc_decl=$(declare -p PROMPT_COMMAND 2>/dev/null) || __lazyclash_pc_decl='declare --'
-__lazyclash_pc_flags=${__lazyclash_pc_decl#declare }; __lazyclash_pc_flags=${__lazyclash_pc_flags%% *}
-case $__lazyclash_pc_flags in *r*) unset __lazyclash_pc_decl __lazyclash_pc_flags; return 1 ;; esac
-unset __lazyclash_pc_decl __lazyclash_pc_flags
+__lazyclash_load() {
+    # A readonly prompt configuration cannot host an additive hook.
+    local __lc_decl __lc_flags __lc_found=0 __lc_entry __lc_attachment
+    __lc_decl=$(declare -p PROMPT_COMMAND 2>/dev/null) || __lc_decl='declare --'
+    __lc_flags=${__lc_decl#declare }; __lc_flags=${__lc_flags%% *}
+    case $__lc_flags in *r*) return 1 ;; esac
 
-# These variables are deliberately not exported: child shells take their own snapshot.
-if [ "${__lazyclash_pid:-}" != "${BASHPID:-$$}" ] || [ -z "${__lazyclash_dir:-}" ]; then
-    __lazyclash_pid=${BASHPID:-$$}
-    __lazyclash_attachment=$(@LAZYCLASH_EXECUTABLE@ __shell _attach --shell bash --pid "$__lazyclash_pid") || return 1
-    __lazyclash_session=${__lazyclash_attachment%%$'\n'*}
-    __lazyclash_attachment=${__lazyclash_attachment#*$'\n'}
-    __lazyclash_dir=${__lazyclash_attachment%%$'\n'*}
-    __lazyclash_endpoint=${__lazyclash_attachment#*$'\n'}
-    unset __lazyclash_attachment
-    [ -n "$__lazyclash_session" ] && [ -d "$__lazyclash_dir" ] && [ -n "$__lazyclash_endpoint" ] || return 1
-    unset LAZYCLASH_SHELL_BYPASS_BASE
-    __lazyclash_processed=''; __lazyclash_applied=0; __lazyclash_port=0; __lazyclash_revision=''
-    __lazyclash_names=(no_proxy NO_PROXY http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY)
-fi
-export LAZYCLASH_SHELL_SESSION="$__lazyclash_pid:$__lazyclash_session"
-case $(declare -p PROMPT_COMMAND 2>/dev/null) in
-    'declare -a '*)
-        __lazyclash_found=0
-        for __lazyclash_entry in "${PROMPT_COMMAND[@]}"; do case $__lazyclash_entry in *'__lazyclash_prompt '*) __lazyclash_found=1 ;; esac; done
-        if [ "$__lazyclash_found" = 0 ]; then PROMPT_COMMAND+=( '__lazyclash_prompt "$?" && :' ); fi
-        unset __lazyclash_found __lazyclash_entry ;;
-    *) case ${PROMPT_COMMAND:-} in *'__lazyclash_prompt '*) ;; *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
+    # These variables are deliberately not exported: child shells take their own snapshot.
+    if [ "${__lazyclash_pid:-}" != "${BASHPID:-$$}" ] || [ -z "${__lazyclash_dir:-}" ]; then
+        __lazyclash_pid=${BASHPID:-$$}
+        __lc_attachment=$(@LAZYCLASH_EXECUTABLE@ __shell _attach --shell bash --pid "$__lazyclash_pid") || return 1
+        __lazyclash_session=${__lc_attachment%%$'\n'*}
+        __lc_attachment=${__lc_attachment#*$'\n'}
+        __lazyclash_dir=${__lc_attachment%%$'\n'*}
+        __lazyclash_endpoint=${__lc_attachment#*$'\n'}
+        [ -n "$__lazyclash_session" ] && [ -d "$__lazyclash_dir" ] && [ -n "$__lazyclash_endpoint" ] || return 1
+        unset LAZYCLASH_SHELL_BYPASS_BASE
+        __lazyclash_processed=''; __lazyclash_applied=0; __lazyclash_port=0; __lazyclash_revision=''
+        __lazyclash_names=(no_proxy NO_PROXY http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY)
+    fi
+    export LAZYCLASH_SHELL_SESSION="$__lazyclash_pid:$__lazyclash_session"
+    case $__lc_flags in
+        -a*)
+            for __lc_entry in "${PROMPT_COMMAND[@]}"; do case $__lc_entry in *'__lazyclash_prompt '*) __lc_found=1 ;; esac; done
+            if [ "$__lc_found" = 0 ]; then PROMPT_COMMAND+=( '__lazyclash_prompt "$?" && :' ); fi
+            ;;
+        *) case ${PROMPT_COMMAND:-} in *'__lazyclash_prompt '*) ;; *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
 }__lazyclash_prompt \"\$?\" && :" ;; esac ;;
-esac
-# Bash has no additive EXIT hook; never replace an existing user trap.
-if [ -z "$(trap -p EXIT)" ]; then trap '__lazyclash_cleanup' EXIT; fi
-__lazyclash_sync
+    esac
+    # Bash has no additive EXIT hook; never replace an existing user trap.
+    if [ -z "$(trap -p EXIT)" ]; then trap '__lazyclash_cleanup' EXIT; fi
+    __lazyclash_sync
 
-if [ -n "${__lazyclash_revision:-}" ]; then @LAZYCLASH_EXECUTABLE@ __shell _finalize --session "$__lazyclash_session" || :; fi
+    if [ -n "${__lazyclash_revision:-}" ]; then @LAZYCLASH_EXECUTABLE@ __shell _finalize --session "$__lazyclash_session" || :; fi
+}
+if __lazyclash_load; then __lazyclash_status=0; else __lazyclash_status=$?; fi
+unset -f __lazyclash_load
+if [[ $__lazyclash_reexport == 1 ]]; then set -a; fi
+unset __lazyclash_reexport
+return "$__lazyclash_status"
