@@ -200,15 +200,15 @@ func (f *fakeBackend) SaveBypassRules(_ context.Context, original, custom proxy.
 	return nil
 }
 
-func (f *fakeBackend) ApplyTerminalSettings(ctx context.Context, plan app.RuntimeSettingsPlan, original, next app.TerminalPreferences) (app.RuntimeSettingsResult, error) {
-	result, err := f.ApplyRuntimeSettings(ctx, plan)
-	if err == nil {
-		if original.DefaultEnabled != next.DefaultEnabled {
-			f.snapshot.TerminalDefault = next.DefaultEnabled
-		}
-		result.Changed = result.Changed || original != next
+func (f *fakeBackend) SaveTerminalDefault(ctx context.Context, original, enabled bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return result, err
+	if f.snapshot.TerminalDefault != original {
+		return errors.New("changed terminal preference")
+	}
+	f.snapshot.TerminalDefault = enabled
+	return nil
 }
 
 func (f *fakeBackend) ApplyRuntimeSettings(ctx context.Context, plan app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error) {

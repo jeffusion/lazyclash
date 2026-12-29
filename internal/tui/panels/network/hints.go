@@ -5,13 +5,6 @@ import (
 	"strings"
 )
 
-func (m Editor) SaveLabel() string {
-	if m.Panel.StagingTerminalPort() {
-		return m.Locale.T("network.terminalConfig.confirm")
-	}
-	return m.Locale.T("profile_settings.save")
-}
-
 func (m Editor) StartPortLabel() string {
 	if m.Panel.Step == "edit" {
 		return m.Locale.T("ports.startConflict.save")
@@ -45,18 +38,12 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		return m.Locale.T("navigation.hints.control", m.Locale.T("dashboard.network.updateIntegration"))
 	case "system.enable", "system.disable", "system.release", "system.cleanup":
 		label = m.Locale.T(p.Focus)
-	case "terminal.ports":
-		label = m.Locale.T("access.proxyTitle")
-	case "terminal.viewApply":
-		label = m.Locale.T("network.manualConfig.viewApply")
-	case "terminal.viewRestore":
-		label = m.Locale.T("network.manualConfig.viewRestore")
 	case "ports.manual":
 		label = m.Locale.T("ports.startConflict.manual")
 	case "ports.start":
 		label = m.StartPortLabel()
 	case "ports.mixed", "ports.save":
-		label = m.SaveLabel()
+		label = m.Locale.T("profile_settings.save")
 		if p.StartConflict != nil {
 			label = m.StartPortLabel()
 		}
@@ -67,7 +54,7 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		}
 	case "ports.cancel", "ports.done":
 		label = m.Locale.T(p.Focus)
-		if p.Kind == "system" || p.Kind == "bypass" && p.Step != "edit" || p.Kind == "tun" && !canConfigureTUN {
+		if p.Kind == "system" || p.Kind == "terminal" && !slices.Contains(p.Controls, "terminal.default") || p.Kind == "bypass" && p.Step != "edit" || p.Kind == "tun" && !canConfigureTUN {
 			label = m.Locale.T("profiles.close")
 		}
 	case "terminal.default", "ports.private", ControlEnabledID, AllowLANID, CoreEnabledID:

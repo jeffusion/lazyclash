@@ -48,6 +48,12 @@ type Status struct {
 	RevisionOnly bool `json:"-"`
 }
 
+// ShowExternal distinguishes an inherited address from a pending operation
+// or an integration error that needs the user's attention first.
+func (s Status) ShowExternal() bool {
+	return s.External && (s.State == "off" || s.State == "uninstalled" || s.State == "unsupported" || s.RevisionOnly && !s.Desired)
+}
+
 type Attachment struct {
 	SessionID    string
 	SessionDir   string

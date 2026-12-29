@@ -7,39 +7,28 @@ import (
 	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
 )
 
-// Manual describes the observed terminal endpoint without retaining credentials.
+// TerminalEnvironment describes the observed terminal endpoint without retaining credentials.
 // A stopped or unverified endpoint has port zero and still permits manual cleanup.
-type Manual struct {
+type TerminalEnvironment struct {
 	Port          int
 	Shell, Bypass string
 	AuthRequired  bool
 }
 
-func (m Manual) Address(scheme, userinfo string) string {
-	port := m.Port
-	if port <= 0 {
-		return ""
-	}
-	if userinfo != "" {
-		userinfo += "@"
-	}
-	return fmt.Sprintf("%s://%s%s:%d", scheme, userinfo, proxy.Host, port)
-}
-
-func (m Manual) Clipboard(id string) string {
+func (m TerminalEnvironment) Clipboard(id string) string {
 	shell, port := m.Shell, m.Port
 	switch id {
-	case "terminal.copyRestore":
+	case "terminal.copyClose":
 		return shellproxy.ManualCloseCommand(shell)
 	case "terminal.copyApply":
 		return shellproxy.EnvironmentCommand(shell, port, m.AuthRequired, m.Bypass)
 	case "terminal.copyHTTP", "terminal.copySOCKS":
-		if !m.AuthRequired {
+		if port > 0 && !m.AuthRequired && !shellproxy.SupportsEnvironmentCommand(shell) {
 			scheme := "http"
 			if id == "terminal.copySOCKS" {
 				scheme = "socks5h"
 			}
-			return m.Address(scheme, "")
+			return fmt.Sprintf("%s://%s:%d", scheme, proxy.Host, port)
 		}
 	}
 	return ""

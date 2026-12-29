@@ -8,7 +8,6 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
-	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/service"
 )
 
@@ -43,7 +42,7 @@ func (a *App) SaveRuntimeSettingsEdit(ctx context.Context, original, proposed Ru
 			return err
 		}
 		result = new(RuntimeSettingsResult)
-		return a.applyCheckedRuntimeSettingsLocked(ctx, plan, checked, TerminalPreferences{}, TerminalPreferences{}, result)
+		return a.applyCheckedRuntimeSettingsLocked(ctx, plan, checked, result)
 	})
 	return plan, result, err
 }
@@ -52,16 +51,6 @@ func (a *App) SaveRuntimeSettingsEdit(ctx context.Context, original, proposed Ru
 // generation pointer and manifest move together; the existing apply journal
 // restores the previous ports and prior running state after errors or crashes.
 func (a *App) ApplyRuntimeSettings(ctx context.Context, plan RuntimeSettingsPlan) (RuntimeSettingsResult, error) {
-	return a.ApplyTerminalSettings(ctx, plan, TerminalPreferences{}, TerminalPreferences{})
-}
-
-type TerminalPreferences struct {
-	DefaultEnabled bool
-}
-
-// ApplyTerminalSettings commits edited terminal preferences and the reviewed
-// mixed port together. Untouched fields retain the last writer's values.
-func (a *App) ApplyTerminalSettings(ctx context.Context, plan RuntimeSettingsPlan, original, next TerminalPreferences) (RuntimeSettingsResult, error) {
 	var result RuntimeSettingsResult
 	err := a.locked(ctx, func() error {
 		if plan.Current.NewSecret != "" || plan.Proposed.NewSecret != "" || plan.seal == "" || plan.seal != runtimeSettingsSeal(plan) {
@@ -77,37 +66,16 @@ func (a *App) ApplyTerminalSettings(ctx context.Context, plan RuntimeSettingsPla
 		if fresh.guard != plan.guard || fresh.RestartRequired && !plan.RestartRequired {
 			return diag.New("diagnostic.settings.reviewChanged", "installation or service changed since review; review the port settings again")
 		}
-		if original != next {
-			saved, _, err := prefs.Read(a.SettingsDir)
-			if err != nil {
-				return err
-			}
-			if original.DefaultEnabled != next.DefaultEnabled && saved.TerminalDefault != original.DefaultEnabled {
-				return diag.New("network.terminalConfig.defaultChanged", "The new-terminal preference changed while editing. Reopen these settings.")
-			}
-			if !original.DefaultEnabled && next.DefaultEnabled {
-				if err := prepareTerminalIntegration(ctx); err != nil {
-					return err
-				}
-			}
-		}
-		return a.applyCheckedRuntimeSettingsLocked(ctx, fresh, checked, original, next, &result)
+		return a.applyCheckedRuntimeSettingsLocked(ctx, fresh, checked, &result)
 	})
 	return result, err
 }
 
-func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh RuntimeSettingsPlan, checked *checkedRuntimeSettings, originalPrefs, nextPrefs TerminalPreferences, result *RuntimeSettingsResult) error {
+func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh RuntimeSettingsPlan, checked *checkedRuntimeSettings, result *RuntimeSettingsResult) error {
 	active := fresh.Proposed.activeListeners()
 	controllerAddress := active.HTTPControllerAddress()
-	var enabled *bool
-	if originalPrefs != nextPrefs {
-		enabled = &nextPrefs.DefaultEnabled
-	}
 	if !fresh.Changed {
-		if err := a.saveTerminalDefaultLocked(ctx, enabled); err != nil {
-			return err
-		}
-		*result = RuntimeSettingsResult{Settings: fresh.Current, Controller: controllerAddress, Changed: originalPrefs != nextPrefs}
+		*result = RuntimeSettingsResult{Settings: fresh.Current, Controller: controllerAddress}
 		return nil
 	}
 	m := checked.before
@@ -154,9 +122,6 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	hot := fresh.Active && !fresh.RestartRequired && (fresh.accountsChanged || fresh.Current.activeListeners() != active)
 	tx.Active, tx.HotReload, tx.Geo = hot || fresh.RestartRequired, hot, change
 	tx.ListenerPatch = hot && !fresh.accountsChanged
-	if enabled != nil {
-		tx.PreviousTerminalDefault = &originalPrefs.DefaultEnabled
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -228,9 +193,6 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return rollback(err)
-	}
-	if err := a.saveTerminalDefaultLocked(ctx, enabled); err != nil {
 		return rollback(err)
 	}
 	if err := tx.finish(rollback); err != nil {

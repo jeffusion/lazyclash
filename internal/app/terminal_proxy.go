@@ -2,12 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
@@ -261,71 +256,34 @@ func prepareTerminalIntegration(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) saveTerminalDefaultLocked(ctx context.Context, enabled *bool) error {
-	if enabled == nil {
+// SaveTerminalDefault changes future attachments only. Preferences are shared
+// across instances, so recheck the edited value under the preferences lock.
+func (a *App) SaveTerminalDefault(ctx context.Context, original, enabled bool) error {
+	if original == enabled {
 		return nil
 	}
 	return prefs.EditFile(ctx, a.SettingsDir, func(p *prefs.Values) (bool, error) {
-		changed := p.TerminalDefault != *enabled
-		p.TerminalDefault = *enabled
-		return changed, nil
+		if p.TerminalDefault != original {
+			return false, diag.New("network.terminalConfig.defaultChanged", "The new-terminal preference changed while editing. Reopen these settings.")
+		}
+		if enabled {
+			if err := prepareTerminalIntegration(ctx); err != nil {
+				return false, err
+			}
+		}
+		p.TerminalDefault = enabled
+		return true, nil
 	})
 }
 
+// The preferences file is atomically replaced. There is no need to inspect
+// the core's journal or wait for a running management operation on startup.
 func (a *App) TerminalDefaultNamespace(ctx context.Context) string {
-	// Startup must stay responsive when another management operation owns the lock.
-	// A combined port/default save publishes preferences before removing its journal.
-	for range 3 {
-		enabled, retry := a.observeTerminalDefault(ctx)
-		if !retry {
-			if enabled {
-				return a.proxyNamespace()
-			}
-			break
-		}
-	}
-	return ""
-}
-
-func (a *App) observeTerminalDefault(ctx context.Context) (enabled, retry bool) {
-	path := filepath.Join(a.SettingsDir, prefs.Filename)
-	// Pin the inode across both reads. A rollback can replace preferences and
-	// remove its journal between reads, even if neither read returns an error.
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return false, false
-	}
-	defer file.Close()
-	before, err := file.Stat()
-	if err != nil || !before.Mode().IsRegular() {
-		return false, false
-	}
 	saved, err := a.ReadPreferences(ctx)
-	if err != nil {
-		return false, false
+	if err != nil || !saved.TerminalDefault {
+		return ""
 	}
-	enabled = saved.TerminalDefault
-	raw, err := store.Read(filepath.Join(a.Home, "apply-pending.json"))
-	switch {
-	case err == nil:
-		var entry pending
-		if json.Unmarshal(raw, &entry) != nil || !generationName.MatchString(entry.Old) || !generationName.MatchString(entry.New) {
-			return false, false
-		}
-		if entry.PreviousTerminalDefault != nil && (entry.Geo == nil || !entry.Geo.Committed) {
-			enabled = *entry.PreviousTerminalDefault
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return false, false
-	}
-	after, err := os.Lstat(path)
-	if err != nil {
-		return false, false
-	}
-	if !os.SameFile(before, after) {
-		return false, true
-	}
-	return enabled, false
+	return a.proxyNamespace()
 }
 
 // ResolveTerminalDefault observes the live endpoint before a waiting shell takes over.

@@ -57,8 +57,8 @@ func CopyHint(id string) string {
 		return "access.copyHTTPSControl"
 	case "terminal.copyApply":
 		return "network.manualConfig.apply"
-	case "terminal.copyRestore":
-		return "network.manualConfig.restore"
+	case "terminal.copyClose":
+		return "network.manualConfig.close"
 	case "terminal.copyCredentialHTTP", "terminal.copyCredentialSOCKS", "terminal.copyHTTP", "terminal.copySOCKS":
 		return "network.manualConfig." + strings.TrimPrefix(id, "terminal.")
 	case "terminal.copyActivation":

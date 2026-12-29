@@ -123,6 +123,10 @@ func newOverviewPTYBackend(scenario string) *overviewPTYBackend {
 				controller.DefaultProxyDelayURL: {History: []controller.ProxyHistory{{Time: time.Now().Add(-time.Minute), Delay: ms}}},
 			}}
 		}
+	case "terminal-settings":
+		s.TerminalDefault = true
+		s.TerminalProxy = shellproxy.Status{Shell: "bash", State: "on", Desired: true, Managed: true,
+			Loaded: true, Installed: true, MixedPort: s.MixedPort}
 	case "manual-credentials":
 		s.TerminalProxy = shellproxy.Status{State: "unsupported", Shell: "dash"}
 		s.TerminalPort, s.TerminalAuthRequired = s.MixedPort, true

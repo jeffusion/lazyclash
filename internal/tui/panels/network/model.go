@@ -33,7 +33,7 @@ type Model struct {
 	Current                   app.RuntimeSettings
 	Plan                      app.RuntimeSettingsPlan
 	Result                    app.RuntimeSettingsResult
-	Parent                    *Model // Terminal dialog suspended by the proxy-port editor or account picker.
+	Parent                    *Model // Terminal dialog suspended by the account picker.
 	CopyTarget                *CopyTarget
 	PendingLANToggle          *bool
 	PendingControlToggle      *bool
@@ -84,7 +84,7 @@ func (d TUNDraft) Changed() bool {
 func (p *Model) Changed() bool {
 	switch p.Kind {
 	case "terminal":
-		return p.Terminal.Changed(p.Current)
+		return p.Terminal.Changed()
 	case "bypass":
 		values, _, err := p.BypassValues()
 		return err != nil || values != p.BypassOriginal

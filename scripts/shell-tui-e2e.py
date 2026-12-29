@@ -321,7 +321,7 @@ def check_new_terminal_default(shell, env, command, run, argv, port, instance):
         with term.tui(command):
             term.wait('● Running')
             click(term, term.wait_terminal_state('⚙'))
-            label = 'Enable in new terminals'
+            label = 'Proxy in new terminals'
             term.wait(label)
             point = term.screen.setting_control(label, old)
             assert point, term.screen.text()

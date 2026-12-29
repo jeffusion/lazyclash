@@ -73,11 +73,8 @@ func terminalStatus(locale i18n.Localizer, s app.Snapshot) (string, string) {
 		}
 	}
 	label, hint := "", ""
-	if t.External {
-		switch state {
-		case "off", "uninstalled", "unsupported":
-			return tr("terminal.state.external"), settings
-		}
+	if t.ShowExternal() {
+		return tr("terminal.state.external"), settings
 	}
 	switch state {
 	case "":
@@ -143,7 +140,7 @@ func terminalStatus(locale i18n.Localizer, s app.Snapshot) (string, string) {
 		hint = tr("network.terminalConfig.checkConfig")
 	case app.TerminalPortDisabled:
 		label += " · " + tr("network.manualConfig.portDisabled")
-		hint = settings
+		hint = ""
 	case app.TerminalBindExcluded:
 		label += " · " + tr("network.manualConfig.bindExcluded")
 		hint = settings

@@ -154,6 +154,11 @@ func (d *Document) SpaceControls(spare int, leadingGap bool) {
 // Long values can take multiple lines without truncating the diagnosis.
 func (d *Document) Value(label, value string) {
 	d.PreferGap()
+	d.CompactValue(label, value)
+}
+
+// CompactValue keeps related readouts together, even when the dialog has spare rows.
+func (d *Document) CompactValue(label, value string) {
 	value = layout.Clean(value)
 	if ansi.StringWidth(label)+2+ansi.StringWidth(value) > d.Width {
 		d.ReviewRow(label, value)

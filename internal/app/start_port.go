@@ -117,7 +117,7 @@ func (a *App) StartWithPort(ctx context.Context, conflict *StartPortConflict, po
 			return changedStartPortReview()
 		}
 		var result RuntimeSettingsResult
-		if err := a.applyCheckedRuntimeSettingsLocked(ctx, plan, checked, TerminalPreferences{}, TerminalPreferences{}, &result); err != nil {
+		if err := a.applyCheckedRuntimeSettingsLocked(ctx, plan, checked, &result); err != nil {
 			return a.suggestStartPort(ctx, m, target, port, err)
 		}
 		return a.startOrRestartLocked(ctx, "start")

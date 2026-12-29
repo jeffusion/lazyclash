@@ -20,6 +20,7 @@ type networkMsg struct {
 	passwords          map[string]string
 	secret, generation string
 	savedBypass        proxy.BypassRules
+	terminalDefault    bool
 	plan               app.RuntimeSettingsPlan
 	result             app.RuntimeSettingsResult
 	err                error
@@ -62,13 +63,7 @@ func (m *Model) prepareNetwork() tea.Cmd {
 		return m.saveBypass()
 	}
 	if p.Kind == "terminal" {
-		if !p.Terminal.Changed(p.Current) {
-			return nil
-		}
-		original, settings := p.Current, p.TerminalProposal()
-		return m.checkNetwork(func(ctx context.Context) (app.RuntimeSettingsPlan, error) {
-			return backend.PrepareRuntimeSettingsEdit(ctx, original, settings)
-		})
+		return m.saveTerminalDefault()
 	}
 	if !p.EditingAccess() {
 		return nil
@@ -94,10 +89,6 @@ func (m *Model) prepareNetwork() tea.Cmd {
 	}
 	settings, valid := m.networkEditor().AccessProposal()
 	if !valid || settings == p.Current {
-		return nil
-	}
-	if p.StageTerminalPort(settings) {
-		m.closeNetwork()
 		return nil
 	}
 	original := p.Current
@@ -147,7 +138,6 @@ func (m *Model) applyNetwork() tea.Cmd {
 
 type settingsApplier interface {
 	snapshotReader
-	ApplyTerminalSettings(context.Context, app.RuntimeSettingsPlan, app.TerminalPreferences, app.TerminalPreferences) (app.RuntimeSettingsResult, error)
 	ApplyRuntimeSettings(context.Context, app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error)
 }
 
@@ -156,18 +146,8 @@ type settingsApplier interface {
 func applyNetworkCommand(p *network.Model, ctx context.Context, id uint64, backend settingsApplier) tea.Cmd {
 	plan := p.Plan
 	p.BeginApply()
-	var original, next app.TerminalPreferences
-	if p.Kind == "terminal" {
-		original, next = p.Terminal.Preferences()
-	}
 	return func() tea.Msg {
-		var result app.RuntimeSettingsResult
-		var err error
-		if original != next {
-			result, err = backend.ApplyTerminalSettings(ctx, plan, original, next)
-		} else {
-			result, err = backend.ApplyRuntimeSettings(ctx, plan)
-		}
+		result, err := backend.ApplyRuntimeSettings(ctx, plan)
 		return networkApplyResult(ctx, id, backend, result, err)
 	}
 }

@@ -74,9 +74,12 @@ func (m *Model) renderTerminalPrompt(base string) (string, []layout.Region) {
 		details = []string{m.tr("terminal.temporaryStartHelp")}
 	}
 	cancel, confirm := p.labels()
-	b := modal.Confirmation(width, m.modalHeight(), theme.Render(title, theme.Foreground, modalBackground, false), details,
-		m.modalButton("terminalPrompt.cancel", m.tr(cancel), widget.ButtonSecondary, p.focus),
-		m.modalButton("terminalPrompt.confirm", m.tr(confirm), widget.ButtonPrimary, p.focus))
+	actions := []widget.ButtonSpec{m.modalButton("terminalPrompt.cancel", m.tr(cancel), widget.ButtonSecondary, p.focus)}
+	if p.command != "" {
+		actions = append(actions, m.modalButton("terminalPrompt.copy", m.tr("terminal.activationCopy"), widget.ButtonSecondary, p.focus))
+	}
+	actions = append(actions, m.modalButton("terminalPrompt.confirm", m.tr(confirm), widget.ButtonPrimary, p.focus))
+	b := modal.Confirmation(width, m.modalHeight(), theme.Render(title, theme.Foreground, modalBackground, false), details, actions...)
 	if len(b.Targets) == 0 {
 		p.focus = "terminalPrompt.cancel"
 		return m.renderModalNotice(m.resizeDialogMessage())
@@ -84,11 +87,29 @@ func (m *Model) renderTerminalPrompt(base string) (string, []layout.Region) {
 	return m.paintConfirmation(base, width, b)
 }
 
+func (m *Model) terminalPromptKey(key tea.KeyPressMsg) tea.Cmd {
+	p := &m.terminalPrompt
+	if !key.IsRepeat && p.activation() {
+		switch key.String() {
+		case "q":
+			return m.requestQuit()
+		case "tab", "shift+tab", "left", "right", "h", "l":
+			if p.command != "" && m.targetVisible("terminalPrompt.copy") {
+				reverse := key.String() == "shift+tab" || key.String() == "left" || key.String() == "h"
+				p.focus = widget.NextFocus([]string{"terminalPrompt.cancel", "terminalPrompt.copy", "terminalPrompt.confirm"}, p.focus, reverse)
+				return nil
+			}
+		}
+	}
+	return m.confirmationKey(key, &p.focus, "terminalPrompt", m.terminalPromptAction)
+}
+
 func (m *Model) terminalPromptAction(id string) tea.Cmd {
 	if m.form != terminalForm || m.busy || m.quitting {
 		return nil
 	}
-	if id != "terminalPrompt.cancel" && (id != "terminalPrompt.confirm" || !m.targetVisible(id)) {
+	if id != "terminalPrompt.cancel" && (!m.targetVisible(id) ||
+		id != "terminalPrompt.confirm" && (id != "terminalPrompt.copy" || m.terminalPrompt.command == "")) {
 		return nil
 	}
 	p := m.terminalPrompt
@@ -100,6 +121,9 @@ func (m *Model) terminalPromptAction(id string) tea.Cmd {
 		}
 		if id == "terminalPrompt.cancel" {
 			return m.terminalProxyAction(false)
+		}
+		if id == "terminalPrompt.copy" {
+			return m.notifyCopyRequest(tea.SetClipboard(p.command), false)
 		}
 		m.exitResult.SubshellRevision = p.revision
 		return m.requestQuit()

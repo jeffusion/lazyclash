@@ -388,12 +388,8 @@ func TestOverviewNetworkDetailsOpenSettings(t *testing.T) {
 			t.Fatalf("disabled overview row offered %s", id)
 		}
 	}
-	m, cmd := clickTarget(t, m, "network.terminalDetails")
-	if !m.network.Open || m.network.Kind != "terminal" || cmd == nil {
-		t.Fatalf("terminal settings icon did not open its dialog: open=%t kind=%q cmd=%t", m.network.Open, m.network.Kind, cmd != nil)
-	}
-	m, _ = update(m, actionCmd(t, cmd)())
-	if m.network.Step != "edit" || m.network.Focus != "terminal.ports" {
+	m, _ = clickTarget(t, m, "network.terminalDetails")
+	if !m.network.Open || m.network.Kind != "terminal" || m.busy || m.network.Step != "edit" || m.network.Focus != "ports.cancel" {
 		t.Fatalf("terminal settings dialog did not finish loading: step=%q focus=%q", m.network.Step, m.network.Focus)
 	}
 	m, _ = update(m, special(tea.KeyEscape))
@@ -425,7 +421,7 @@ func TestOverviewNetworkDetailIconsOpenMatchingSettings(t *testing.T) {
 	for _, tc := range []struct {
 		id, kind, loadedFocus string
 	}{
-		{"network.terminalDetails", "terminal", "terminal.ports"},
+		{"network.terminalDetails", "terminal", "ports.cancel"},
 		{"network.systemDetails", "system", "ports.cancel"},
 		{"network.tunDetails", "tun", "ports.cancel"},
 	} {
@@ -437,15 +433,9 @@ func TestOverviewNetworkDetailIconsOpenMatchingSettings(t *testing.T) {
 			m.width, m.height = 120, 32
 			m.layout()
 
-			m, cmd := clickTarget(t, m, tc.id)
+			m, _ = clickTarget(t, m, tc.id)
 			if !m.network.Open || m.network.Kind != tc.kind {
 				t.Fatalf("%s icon opened the wrong dialog: open=%t kind=%q", tc.id, m.network.Open, m.network.Kind)
-			}
-			if tc.kind == "terminal" {
-				if cmd == nil {
-					t.Fatal("terminal settings did not start loading")
-				}
-				m, _ = update(m, actionCmd(t, cmd)())
 			}
 			if m.network.Step != "edit" || m.network.Focus != tc.loadedFocus {
 				t.Fatalf("%s dialog did not reach the expected editor: step=%q focus=%q", tc.id, m.network.Step, m.network.Focus)

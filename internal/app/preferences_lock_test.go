@@ -62,7 +62,7 @@ func TestAppearancePreservesConcurrentManagementEdits(t *testing.T) {
 		func() error { return b.SaveLanguagePreference(ctx, "en") },
 		func() error { return b.SaveThemePreference(ctx, "light") },
 		func() error { return a.locked(ctx, func() error { return a.markHasRunLocked(ctx) }) },
-		func() error { return a.locked(ctx, func() error { return a.saveTerminalDefaultLocked(ctx, &enabled) }) },
+		func() error { return a.SaveTerminalDefault(ctx, false, enabled) },
 		func() error { return a.SaveBypassRules(ctx, proxy.BypassRules{}, rules) },
 	}
 	start := make(chan struct{})

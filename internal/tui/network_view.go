@@ -6,7 +6,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
-	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
@@ -28,6 +27,10 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 			return d, buttons, ""
 		}
 		buttons := m.bypassDocument(&d)
+		return d, buttons, ""
+	}
+	if p.Kind == "terminal" {
+		buttons := m.terminalDocument(&d)
 		return d, buttons, ""
 	}
 	if p.Kind == "system" {
@@ -60,14 +63,8 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 			if p.Kind == "rules" {
 				buttons = append(buttons, modal.Action{ID: "ports.rulesReset", Label: m.tr("access.rulesReset")})
 			}
-		} else {
-			m.terminalConfigFields(&d)
-			subtitle = ""
-			d.Disabled = func(id string) bool {
-				return id == "ports.save" && !p.Terminal.Changed(p.Current)
-			}
 		}
-		buttons = append(buttons, modal.Action{ID: "ports.save", Label: m.networkEditor().SaveLabel()})
+		buttons = append(buttons, modal.Action{ID: "ports.save", Label: m.tr("profile_settings.save")})
 	case "review":
 		subtitle = m.tr("ports.confirmSave")
 		for _, key := range p.SaveWarnings {
@@ -86,8 +83,6 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 			m.networkEditor().CoreReview(&d)
 		} else if p.EditingAccess() {
 			m.networkEditor().AccessReview(&d)
-		} else if p.Kind == "terminal" {
-			m.terminalReview(&d)
 		}
 		buttons = []modal.Action{{ID: "ports.back", Label: m.tr("ports.back_edit")}, {ID: "ports.apply", Label: m.tr(p.ApplyLabelKey())}}
 	case "applying":
@@ -115,8 +110,6 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 				d.Line(m.tr("ports.restarted"))
 			case p.Result.HotApplied:
 				d.Line(m.tr("ports.hot_applied"))
-			case p.Kind == "terminal" && p.Terminal.OriginalDefault != p.Terminal.DefaultEnabled:
-				d.Value(m.tr("network.terminalConfig.default"), m.terminalDefaultLabel(p.Terminal.DefaultEnabled))
 			case p.Kind == "control" && p.Result.Changed && p.Result.Settings.ExternalControlPaused:
 				d.Line(m.tr("access.pausedChanges"))
 			case p.Result.Changed:
@@ -155,7 +148,7 @@ func (m *Model) renderNetwork(base string) (string, []layout.Region) {
 	w, h := m.width, m.modalHeight()
 	floating := p.Kind != "" || m.canFloatDocument()
 	if p.Kind != "" {
-		w, h = p.DialogWidth(w, networkview.IntegrationCommand(m.snapshot.TerminalProxy), m.icons()), m.height-2
+		w, h = p.DialogWidth(w, m.icons()), m.height-2
 	} else if floating {
 		w, h = min(78, w-12), h-4
 	}

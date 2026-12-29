@@ -25,6 +25,9 @@ func credentialDialog(t *testing.T, draft bool, shell string, width int, usernam
 	b.snapshot.TerminalPort, b.snapshot.TerminalAuthRequired = 18081, true
 	b.snapshot.RuntimeSettings.ProxyUserCount = len(usernames)
 	b.snapshot.TerminalProxy = shellproxy.Status{State: "unsupported", Shell: shell}
+	if shell == "bash" {
+		b.snapshot.TerminalProxy.State = "off"
+	}
 	b.getProxyAuth = func(context.Context) (app.ProxyAuthSettings, error) {
 		return app.ProxyAuthSettings{Usernames: usernames}, nil
 	}
@@ -32,7 +35,6 @@ func credentialDialog(t *testing.T, draft bool, shell string, width int, usernam
 	m.width, m.height = width, 40
 	m = openTerminalSettingsForTest(t, m)
 	if draft {
-		m.network.Terminal.MixedPort = 18082 // Copies still use the observed port.
 		m.network.Terminal.DefaultEnabled = true
 	}
 	m.layout()
@@ -48,10 +50,10 @@ func TestManualProxyCredentialClipboardRequiresExplicitSelection(t *testing.T) {
 		users         []string
 	}{
 		{false, "dash", credentialHTTP, 120, []string{"desktop"}},
-		{false, "dash", credentialSOCKS, 40, []string{"desktop"}},
+		{false, "nu", credentialHTTP, 40, []string{"desktop"}},
 		{false, "", credentialSOCKS, 40, []string{"desktop", "tablet"}},
-		{true, "nu", credentialHTTP, 40, []string{"desktop", "tablet"}},
-		{true, "", credentialSOCKS, 40, []string{"desktop", "tablet"}},
+		{true, "bash", credentialHTTP, 40, []string{"desktop", "tablet"}},
+		{false, "", credentialSOCKS, 40, []string{"desktop", "tablet"}},
 	} {
 		t.Run(tc.shell+tc.button, func(t *testing.T) {
 			m, b := credentialDialog(t, tc.draft, tc.shell, tc.width, tc.users)
@@ -73,16 +75,15 @@ func TestManualProxyCredentialClipboardRequiresExplicitSelection(t *testing.T) {
 				doc, _, _ := m.networkDocument(80)
 				http := findTarget(t, Model{targets: doc.Targets}, credentialHTTP)
 				socks := findTarget(t, Model{targets: doc.Targets}, credentialSOCKS)
-				if http.Y == socks.Y || !strings.HasPrefix(ansi.Strip(doc.Lines[http.Y]), "http://") || !strings.HasPrefix(ansi.Strip(doc.Lines[socks.Y]), "socks5h://") {
-					t.Fatalf("protocol copy actions must follow their masked addresses: %+v %+v", http, socks)
+				if http.Y == socks.Y || !strings.Contains(ansi.Strip(doc.Lines[http.Y]), "HTTP") || !strings.Contains(ansi.Strip(doc.Lines[socks.Y]), "SOCKS") {
+					t.Fatalf("protocol copy actions must identify the protocol: %+v %+v", http, socks)
 				}
 			}
 			m.network.Focus, m.network.Reveal = tc.button, true
 			m.layout()
-			hit := tooltipAnchor(m.tooltip.anchors, tc.button)
-			key := "network.manualConfig." + strings.TrimPrefix(tc.button, "terminal.")
-			if hit.W != 4 || !hit.Tooltip.OnFocus || hit.Tooltip.Text != m.tr(key) || reads != 0 {
-				t.Fatalf("missing distinct credential tooltip or credential accessed before activation: %+v", hit)
+			hit := findTarget(t, *m, tc.button)
+			if hit.W < 5 || !strings.Contains(ansi.Strip(m.screen), strings.TrimPrefix(tc.button, "terminal.copyCredential")) || reads != 0 {
+				t.Fatal("credential button was not labeled or accessed a secret before activation")
 			}
 			cmd := m.networkKey(special(tea.KeyEnter))
 			if cmd == nil || reads != 0 {
@@ -116,7 +117,7 @@ func TestManualProxyCredentialClipboardRequiresExplicitSelection(t *testing.T) {
 			if m.network.Kind != "terminal" || m.network.Focus != tc.button || strings.Contains(m.screen+m.failure+m.message, secret) {
 				t.Fatal("lost focus or revealed credentials")
 			}
-			if tc.draft && (m.network.Terminal.MixedPort != 18082 || !m.network.Terminal.DefaultEnabled) {
+			if tc.draft && !m.network.Terminal.DefaultEnabled {
 				t.Fatal("copying discarded unsaved terminal settings")
 			}
 		})
@@ -161,11 +162,11 @@ func TestManualProxyCredentialClipboardDropsStaleAndCancelledReplies(t *testing.
 }
 
 func TestManualProxyCredentialChooserReturnsToSafeFocusWhenEndpointStops(t *testing.T) {
-	m, _ := credentialDialog(t, true, "dash", 80, []string{"desktop", "tablet"})
+	m, _ := credentialDialog(t, true, "bash", 80, []string{"desktop", "tablet"})
 	m.acceptProxyCopy(m.activateNetwork(credentialHTTP)().(proxyCopyMsg))
 	m.snapshot.Service.Active = false
 	m.layout()
-	if m.network.Kind != "terminal" || m.network.Focus != "terminal.copyRestore" || !m.network.Terminal.DefaultEnabled {
+	if m.network.Kind != "terminal" || m.network.Focus != "terminal.default" || !m.network.Terminal.DefaultEnabled {
 		t.Fatal("stale picker lost the unsaved editor or its remaining actions")
 	}
 }

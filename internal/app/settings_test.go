@@ -721,9 +721,8 @@ func TestGuardedSettingsRecoveryPreservesLaterUserChanges(t *testing.T) {
 			testutil.NoError(t, err)
 			oldGuard, _ := a.generationGuard(old)
 			newGuard, _ := a.generationGuard(next)
-			originalDefault := false
-			testutil.NoError(t, a.saveTerminalDefaultLocked(t.Context(), new(true)))
-			p := pending{PreviousTerminalDefault: &originalDefault, Old: old, New: next, Active: true, OldGuard: oldGuard, NewGuard: newGuard}
+			testutil.NoError(t, a.SaveTerminalDefault(t.Context(), false, true))
+			p := pending{Old: old, New: next, Active: true, OldGuard: oldGuard, NewGuard: newGuard}
 			raw, _ := json.Marshal(p)
 			testutil.NoError(t, store.Replace(filepath.Join(a.Home, "apply-pending.json"), raw, nil, 0600))
 			testutil.NoError(t, store.Switch(filepath.Join(a.Home, "installation", "current"), next, old))
@@ -750,8 +749,8 @@ func TestGuardedSettingsRecoveryPreservesLaterUserChanges(t *testing.T) {
 				}
 				_, target, _ := a.load()
 				prefs, prefErr := a.ReadPreferences(t.Context())
-				if prefErr != nil || prefs.TerminalDefault {
-					t.Fatal("recovery did not restore terminal default", prefErr)
+				if prefErr != nil || !prefs.TerminalDefault {
+					t.Fatal("runtime recovery changed terminal default", prefErr)
 				}
 				if target != old {
 					t.Fatal("recovery did not restore old pointer")
@@ -831,70 +830,37 @@ func TestRuntimeSettingsEngineValidationFailureLeavesFilesAndServiceUntouched(t 
 	}
 }
 
-func TestTerminalSettingsCommitAndRejectStalePreference(t *testing.T) {
+func TestTerminalDefaultIsIndependentOfPortsAndPreservesOtherEdits(t *testing.T) {
 	a, svc := installedApp(t)
 	ctx := t.Context()
-	testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, new(true)))
-	original := TerminalPreferences{DefaultEnabled: true}
-	next := TerminalPreferences{}
-	current, err := a.GetRuntimeSettings(ctx)
-	testutil.NoError(t, err)
-	proposed := current
-	proposed.MixedPort = availableSettings(t).MixedPort
-	plan, err := a.PrepareRuntimeSettingsEdit(ctx, current, proposed)
-	testutil.NoError(t, err)
-	// A separate rules editor can commit while this port draft is open.
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CURRENT_DESKTOP", "")
 	rules := proxy.BypassRules{CommonBypass: "office.test", TerminalBypass: "build.test", SystemBypass: "desktop.test"}
 	testutil.NoError(t, a.SaveBypassRules(ctx, proxy.BypassRules{}, rules))
-	if _, err := a.ApplyTerminalSettings(ctx, plan, TerminalPreferences{}, original); err == nil {
-		t.Fatal("accepted stale preference")
+	_, before, err := a.load()
+	testutil.NoError(t, err)
+	svc.verifyErr = errors.New("runtime ownership unavailable")
+	a.Validate = func(context.Context, string, string, string) error {
+		t.Fatal("default-only save attempted core validation")
+		return nil
 	}
-	svc.verifyErr = errors.New("runtime verification failed")
-	if _, err := a.ApplyTerminalSettings(ctx, plan, original, next); err == nil {
-		t.Fatal("applied without runtime ownership")
+	testutil.NoError(t, a.SaveTerminalDefault(ctx, false, true))
+	if err := a.SaveTerminalDefault(ctx, false, true); err == nil {
+		t.Fatal("accepted a stale default")
 	}
-	svc.verifyErr = nil
-	settings, err := a.GetRuntimeSettings(ctx)
-	if err != nil || settings != current {
-		t.Fatal("failed save changed the port", err)
-	}
+	testutil.NoError(t, a.SaveTerminalDefault(ctx, false, false))
 	prefs, err := a.ReadPreferences(ctx)
 	if err != nil || !prefs.TerminalDefault || prefs.BypassRules != rules {
-		t.Fatal("failed save changed the preference", err)
+		t.Fatal("no-op or stale save changed preferences", err)
 	}
-	result, err := a.ApplyTerminalSettings(ctx, plan, original, next)
-	if err != nil || !result.Changed || result.Settings.MixedPort != proposed.MixedPort {
-		t.Fatal("retry did not commit", result, err)
-	}
+	testutil.NoError(t, a.SaveTerminalDefault(ctx, true, false))
+	_, after, err := a.load()
+	testutil.NoError(t, err)
 	prefs, err = a.ReadPreferences(ctx)
-	if err != nil || prefs.TerminalDefault || prefs.BypassRules != rules {
-		t.Fatal("retry did not save preference", err)
+	if err != nil || prefs.TerminalDefault || prefs.BypassRules != rules || before != after || len(svc.actions) != 0 {
+		t.Fatal("default-only save changed runtime or unrelated settings", err)
 	}
-	plan, err = a.PrepareRuntimeSettingsEdit(ctx, proposed, proposed)
-	testutil.NoError(t, err)
-	result, err = a.ApplyTerminalSettings(ctx, plan, original, original)
-	if err != nil || result.Changed {
-		t.Fatal("untouched preference modified or blocked a no-op", err)
-	}
-}
-
-func TestTerminalDefaultOnlyPreservesGenerationAndService(t *testing.T) {
-	a, svc := installedApp(t)
-	ctx := t.Context()
-	testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, new(true)))
-	current, err := a.GetRuntimeSettings(ctx)
-	testutil.NoError(t, err)
-	plan, err := a.PrepareRuntimeSettingsEdit(ctx, current, current)
-	testutil.NoError(t, err)
-	_, before, _ := a.load()
-	res, err := a.ApplyTerminalSettings(ctx, plan, TerminalPreferences{DefaultEnabled: true}, TerminalPreferences{})
-	_, after, _ := a.load()
-	prefs, readErr := a.ReadPreferences(ctx)
-	if err != nil || readErr != nil || !res.Changed || prefs.TerminalDefault || before != after || len(svc.actions) != 0 {
-		t.Fatal("default-only save failed or modified runtime", res, err, readErr)
-	}
+	assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 }
 
 func (a *App) PrepareRuntimeSettings(ctx context.Context, proposed RuntimeSettings) (RuntimeSettingsPlan, error) {

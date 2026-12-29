@@ -101,7 +101,7 @@ func (p *pending) validGeoTransition() bool {
 	if !p.HotReload {
 		return true
 	}
-	if !p.Active || g.Process.PID <= 0 || p.ModePatch || p.ListenerPatch || p.PreviousTerminalDefault != nil {
+	if !p.Active || g.Process.PID <= 0 || p.ModePatch || p.ListenerPatch {
 		return false
 	}
 	if g.Ready && !g.BackupReady || p.Reloading != nil && (!g.Ready || g.Committed || *p.Reloading != *g.Process) {

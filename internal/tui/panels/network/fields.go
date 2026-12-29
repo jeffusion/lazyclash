@@ -85,6 +85,9 @@ func (m Editor) accessFieldTip(id string) layout.Tooltip {
 	if id == AllowLANID {
 		help = m.Locale.T("access.allowLAN.tooltip")
 	}
+	if id == "terminal.default" {
+		help = m.Locale.T("network.terminalConfig.defaultHelp")
+	}
 	return layout.Tooltip{Owner: id, Text: help, HasConfigKey: id == AllowLANID}
 }
 
@@ -116,13 +119,6 @@ func (m Editor) AccessFields(d *modal.Document) {
 		d.Blank()
 		fields := m.Panel.visibleProxyFields()
 		framed := d.Width >= 48 && m.Height >= 32
-		if m.Panel.StagingTerminalPort() {
-			// Keep all saved listeners in conflict checks; only expose the mixed port.
-			m.accessPortGroup(d, m.Locale.T("access.standard"), fields[:1], framed)
-			d.Blank()
-			d.Line(theme.Render(m.Locale.T("network.terminalConfig.stageHint"), theme.Muted, theme.ModalBackground, false))
-			return
-		}
 		m.accessPortGroup(d, m.Locale.T("access.standard"), fields[:3], framed)
 		if len(fields) > 3 {
 			d.Blank()
@@ -330,7 +326,18 @@ func (m Editor) accessControlCopyField(d *modal.Document, fieldID string, column
 }
 
 func (m Editor) accessCopyButton(id string) layout.Block {
-	return m.CopyButton(id, m.Panel.CanCopyAccessValue(id))
+	enabled := m.Panel.CanCopyAccessValue(id) && !m.Busy
+	face := widget.Button(m.Rows.Icons.Glyph(widget.IconCopy), widget.ButtonOptions{
+		Decorations: m.Shape.Decorations,
+		Kind:        widget.ButtonIcon, Compact: true, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
+		Focused: m.Panel.PointerFocus.Keyboard(m.Panel.Focus) == id, Hovered: m.Rows.Hover == id, Disabled: !enabled,
+	})
+	button := layout.Block{Lines: []string{face}}
+	if enabled {
+		hit := layout.Region{ID: id, W: ansi.StringWidth(face), H: 1}
+		button.Targets = []layout.Region{hit.WithTooltip("tooltip.copy")}
+	}
+	return button
 }
 
 func (m Editor) TextAction(id, label, color string, enabled bool) layout.Block {

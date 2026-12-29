@@ -15,14 +15,12 @@ import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
-func TestTerminalSettingsPublishPortPreferenceAndValidatedGeoTogether(t *testing.T) {
+func TestPortAndGeoRecoveryDoNotOverwriteTerminalPreference(t *testing.T) {
 	for _, scenario := range []string{"commit", "port taken after stop", "interrupted-before-commit"} {
 		t.Run(scenario, func(t *testing.T) {
 			a, svc := installedApp(t)
 			ctx := t.Context()
-			previous := TerminalPreferences{DefaultEnabled: true}
-			proposed := TerminalPreferences{}
-			testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, &previous.DefaultEnabled))
+			testutil.NoError(t, a.SaveTerminalDefault(ctx, false, true))
 			m, old, err := a.load()
 			testutil.NoError(t, err)
 			_, _, live := a.paths()
@@ -43,13 +41,13 @@ func TestTerminalSettingsPublishPortPreferenceAndValidatedGeoTogether(t *testing
 				t.Fatalf("missing GeoData restart in reviewed settings: restart=%v err=%v", plan.RestartRequired, err)
 			}
 			journal := filepath.Join(a.Home, "apply-pending.json")
-			wantPort, wantPrefs, wantDB := current.MixedPort, previous, original
+			wantPort, wantPrefs, wantDB := current.MixedPort, true, original
 			switch scenario {
 			case "commit":
-				wantPort, wantPrefs, wantDB = next.MixedPort, proposed, replacement
-				result, err := a.ApplyTerminalSettings(ctx, plan, previous, proposed)
+				wantPort, wantDB = next.MixedPort, replacement
+				result, err := a.ApplyRuntimeSettings(ctx, plan)
 				if err != nil || !result.Changed || !result.Restarted || result.Settings.MixedPort != next.MixedPort {
-					t.Fatalf("combined terminal save: changed=%v restarted=%v port=%d err=%v", result.Changed, result.Restarted, result.Settings.MixedPort, err)
+					t.Fatalf("runtime settings save: changed=%v restarted=%v port=%d err=%v", result.Changed, result.Restarted, result.Settings.MixedPort, err)
 				}
 			case "port taken after stop":
 				// Force the race between the initial review and the final
@@ -67,7 +65,7 @@ func TestTerminalSettingsPublishPortPreferenceAndValidatedGeoTogether(t *testing
 					}
 					return nil
 				}
-				_, err := a.ApplyTerminalSettings(ctx, plan, previous, proposed)
+				_, err := a.ApplyRuntimeSettings(ctx, plan)
 				var occupied *occupiedListener
 				if owner == nil || !errors.As(err, &occupied) || occupied.endpoint.Address != addr {
 					t.Fatalf("late port conflict not reported: %v", err)
@@ -94,25 +92,21 @@ func TestTerminalSettingsPublishPortPreferenceAndValidatedGeoTogether(t *testing
 							panic(p)
 						}
 					}()
-					_, err := a.ApplyTerminalSettings(ctx, plan, previous, proposed)
+					_, err := a.ApplyRuntimeSettings(ctx, plan)
 					t.Fatalf("did not reach the candidate restart: %v", err)
 				}()
 				svc.actionHook = nil
 				var p pending
-				if err := json.Unmarshal(read(t, journal), &p); err != nil || p.Geo == nil || !p.Geo.Ready || p.Geo.Committed ||
-					p.PreviousTerminalDefault == nil || !*p.PreviousTerminalDefault {
-					t.Fatalf("missing GEO or terminal preference rollback record: %v", err)
+				if err := json.Unmarshal(read(t, journal), &p); err != nil || p.Geo == nil || !p.Geo.Ready || p.Geo.Committed {
+					t.Fatalf("missing GeoData rollback record: %v", err)
 				}
 				m, generation, err := a.load()
 				if err != nil || generation != p.New || m.Port != next.MixedPort || !bytes.Equal(read(t, db), replacement) {
 					t.Fatalf("interruption did not preserve the candidate state: generation=%s err=%v", generation, err)
 				}
-				// Reproduce SIGKILL after the preference write but before the
-				// transaction's commit marker. A shell must still see the old value.
-				testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, &proposed.DefaultEnabled))
-				if a.TerminalDefaultNamespace(ctx) == "" {
-					t.Fatal("a new terminal adopted the pending preference")
-				}
+				// The later, independent edit must survive recovery of the port.
+				testutil.NoError(t, a.SaveTerminalDefault(ctx, true, false))
+				wantPrefs = false
 				if _, err := a.Snapshot(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -123,7 +117,7 @@ func TestTerminalSettingsPublishPortPreferenceAndValidatedGeoTogether(t *testing
 				t.Fatalf("port, GeoData, or service state diverged: port=%d generation=%q active=%v err=%v", m.Port, generation, svc.active, err)
 			}
 			prefs, err := a.ReadPreferences(ctx)
-			if err != nil || prefs.TerminalDefault != wantPrefs.DefaultEnabled || prefs.TerminalBypass != "" {
+			if err != nil || prefs.TerminalDefault != wantPrefs || prefs.TerminalBypass != "" {
 				t.Fatalf("terminal preferences = (%v, %q), want %+v, err=%v", prefs.TerminalDefault, prefs.TerminalBypass, wantPrefs, err)
 			}
 			assertMissing(t, journal)

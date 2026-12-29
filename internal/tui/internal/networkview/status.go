@@ -87,7 +87,7 @@ func (o State) TerminalStatus() widget.StatusControl {
 		}
 		return control
 	}
-	if t.External && (t.State == "off" || t.State == "uninstalled" || t.State == "unsupported" || t.RevisionOnly && !t.Desired) {
+	if t.ShowExternal() {
 		control.Message = o.statusText("dashboard.network.external", "terminal.state.external")
 		return control
 	}

@@ -46,14 +46,8 @@ const (
 	ApplyPlan
 )
 
-func (p *Model) Prepared(plan app.RuntimeSettingsPlan, locale i18n.Localizer) PlanAction {
-	if p.Kind == "terminal" && (plan.Current != p.Current || plan.Proposed != p.TerminalProposal()) {
-		// A terminal preference must never apply a hidden listener change.
-		p.ResumeEditing()
-		p.Problem = locale.T("diagnostic.settings.editChanged")
-		return WaitForEditor
-	}
-	if !plan.Changed && (p.Kind != "terminal" || !p.Terminal.Changed(p.Current)) {
+func (p *Model) Prepared(plan app.RuntimeSettingsPlan) PlanAction {
+	if !plan.Changed {
 		return CloseEditor
 	}
 	p.Plan = plan

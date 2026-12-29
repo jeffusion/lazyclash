@@ -5,6 +5,7 @@ No real core, managed data, network or service is used. Optional PNGs redraw cap
 cells and colors; they are not native terminal-app screenshots.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -349,12 +350,11 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
             terminal.wait("GNOME")
             terminal.wait(words["system.enable"])
         if section == "terminal":
-            terminal.wait("bash")
+            terminal.wait("Bash")
             terminal.wait(words["profile_settings.save"])
             if scenario in ("stopped", "unavailable"):
-                saved = words["network.terminalConfig.savedPort"]
-                terminal.wait(saved)
-                assert terminal.screen.setting_control(saved, "17897"), "missing saved port readout"
+                terminal.wait(words["dashboard.status.unavailable"])
+                assert "127.0.0.1:17897" not in terminal_dialog_text(terminal, words, profile), "editor exposed a stale port"
             else:
                 terminal.wait("127.0.0.1:17897")
             for hidden in ("19097", "private-user", "private-password", "private-path", "private-token", "private-fragment"):
@@ -1577,40 +1577,79 @@ def exercise_profile_state(preview, terminal, output, words, profile, scenario, 
     print(f"PASS {scenario}: overview title and actions, proxy empty state and navigation", flush=True)
 
 
-def open_terminal_settings(terminal, words):
+def open_terminal_settings(terminal, words, *, manual=False):
     terminal.click(*heading_point(terminal, words["dashboard.overview.network"]))
     # Both cards are named Proxy Settings. Wait for the actual settings row.
     terminal.wait("17897 ❯")
     terminal.settle()
     click_point(terminal, terminal.screen.setting_control(words["terminal.title"], "⚙"))
-    terminal.wait(words["profile_settings.save"])
+    terminal.wait(words["network.terminalConfig.title"])
+    terminal.wait(words["profiles.close" if manual else "profile_settings.save"])
     terminal.settle()
 
 
-def exercise_manual_credentials(preview, terminal, output, words, args):
-    import base64
+def clipboard_command(terminal, words):
+    offset = len(terminal.raw)
+    terminal.key(b"\r")
+    terminal.wait(words["notification.copyRequested"])
+    pattern = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\\\)")
+    terminal.wait_until(lambda: pattern.search(terminal.raw, offset), "missing clipboard payload")
+    return base64.b64decode(pattern.search(terminal.raw, offset)[1], validate=True)
 
-    copy = "⧉"
-    receipt = words["notification.copyRequested"]
+
+def terminal_dialog_text(terminal, words, profile):
+    left, top, right, bottom = check_network_modal(terminal, words["network.terminalConfig.title"], profile)
+    return "\n".join("".join(row[left:right]) for row in terminal.screen.cells[top:bottom])
+
+
+def exercise_terminal_settings(preview, terminal, output, words, profile, report, args):
     terminal.wait(words["terminal.title"])
     open_terminal_settings(terminal, words)
+    help_text = words["network.terminalConfig.defaultHelp"]
+    for width, height in ((120, 32), (80, 24), (40, 16)):
+        terminal.resize(width, height)
+        terminal.settle()
+        terminal.wait(words["network.manualConfig.apply"])
+        text = terminal_dialog_text(terminal, words, profile)
+        assert "Bash" in text and text.count("127.0.0.1:17897") == 1, text
+        assert words["network.terminalConfig.default"] in text and help_text[:16] not in text
+        assert words["network.manualConfig.close"] not in text and "socks5h://" not in text
+        preview.capture(terminal, output, f"terminal-settings-{width}x{height}", args)
+    terminal.resize(120, 32)
+    terminal.settle()
+    terminal.key(b"\t\x1bOP")
+    terminal.wait(help_text[:16])
+    preview.capture(terminal, output, "default-help-120x32", args)
+    terminal.key(b"\x1b")
+    terminal.wait_absent(help_text[:16])
+    terminal.key(b"\x1b[Z")
+    command = clipboard_command(terminal, words)
+    assert b"127.0.0.1:17897" in command and b"socks5h://" in command and b"NO_PROXY" in command
+    terminal.key(b"\x1b")
+    terminal.exit()
+    calls = json.loads(report.read_text())
+    assert calls["terminal_changes"] == calls["settings_reads"] == calls["settings_writes"] == 0, calls
+    print("PASS terminal settings, verified address, environment clipboard and F1 help", flush=True)
+
+
+def exercise_manual_credentials(preview, terminal, output, words, profile, args):
+    receipt = words["notification.copyRequested"]
+    terminal.wait(words["terminal.title"])
+    open_terminal_settings(terminal, words, manual=True)
     terminal.wait(words["network.manualConfig.setup"])
     for width, height in ((160, 45), (40, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
-        terminal.wait("http://")
-        _, first_y = terminal.screen.require_text("http://")
-        address_copy = terminal.screen.require_text(copy, first_row=first_y, last_row=first_y+3)
-        if (width, height) == (40, 24):
-            for scheme in ("http://", "socks5h://"):
-                _, y = terminal.screen.require_text(scheme)
-                _, auth_y = terminal.screen.require_text(words["settings.proxyUserinfo"] + "@", first_row=y, last_row=y+2)
-                host = "127.0.0.1:17897"
-                x, _ = terminal.screen.require_text(host, first_row=auth_y+1, last_row=auth_y+2)
-                copy_x, _ = terminal.screen.require_text(copy, first_row=auth_y+1, last_row=auth_y+2)
-                assert copy_x == x + len(host) + 2, "copy icon is not next to its own address"
+        terminal.wait(words["network.manualConfig.authCommandHelp"][:15])
+        assert "pty-fixture" not in terminal.screen.text()
+        assert "http://" not in terminal_dialog_text(terminal, words, profile)
         preview.capture(terminal, output, f"manual-addresses-{width}x{height}", args)
-        terminal.click(*address_copy)
+        if width == 160:
+            command = clipboard_command(terminal, words)
+            assert b"pty-fixture" not in command and b"127.0.0.1" in command
+            terminal.wait_absent(receipt)
+            terminal.key(b"\t")  # The picker will return to this action after each copy.
+        terminal.key(b"\r")
         terminal.wait("tablet")
         preview.capture(terminal, output, f"accounts-{width}x{height}", args)
         offset = len(terminal.raw)
@@ -1696,29 +1735,18 @@ def exercise_desktop(preview, terminal, output, words, report, profile, args):
 
 
 def exercise_activation_command(preview, terminal, output, words, args):
-    import base64
-
     terminal.wait(words["dashboard.network.pending"])
     open_terminal_settings(terminal, words)
-    for line in words["network.terminalConfig.defaultHelp"].splitlines():
-        terminal.screen.require_text(line)
-    preview.capture(terminal, output, "terminal-default-160x45", args)
+    terminal.wait(words["terminal.activationCopy"])
+    preview.capture(terminal, output, "activation-command-160x45", args)
     terminal.resize(40, 24)
     terminal.settle()
-    command = "source '/home/demo/.config/lazyclash/shell/bash.sh'"
-    copy = "⧉"
-    copy_x, y = terminal.screen.require_text(copy)
-    last_x, _ = terminal.screen.require_text("bash.sh'", first_row=y, last_row=y+1)
-    assert copy_x - last_x - len("bash.sh'") == 2
+    terminal.wait(words["terminal.activationCopy"])
     preview.capture(terminal, output, "activation-command-40x24", args)
-    offset = len(terminal.raw)
-    terminal.key(b"\r")
-    terminal.wait(words["notification.copyRequested"])
-    expected = b"\x1b]52;c;" + base64.b64encode(command.encode())
-    terminal.wait_until(lambda: expected in terminal.raw[offset:], "Enter did not copy the full activation command")
+    assert clipboard_command(terminal, words) == b"source '/home/demo/.config/lazyclash/shell/bash.sh'"
     terminal.key(b"\x1b")
     terminal.exit()
-    print("PASS 40x24 activation command, two-cell gap and immediate Enter to copy", flush=True)
+    print("PASS 40x24 activation command and immediate Enter to copy", flush=True)
 
 
 def check_terminal_hint(preview, terminal, output, words, args, key):
@@ -1742,7 +1770,7 @@ def exercise_temporary_bash(preview, terminal, output, words, report, args):
     terminal.wait(words["terminal.useNow"])
     terminal.key(b"\t\r")
     terminal.wait_absent(words["terminal.temporaryTitle"])
-    assert words["network.manualConfig.viewApply"] not in terminal.screen.text()
+    assert words["network.manualConfig.apply"] not in terminal.screen.text()
     terminal.key(b"\r")
     for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
@@ -1760,42 +1788,26 @@ def exercise_temporary_bash(preview, terminal, output, words, report, args):
 def exercise_manual_commands(preview, terminal, output, words, args):
     terminal.wait(words["terminal.title"])
     check_terminal_hint(preview, terminal, output, words, args, "manual")
-    open_terminal_settings(terminal, words)
+    open_terminal_settings(terminal, words, manual=True)
     terminal.wait(words["network.manualConfig.setup"])
-    terminal.wait(words["network.manualConfig.viewRestore"])
-    for width, height in ((160, 45), (40, 16)):
+    terminal.wait(words["network.manualConfig.close"])
+    for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
-        focus_control(terminal, words["network.manualConfig.viewApply"])
-        for which in ("viewApply", "viewRestore"):
-            label = words["network.manualConfig." + which]
-            if which == "viewRestore":
-                terminal.key(b"\x1b[Z\x1b[Z")
-            terminal.wait_until(lambda: focused(terminal, label), "Command did not receive focus: " + label)
-            preview.capture(terminal, output, f"manual-{which}-{width}x{height}", args)
-            offset = len(terminal.raw)
-            terminal.key(b"\r")
-            prompt = words["network.manualConfig.viewHelp"].encode()
-            terminal.wait_until(lambda: prompt in terminal.raw[offset:], "missing terminal command output", require_complete=False)
-            raw = bytes(terminal.raw[offset:])
-            command = raw.rsplit(b"\x1b[?1049l", 1)[-1].split(prompt, 1)[0]
-            assert b"\x1b[?1049l" in raw and b"\x1b]52;" not in raw and b"manual" in command.lower() and len(command) > 300, "selection must use the normal terminal"
-            offset = len(terminal.raw)
-            terminal.key(b"\r")
-            terminal.wait_until(lambda: b"\x1b[?1049h" in terminal.raw[offset:] and focused(terminal, label),
-                                "Terminal did not return to the selected command")
-            terminal.settle()
+        text = terminal.screen.text()
+        assert words["network.terminalConfig.default"] not in text
+        assert words["profiles.close"] in text and "127.0.0.1:17897" in text
+        preview.capture(terminal, output, f"manual-{width}x{height}", args)
+    apply = clipboard_command(terminal, words)
+    assert b"127.0.0.1:17897" in apply and b"NO_PROXY" in apply
+    terminal.key(b"\t")
+    close = clipboard_command(terminal, words)
+    assert b"HTTP_PROXY" in close and b"all_proxy" in close and b"127.0.0.1:17897" not in close
     terminal.key(b"\x1b")
-    terminal.wait_absent(words["network.manualConfig.viewRestore"])
+    terminal.wait_absent(words["network.manualConfig.close"])
     terminal.wait("Enter " + words["network.terminalConfig.title"])
-    assert terminal.screen.setting_control(words["terminal.title"], "⚙")
-    terminal.key(b"\r")
-    terminal.wait(words["network.manualConfig.setup"])
-    focus_control(terminal, words["network.manualConfig.viewRestore"])
-    terminal.key(b"\x1b")
-    terminal.wait_absent(words["network.manualConfig.viewRestore"])
     terminal.exit()
-    print("PASS selectable restore/apply commands in native scrollback at 160x45 and 40x16", flush=True)
+    print("PASS manual environment and close clipboard commands at 120x32, 80x24 and 40x16", flush=True)
 
 
 def exercise(preview, binary, output, language, profile, scenario, args):
@@ -1878,8 +1890,11 @@ def exercise(preview, binary, output, language, profile, scenario, args):
         if scenario == "desktop":
             exercise_desktop(preview, terminal, output, words, report, profile, args)
             return
+        if scenario == "terminal-settings":
+            exercise_terminal_settings(preview, terminal, output, words, profile, report, args)
+            return
         if scenario == "manual-credentials":
-            exercise_manual_credentials(preview, terminal, output, words, args)
+            exercise_manual_credentials(preview, terminal, output, words, profile, args)
             return
         if scenario == "temporary-bash":
             exercise_temporary_bash(preview, terminal, output, words, report, args)
@@ -1910,6 +1925,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                     terminal.wait(words[title])
                     if stage == "activate":
                         terminal.screen.require_text(words["terminal.activateTitle"])
+                        terminal.screen.require_text(words["terminal.activationCopy"])
                         terminal.screen.require_text(words["wizard.cancel"])
                         terminal.screen.require_text("exit")
                     preview.capture(terminal, output, f"{stage}-{width}x{height}", args)
@@ -2196,7 +2212,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
         assert calls["website_github"] == calls["website_google"] == calls["website_cloudflare"] == calls["website_bilibili"] == 0, calls
         assert calls["service_changes"] == calls["modes"] == calls["selections"] == 0, calls
         assert calls["tun_changes"] == calls["terminal_changes"] == 0, calls
-        assert calls["settings_reads"] == 3 and calls["settings_writes"] == 0, calls
+        assert calls["settings_reads"] == 1 and calls["settings_writes"] == 0, calls
         assert calls["runtime_queries"] > 0, calls
         if scenario in ("stopped", "unavailable"):
             assert calls["ip_lookups"] == 0, calls
@@ -2222,7 +2238,7 @@ def main():
     parser.add_argument("--binary", type=Path, help="Use an existing TUI test binary (default: build a temporary one)")
     parser.add_argument("--lang", choices=["en", "zh-Hans"], action="append")
     parser.add_argument("--profile", choices=["truecolor", "256", "no-color"], action="append")
-    parser.add_argument("--scenario", choices=["running", "desktop", "stopped", "start-limit", "tun-notices", "unavailable", "mode-read-error", "drift", "pending", "direct", "ip-route", "websites", "manage-websites", "website-diagonal", "website-list", "manual-dash", "manual-nu", "manual-credentials", "activation-command", "terminal-toggle", "terminal-start", "temporary-bash", *PROFILE_SCENARIOS], action="append")
+    parser.add_argument("--scenario", choices=["running", "desktop", "stopped", "start-limit", "tun-notices", "unavailable", "mode-read-error", "drift", "pending", "direct", "ip-route", "websites", "manage-websites", "website-diagonal", "website-list", "manual-dash", "manual-nu", "manual-credentials", "activation-command", "terminal-settings", "terminal-toggle", "terminal-start", "temporary-bash", *PROFILE_SCENARIOS], action="append")
     sys.dont_write_bytecode = True
     import pty_driver as preview
     preview.capture_arguments(parser)

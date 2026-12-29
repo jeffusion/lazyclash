@@ -43,7 +43,7 @@ func (m Editor) PortAction(ctx context.Context, id string, animate func(string, 
 		}
 	}
 	enabled, exists := p.Access.portEnabled[field]
-	if !exists || !slices.Contains(p.visibleProxyFields(), field) || p.StagingTerminalPort() && field != "ports.mixed" {
+	if !exists || !slices.Contains(p.visibleProxyFields(), field) {
 		return true, nil
 	}
 	kind := portKinds[field]

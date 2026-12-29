@@ -72,7 +72,7 @@ func (p *Model) FirstField() string {
 		return CoreEnabledID
 	}
 	if p.Kind == "terminal" {
-		return "terminal.ports"
+		return "terminal.default"
 	}
 	if p.Kind == "rules" {
 		return AllowedNetworksID

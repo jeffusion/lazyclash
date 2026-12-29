@@ -12,7 +12,6 @@ import (
 	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/tui/internal/notice"
 	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
-	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/about"
 	"github.com/nelvko/lazyclash/internal/tui/pages/connections"
 	"github.com/nelvko/lazyclash/internal/tui/pages/logs"
@@ -286,10 +285,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case mirrorOpenFailedMsg:
 		if !m.quitting && m.targetVisible(v.target) {
 			m.showMirrorGuideURL()
-		}
-	case manualCommandViewedMsg:
-		if v.err != nil && m.network.Open {
-			m.network.Problem = layout.Clean(m.localizeError(v.err))
 		}
 	case customizationResult:
 		cmd = m.acceptCustomization(v)

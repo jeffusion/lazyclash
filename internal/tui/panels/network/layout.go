@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/x/ansi"
-
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
@@ -31,7 +29,7 @@ func (p *Model) proxySettings() bool {
 	return p.Kind == "bypass" || p.Kind == "terminal" || p.Kind == "system" || p.Kind == "tun"
 }
 
-func (p *Model) DialogWidth(w int, activation string, icons widget.Icons) int {
+func (p *Model) DialogWidth(w int, icons widget.Icons) int {
 	// Network dialogs span the dashboard but always leave a visible gutter.
 	preferred := min(66, max(34, w*3/5))
 	switch {
@@ -47,11 +45,10 @@ func (p *Model) DialogWidth(w int, activation string, icons widget.Icons) int {
 		preferred = 66
 	case p.accessLayout():
 		preferred = 78
+	case p.Kind == "terminal":
+		preferred = 56
 	case p.proxySettings():
 		preferred = max(74, min(82, w-20))
-		if p.Kind == "terminal" && p.Step == "edit" && activation != "" {
-			preferred = max(preferred, min(80, ansi.StringWidth(layout.Clean(activation))+2*widget.DialogInset))
-		}
 	}
 	return min(preferred, max(0, w-4))
 }
