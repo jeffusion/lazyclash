@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -50,10 +51,20 @@ func testRegistry(t *testing.T) (*Client, Owner) {
 	f, err := os.Open(dir)
 	testutil.NoError(t, err)
 	t.Cleanup(func() { f.Close() })
-	st, err := process.ReadStat(os.Getpid())
+	// The manager observes another process. Using its own PID here also
+	// makes the start time depend on the calling thread under QEMU user mode.
+	core := exec.Command("cat")
+	input, err := core.StdinPipe()
+	testutil.NoError(t, err)
+	testutil.NoError(t, core.Start())
+	t.Cleanup(func() {
+		input.Close()
+		testutil.NoError(t, core.Wait())
+	})
+	st, err := process.ReadStat(core.Process.Pid)
 	testutil.NoError(t, err)
 	id := Identity{"lazyclash-registry-test", strings.Repeat("d", 24)}
-	c := &Client{Approval: Approval{Identity: id}, registry: reg, lock: f, pid: os.Getpid(), Operation: NewOperation()}
+	c := &Client{Approval: Approval{Identity: id}, registry: reg, lock: f, pid: core.Process.Pid, Operation: NewOperation()}
 	return c, Owner{Identity: id, UID: uid, PID: c.pid, StartTicks: st.StartTicks, Namespace: reg.namespace, PIDNamespace: reg.pidNamespace,
 		Boot: reg.boot, Operation: c.Operation, Phase: Preparing}
 }
