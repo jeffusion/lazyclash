@@ -24,7 +24,7 @@ func (p *Model) SuspendLayout() {
 }
 
 func (p *Model) accessLayout() bool {
-	return p.EditingAccess() || p.Kind == "copyProxy" || p.Core != nil
+	return p.EditingAccess() || p.Kind == "copyProxy" || p.Kind == DNSQueryID || p.Core != nil
 }
 
 func (p *Model) proxySettings() bool {
@@ -43,7 +43,7 @@ func (p *Model) DialogWidth(w int, activation string, icons widget.Icons) int {
 		preferred = 100
 	case p.Kind == "copyProxy":
 		preferred = 48
-	case p.Kind == "proxy" || p.Kind == "rules" || p.Core != nil:
+	case p.Kind == "proxy" || p.Kind == "rules" || p.Kind == DNSQueryID || p.Core != nil:
 		preferred = 66
 	case p.accessLayout():
 		preferred = 78
@@ -60,7 +60,7 @@ func (p *Model) DialogInset(width int) int {
 	if p.proxySettings() && width >= 82 {
 		return widget.DialogInset + 1
 	}
-	if width < 34 {
+	if width < 34 || (p.Kind == DNSOverrideID || p.Kind == DNSQueryID) && width < 42 {
 		return 1
 	}
 	if (p.Kind == "proxy" || p.proxySettings()) && width < 54 {
@@ -105,9 +105,9 @@ func (p *Model) footer(doc modal.Document, buttons []modal.Action) layout.Block 
 		blocked := doc.Busy && button.ID != "ports.cancel" || p.Cancelling && button.ID == "ports.cancel" || doc.Disabled != nil && doc.Disabled(button.ID)
 		primary := button.ID == "bypass.refresh" || button.ID == "ports.start" || p.Kind == "system" && button.ID != "ports.cancel" || button.ID == "ports.save" || button.ID == "ports.apply" || button.ID == "ports.retry" || button.ID == "ports.done" && p.Applied
 		kind := widget.ButtonSecondary
-		if button.ID == "ports.apply" {
+		if button.ID == "ports.apply" || button.ID == confirmID {
 			kind = widget.ButtonDangerConfirm
-		} else if primary {
+		} else if primary || button.ID == doneID || button.ID == testDNSID {
 			kind = widget.ButtonPrimary
 		} else if button.ID == "ports.rulesReset" {
 			kind = widget.ButtonText
@@ -220,8 +220,13 @@ func (p *Model) DrawDialog(surface widget.Surface, dialog Dialog, inset int, sub
 	title := "ports.title"
 	if p.StartConflict != nil {
 		title = "ports.startConflict.title"
+	} else if p.Kind == DNSQueryID {
+		title = DNSQueryID
 	} else if p.Core != nil {
 		title = p.Kind
+		if p.Kind == DNSOverrideID && p.Step == "edit" && p.Core.page != "" {
+			title = p.Core.page
+		}
 		if p.Step == "review" && p.Kind == KeepAliveID {
 			title = "settings.keepAliveRestartTitle"
 		}
@@ -235,6 +240,9 @@ func (p *Model) DrawDialog(surface widget.Surface, dialog Dialog, inset int, sub
 	if access || p.proxySettings() {
 		if access && p.Step == "edit" {
 			subtitle = ""
+			if p.Kind == DNSOverrideID && p.Core.page == "" && p.Changed() {
+				subtitle = doc.Locale.T("dns.draft")
+			}
 		}
 		modal.Header(surface, doc.Locale.T(title), subtitle, inset)
 	} else {

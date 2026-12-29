@@ -55,6 +55,7 @@ type Model struct {
 	terminalLight         bool
 	ctx                   context.Context
 	backend               Backend
+	probeDNSIPv4          func(string, bool) (app.DNSProbeResult, app.DNSProbeResult)
 	websites              websiteStore
 	snapshot              app.Snapshot
 	snapshotReady         bool

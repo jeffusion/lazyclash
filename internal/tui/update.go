@@ -32,6 +32,12 @@ type preferenceSaved interface {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if result, ok := msg.(network.DNSResult); ok {
+		if m.network.AcceptDNS(result) {
+			m.layout()
+		}
+		return m, nil
+	}
 	if _, tick := msg.(about.Tick); tick || m.about != nil {
 		if handled, cmd := m.updateAbout(msg); handled {
 			return m, cmd

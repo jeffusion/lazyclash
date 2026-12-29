@@ -41,7 +41,10 @@ type Snapshot struct {
 	MixedPort           int
 	RuntimeSettings     RuntimeSettings
 	CoreSettings        mihomo.GeneralSettings
-	DNSOverride         mihomo.DNSOverride `json:"-"` // Resolver URLs may include private paths or credentials.
+	DNSOverride         mihomo.DNSOverride        `json:"-"` // Resolver URLs may include private paths or credentials.
+	DNSDomains          []string                  `json:"-"`
+	DNSPolicies         []mihomo.DNSPolicySummary `json:"-" yaml:"-"`
+	DNSSources          map[string]string         `json:"-" yaml:"-"`
 	GeoRestartPending   bool
 	BypassRules         proxy.BypassRules `json:"-"`
 	TerminalBypass      BypassPreview     `json:"-"`
@@ -196,6 +199,9 @@ func (a *App) inspectSnapshotLocked(ctx context.Context, out *Snapshot) (manifes
 		out.RuntimeSettings = manifestSettings(m)
 		out.CoreSettings = m.CoreSettings
 		out.DNSOverride = m.DNSOverride
+		out.DNSDomains = m.dnsDomains
+		out.DNSPolicies = m.dnsPolicies
+		out.DNSSources = m.DNSOrigins.Describe(out.DNSPolicies, m.Applied == "default")
 		out.Applied = m.selectedProfile()
 		out.ProfileEditNotices = m.EditNotices
 		if m.Build != nil {

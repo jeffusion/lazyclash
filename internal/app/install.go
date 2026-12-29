@@ -212,6 +212,7 @@ func (a *App) stageFreshInstallation(ctx context.Context, m manifest, stagedBin 
 	}
 	cfg := built.config
 	m.EditNotices = built.notices
+	m.DNSOrigins = built.dnsOrigins
 	m.GeoSources, err = mihomo.GeoSources(cfg)
 	if err != nil {
 		return stagedInstallation{}, err

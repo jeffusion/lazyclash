@@ -215,6 +215,7 @@ func (a *App) publishProfileEdit(ctx context.Context, lib profile.Library, old [
 		return errors.Join(err, a.recoverProfileEdit())
 	}
 	m.Build, m.EditNotices = &built.recipe, built.notices
+	m.DNSOrigins = built.dnsOrigins
 	if err = a.publishProfileRefreshUpdate(ctx, target, m, built.config, candidate, update); err != nil {
 		// Generation recovery must finish first while its journal exists.
 		if _, journalErr := os.Lstat(filepath.Join(a.Home, "apply-pending.json")); !errors.Is(journalErr, os.ErrNotExist) {

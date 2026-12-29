@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
@@ -18,6 +19,10 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 		return m.networkTUNDocument(width)
 	}
 	d := modal.Document{Icons: m.icons(), Pointer: m.network.PointerFocus, Locale: m.locale, Width: width, Hover: m.hover, Plain: m.lowColor(), Busy: m.busy}
+	if p.Kind == network.DNSQueryID {
+		actions := m.networkEditor().DNSQueryFields(&d)
+		return d, actions, ""
+	}
 	if p.StartConflict != nil {
 		buttons := m.startPortDocument(&d)
 		return d, buttons, ""
@@ -51,6 +56,9 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 	case "edit":
 		if p.Core != nil {
 			m.networkEditor().CoreFields(&d)
+			if actions := m.networkEditor().DNSActions(); actions != nil {
+				return d, actions, ""
+			}
 		} else if p.EditingAccess() {
 			if p.Kind == "proxy" {
 				_, reviewable := m.networkEditor().PortProposal()
@@ -194,6 +202,7 @@ func (m *Model) renderNetwork(base string) (string, []layout.Region) {
 
 func (m *Model) networkEditor() network.Editor {
 	return network.Editor{
+		DNSInterfaces: app.DNSInterfaces, ProbeDNSIPv4: m.probeDNSIPv4,
 		Panel: &m.network, Rows: m.modalRows(), Locale: m.locale, HideScrollbars: m.hideScrollbars,
 		Height: m.height, Shape: m.controlShape(), TUN: m.snapshot.TUN, Busy: m.busy,
 	}

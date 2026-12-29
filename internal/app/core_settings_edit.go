@@ -113,5 +113,6 @@ func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit 
 		return nil, err
 	}
 	m.EditNotices = built.notices
+	m.DNSOrigins = built.dnsOrigins
 	return built.config, nil
 }

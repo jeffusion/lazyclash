@@ -107,9 +107,10 @@ func decodeProfileEdits(c profile.Customization) (mihomo.ConfigEdits, error) {
 }
 
 type profileBuild struct {
-	config  []byte
-	recipe  buildRecord
-	notices int
+	dnsOrigins mihomo.DNSOrigins
+	config     []byte
+	recipe     buildRecord
+	notices    int
 }
 
 func (a *App) buildProfile(ctx context.Context, lib profile.Library, name string, m manifest, engine bool) (profileBuild, error) {
@@ -127,7 +128,7 @@ func (a *App) buildProfileRecipe(ctx context.Context, record buildRecord, m mani
 		candidate, err = a.prepareProfileCandidate(ctx, record.Profile, cfg)
 		candidate.Close()
 	}
-	return profileBuild{config: cfg, recipe: record, notices: len(view.Notices) + len(view.Managed)}, err
+	return profileBuild{config: cfg, recipe: record, dnsOrigins: view.DNSOrigins, notices: len(view.Notices) + len(view.Managed)}, err
 }
 
 // Use the generation's immutable inputs. Library edits and downloads may be

@@ -74,6 +74,12 @@ func applyOverrideLayers(cfg map[string]any, global, profile []byte, policy inst
 	if err != nil {
 		return diag.New("diagnostic.config.profileOverrideLayer", "profile YAML override: %w", err)
 	}
+	if report != nil {
+		report.DNSOrigins.record(cfg, "subscription")
+		report.DNSOrigins.record(instance, "global")
+		report.DNSOrigins.record(local, "profile")
+		report.DNSOrigins.apply(policy)
+	}
 	mergeMapping(cfg, instance)
 	mergeMapping(cfg, local)
 	if report != nil {
@@ -139,6 +145,11 @@ func (p instancePolicy) describe(cfg, global, local map[string]any, report *Conf
 		record("dns."+key, owner)
 	}
 	dns, _ := cfg["dns"].(map[string]any)
+	for _, key := range []string{"nameserver-policy", "fake-ip-filter", "proxy-server-nameserver"} {
+		if _, ok := p.dns[key]; ok {
+			record("dns."+key, EditSourceSettings)
+		}
+	}
 	for _, upstream := range tunDNSDefaults {
 		// Match deployment order: apply the instance field first, then
 		// let TUN supply only missing upstreams.

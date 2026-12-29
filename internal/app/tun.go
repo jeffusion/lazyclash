@@ -256,9 +256,11 @@ func (a *App) tunConfig(ctx context.Context, next *manifest, raw []byte) ([]byte
 	// values when TUN is disabled. Use only the deployed generation's inputs.
 	if built, err := a.buildAppliedRecipe(ctx, *next); err == nil {
 		next.EditNotices = built.notices
+		next.DNSOrigins = built.dnsOrigins
 		return built.config, nil
 	}
 	// Losing the original inputs must never prevent disabling host TUN.
+	next.DNSOrigins = mihomo.DNSOrigins{}
 	if next.TUN {
 		return mihomo.WithTUN(raw, true, a.Name)
 	}
