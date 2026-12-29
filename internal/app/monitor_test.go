@@ -134,6 +134,24 @@ func TestStopWouldDisconnectRequiresActiveConnections(t *testing.T) {
 	}
 }
 
+func TestStopWarningStillChecksConnectionsAfterSlowInspection(t *testing.T) {
+	a, svc := runningApp(t)
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		select {
+		case <-time.After(550 * time.Millisecond):
+			return service.Status{State: "active", Active: true, PID: 101}, nil
+		case <-ctx.Done():
+			return service.Status{}, ctx.Err()
+		}
+	}}
+	monitorFixture(t, a, func(w http.ResponseWriter, r *http.Request) {
+		monitorResponse(w, r, controller.ConnectionSnapshot{Connections: []controller.Connection{monitorConnection(monitorConnectionID)}})
+	})
+	if !a.StopWouldDisconnect(t.Context()) {
+		t.Fatal("service inspection consumed the controller's connection probe timeout")
+	}
+}
+
 func TestRuntimeUsesCoreTotalsIncludingClosedConnectionsAndCounterReset(t *testing.T) {
 	a, _ := runningApp(t)
 	var phase atomic.Int32
