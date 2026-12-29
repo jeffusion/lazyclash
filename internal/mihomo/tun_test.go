@@ -246,3 +246,71 @@ func TestTUNReadbackNormalizesPrefixesWithoutLosingHostOrPrefixLength(t *testing
 		}
 	}
 }
+
+func TestTUNRestorePreservesOrdinaryPolicyWithoutRecipe(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		only        bool
+	}{
+		{"defaults", "mode: rule\n", true},
+		{"omitted DNS switch", "dns: {nameserver: [system], enhanced-mode: redir-host}\n", true},
+		{"explicit false", "dns: {enable: false, ipv6: false, enhanced-mode: fake-ip}\n", true},
+		{"explicit true and empty addresses", "dns: {enable: true}\ntun: {inet6-address: [], device: BlueTun}\n", true},
+		{"explicit IPv6 addresses", "tun: {inet6-address: ['fd00:21::1/126']}\n", false},
+		{"null block", "dns: null\ntun: {inet6-address: null}\n", true},
+		{"null switch", "dns: {enable: null}\n", true},
+		{"no interception", "dns: {enable: false}\ntun: {dns-hijack: [], dns-mode: disabled}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := buildOptions(tc.input)
+			before, err := Build(opts)
+			testutil.NoError(t, err)
+			opts.TUN, opts.TUNIPv4Only = true, tc.only
+			active, view, err := BuildWithReport(opts)
+			testutil.NoError(t, err)
+			// Activation from an ordinary deployment must capture the same
+			// substitutions as a build that still had all pinned inputs.
+			var restore TUNRestore
+			opts.Base = before
+			again, err := restore.Reapply(opts)
+			testutil.NoError(t, err)
+			if restore != view.TUNRestore || !bytes.Equal(active, again) {
+				t.Fatal("emergency activation differs from the profile build")
+			}
+			restored, err := restore.Reapply(BuildOptions{Base: active})
+			testutil.NoError(t, err)
+			if restore != (TUNRestore{}) || !bytes.Equal(before, restored) {
+				t.Fatal("a temporary DNS or IPv6 change outlived TUN")
+			}
+		})
+	}
+}
+
+func TestTUNRestoreReprobesOnlyAutomaticAddresses(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		opts := buildOptions("dns: {enable: false}\n")
+		if explicit {
+			opts.Overrides = []byte("tun: {inet6-address: []}")
+		}
+		before, err := Build(opts)
+		testutil.NoError(t, err)
+		opts.TUN, opts.TUNIPv4Only = true, true
+		data, view, err := BuildWithReport(opts)
+		testutil.NoError(t, err)
+		for _, only := range []bool{false, true, false} {
+			opts.Base, opts.TUNIPv4Only = data, only
+			data, err = view.TUNRestore.Reapply(opts)
+			testutil.NoError(t, err)
+			cfg, err := ReadTUNConfig(data)
+			testutil.NoError(t, err)
+			if (cfg.Inet6Address != nil) != (only || explicit) {
+				t.Errorf("wrong address policy after route change (authored=%t, IPv4-only=%t)", explicit, only)
+			}
+		}
+		restored, err := view.TUNRestore.Reapply(BuildOptions{Base: data})
+		testutil.NoError(t, err)
+		if !bytes.Equal(restored, before) {
+			t.Error("family changes replaced the ordinary DNS or address policy")
+		}
+	}
+}

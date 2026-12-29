@@ -59,6 +59,8 @@ Mihomo 可能先开放控制接口，再绑定混合端口。保存的混合端�
 
 客户端在信任带权服务的运行状态和控制连接前核对进程的网络命名空间。文件能力可能让本账号也无法读取 `/proc/PID/ns/net`。遇到权限拒绝时，程序比较本进程与目标进程的 `/proc/PID/net/dev` 是否为同一文件。核验失败时，请从服务所在的网络命名空间管理实例。Linux 为每个网络命名空间分别注册该文件，并按目标进程的网络命名空间查找它。参见[设备信息注册](https://github.com/torvalds/linux/blob/v6.1/net/core/net-procfs.c#L315-L323)、[进程视图查找](https://github.com/torvalds/linux/blob/v6.1/fs/proc/proc_net.c#L286-L299)和[文件编号分配](https://github.com/torvalds/linux/blob/v6.1/fs/proc/generic.c#L367-L373)。
 
+关闭 TUN 时，程序优先用当前配置代固定的订阅和覆写重建普通代理配置。若构建记录缺失，但部署文件和安装身份仍可核验，则从该文件撤回临时改动。配置代的 `tun_restore` 只标记内部 DNS 和 IPv6 地址字段原先缺省、为空或关闭等状态。用户主动启用的 DNS 和显式的 `inet6-address: []` 会保留。两个订阅在 TUN 开启时即使生成相同的 YAML，切换订阅仍会更新这份记录。
+
 切换网络命名空间不一定同时替换 `/sys` 挂载。设备核验在管理进程当前网络命名空间中通过套接字只读查询驱动及设备类型，避免误认其他命名空间里的同名网卡。Linux TUN 与 TAP 共享驱动，可用驱动返回的 `bus_info` 区分两者。[Linux 内核的 tun_get_drvinfo 实现](https://github.com/torvalds/linux/blob/v6.1/drivers/net/tun.c#L3358-L3374)
 
 同一网络命名空间内的切换使用全局操作锁。`/var/lib/lazyclash/owners/<uid>/net-<命名空间编号>.json` 保存 UID、安装 ID、服务、PID、启动时间、引导 ID、网络与 PID 命名空间、操作 ID、阶段以及网卡和策略信息。用户只能向自己的目录写入。共享归属用于协调，不能凭它执行提权操作。

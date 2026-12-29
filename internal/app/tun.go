@@ -272,21 +272,18 @@ func (a *App) setTUN(ctx context.Context, enabled bool, review *TUNReview) error
 func (a *App) tunConfig(ctx context.Context, next *manifest, raw []byte) ([]byte, error) {
 	built, err := a.buildAppliedRecipe(ctx, *next)
 	if err == nil {
-		next.EditNotices = built.notices
+		next.useBuild(built)
 		return built.config, nil
 	}
 	// Losing the original inputs must never prevent disabling host TUN.
-	if !next.TUN {
-		return mihomo.WithoutTUN(raw)
+	if next.TUN && next.Build != nil {
+		return nil, err
 	}
-	if next.Build == nil {
-		return mihomo.EffectiveListeners(mihomo.BuildOptions{
-			Base: raw, Controller: next.Controller, Secret: next.Secret, Listeners: next.Listeners,
-			MixedPort: next.Port, ProxyUsers: next.proxyUsers, AccessRules: &next.accessRules,
-			TUN: true, TUNIPv4Only: next.tunIPv4Only, TUNSettings: next.TUNSettings,
-		})
-	}
-	return nil, err
+	return next.TUNRestore.Reapply(mihomo.BuildOptions{
+		Base: raw, Controller: next.Controller, Secret: next.Secret, Listeners: next.Listeners,
+		MixedPort: next.Port, ProxyUsers: next.proxyUsers, AccessRules: &next.accessRules,
+		TUN: next.TUN, TUNIPv4Only: next.tunIPv4Only, TUNSettings: next.TUNSettings,
+	})
 }
 
 // The first check is made on hot activation. Cold starts, including manager

@@ -20,6 +20,7 @@ type manifest struct {
 	Backend            string             `json:"backend"`
 	TUN                bool               `json:"tun"`
 	TUNSettings        mihomo.TUNSettings `json:"tun_settings,omitzero"`
+	TUNRestore         mihomo.TUNRestore  `json:"tun_restore,omitzero"`
 	tunImpact          mihomo.TUNImpact
 	networkAdmin       bool                   // Derived from the stable service registration.
 	CoreAsset          string                 `json:"core_asset,omitempty"`

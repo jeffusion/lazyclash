@@ -28,7 +28,7 @@ func EffectiveListeners(opts BuildOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := opts.applyListeners(cfg, opts.listenerFields()); err != nil {
+	if err := opts.applyListeners(cfg, opts.listenerFields(), nil); err != nil {
 		return nil, err
 	}
 	return cfg.encode()
@@ -44,7 +44,7 @@ func (opts BuildOptions) listenerFields() map[string]any {
 
 const dnsListenKey = "listen"
 
-func (opts BuildOptions) applyListeners(cfg configDocument, fields map[string]any) error {
+func (opts BuildOptions) applyListeners(cfg configDocument, fields map[string]any, restore *TUNRestore) error {
 	listeners := opts.Listeners
 	if err := listeners.Validate(opts.Controller, opts.Secret, opts.MixedPort); err != nil {
 		return err
@@ -79,7 +79,7 @@ func (opts BuildOptions) applyListeners(cfg configDocument, fields map[string]an
 		dns[dnsListenKey] = ""
 	}
 
-	return opts.applyTUN(cfg)
+	return opts.applyTUN(cfg, restore)
 }
 
 func ValidMode(mode string) bool {

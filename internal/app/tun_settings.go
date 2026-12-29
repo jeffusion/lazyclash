@@ -90,7 +90,7 @@ func (a *App) SaveTUNSettings(ctx context.Context, generation string, settings m
 		if !native.AutoRoute && native.AutoRedirect {
 			return diag.New("diagnostic.tun.redirect", "Automatic redirection requires automatic routing.")
 		}
-		m.EditNotices = built.notices
+		m.useBuild(built)
 		candidate, err := a.checkCoreChange(ctx, m, built.config)
 		if err != nil {
 			return err

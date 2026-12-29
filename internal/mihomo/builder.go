@@ -102,8 +102,12 @@ func build(opts BuildOptions, report *ConfigEditView) ([]byte, error) {
 	if err := validateReferences(cfg); err != nil {
 		return nil, err
 	}
-	if err := opts.applyListeners(cfg, policy.listeners); err != nil {
+	var restore TUNRestore
+	if err := opts.applyListeners(cfg, policy.listeners, &restore); err != nil {
 		return nil, err
+	}
+	if report != nil {
+		report.TUNRestore = restore
 	}
 	return cfg.encode()
 }

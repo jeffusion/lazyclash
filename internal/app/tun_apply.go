@@ -73,6 +73,10 @@ func (a *App) restoreSavedTUN(ctx context.Context, m manifest, base deployedConf
 	if err := c.Check(ctx); err != nil {
 		return err
 	}
+	// The boot file and its temporary field changes belong to the deployed
+	// generation, even when a new route observation changes the payload.
+	off := m
+	off.TUN = false
 	var desired []byte
 	if only == m.tunIPv4Only {
 		desired = base.raw
@@ -87,8 +91,6 @@ func (a *App) restoreSavedTUN(ctx context.Context, m manifest, base deployedConf
 	if err != nil {
 		return err
 	}
-	off := m
-	off.TUN = false
 	boot, err := a.tunConfig(ctx, &off, base.raw)
 	if err != nil {
 		return err

@@ -181,3 +181,43 @@ func TestTUNProfileExplicitIPv4OnlyDoesNotRestrictFollowingProfile(t *testing.T)
 		})
 	}
 }
+
+func TestTUNRestoreFollowsProfileEvenWhenActiveYAMLDoesNotChange(t *testing.T) {
+	ctx := t.Context()
+	a, svc := installedApp(t)
+	attachTUN(t, a, svc)
+	a.tunIPv6Available = func(context.Context) bool { return false }
+	applyFixtureProfile(t, a, "automatic")
+	testutil.NoError(t, editProfileOverrides(t, a, "automatic", []byte("dns: {enable: false}\n")))
+	addFixtureProfile(t, a, "explicit")
+	explicit := []byte("dns: {enable: true}\ntun: {inet6-address: []}\n")
+	testutil.NoError(t, editProfileOverrides(t, a, "explicit", explicit))
+
+	before := appliedConfigFields(t, a)
+	testutil.NoError(t, a.SetTUN(ctx, true))
+	active := appliedConfigFields(t, a)
+	check := func(wantChanges bool) {
+		t.Helper()
+		m, _, err := a.load()
+		testutil.NoError(t, err)
+		if !m.TUN || !reflect.DeepEqual(appliedConfigFields(t, a), active) {
+			t.Fatal("the two profiles must produce identical active configurations")
+		}
+		if (m.TUNRestore.DNS != "") != wantChanges || (m.TUNRestore.IPv6 != "") != wantChanges {
+			t.Fatal("saved substitutions do not belong to the current profile")
+		}
+	}
+	check(true)
+	testutil.NoError(t, a.Apply(ctx, "explicit"))
+	check(false)
+	testutil.NoError(t, a.Apply(ctx, "automatic"))
+	check(true)
+	testutil.NoError(t, editProfileOverrides(t, a, "automatic", explicit))
+	check(false)
+	testutil.NoError(t, editProfileOverrides(t, a, "automatic", []byte("dns: {enable: false}\n")))
+	check(true)
+	testutil.NoError(t, a.SetTUN(ctx, false))
+	if !reflect.DeepEqual(appliedConfigFields(t, a), before) {
+		t.Fatal("the ordinary policy was not recovered")
+	}
+}

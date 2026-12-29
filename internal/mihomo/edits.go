@@ -102,6 +102,7 @@ type ConfigEditView struct {
 	Managed          []string // Sorted authored override paths superseded by policy.
 	Ownership        map[string]FieldOwnership
 	TUNFields        map[string]any // Effective TUN values for the private, on-demand preview.
+	TUNRestore       TUNRestore     // Temporary adjustments for a deployed generation.
 
 	outboundReferences map[string][]OutboundReference
 }

@@ -107,9 +107,17 @@ func decodeProfileEdits(c profile.Customization) (mihomo.ConfigEdits, error) {
 }
 
 type profileBuild struct {
-	config  []byte
-	recipe  buildRecord
-	notices int
+	config     []byte
+	recipe     buildRecord
+	notices    int
+	tunRestore mihomo.TUNRestore
+}
+
+// Store the ordinary DNS and address policy for this specific generation.
+// Even identical active YAML can mask different values while TUN is on.
+func (m *manifest) useBuild(built profileBuild) {
+	m.Applied, m.Build = built.recipe.Profile, &built.recipe
+	m.EditNotices, m.TUNRestore = built.notices, built.tunRestore
 }
 
 func (a *App) buildProfile(ctx context.Context, lib profile.Library, name string, m manifest, engine bool) (profileBuild, error) {
@@ -127,7 +135,10 @@ func (a *App) buildProfileRecipe(ctx context.Context, record buildRecord, m mani
 		candidate, err = a.prepareProfileCandidate(ctx, record.Profile, cfg)
 		candidate.Close()
 	}
-	return profileBuild{config: cfg, recipe: record, notices: len(view.Notices) + len(view.Managed)}, err
+	return profileBuild{
+		config: cfg, recipe: record, notices: len(view.Notices) + len(view.Managed),
+		tunRestore: view.TUNRestore,
+	}, err
 }
 
 // Use the generation's immutable inputs. Library edits and downloads may be

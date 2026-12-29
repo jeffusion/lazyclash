@@ -419,15 +419,15 @@ func TestTUNPreservesSavedIPv6(t *testing.T) {
 }
 
 func TestTUNCanBeDisabledWithoutPinnedInputs(t *testing.T) {
-	for _, missing := range []string{"source", "recipe"} {
+	for _, missing := range []string{"source", "recipe before activation", "recipe during activation"} {
 		t.Run(missing, func(t *testing.T) {
 			a, svc := installedApp(t)
 			attachTUN(t, a, svc)
 			applyFixtureProfile(t, a, "profile")
 			testutil.NoError(t, a.SetCoreSetting(t.Context(), "ipv6", "off"))
-			if missing == "source" {
-				testutil.NoError(t, os.Remove(savedSourcePath(t, a, "profile")))
-			} else {
+			before := appliedConfigFields(t, a)
+			loseRecipe := func() {
+				t.Helper()
 				m, current, err := a.load()
 				testutil.NoError(t, err)
 				m.Build = nil
@@ -435,8 +435,17 @@ func TestTUNCanBeDisabledWithoutPinnedInputs(t *testing.T) {
 				testutil.NoError(t, err)
 				write(t, filepath.Join(a.Home, "installation", current, "manifest.json"), raw)
 			}
+			switch missing {
+			case "source":
+				testutil.NoError(t, os.Remove(savedSourcePath(t, a, "profile")))
+			case "recipe before activation":
+				loseRecipe()
+			}
 			if err := a.SetTUN(t.Context(), true); err != nil {
 				t.Fatal("enable from deployed config", err)
+			}
+			if missing == "recipe during activation" {
+				loseRecipe()
 			}
 			if appliedConfigFields(t, a)["ipv6"] != false {
 				t.Fatal("TUN must not overwrite IPv6 without a pinned recipe")
@@ -445,8 +454,9 @@ func TestTUNCanBeDisabledWithoutPinnedInputs(t *testing.T) {
 				t.Fatal("disable from deployed config", err)
 			}
 			m, _, err := a.load()
-			if err != nil || m.TUN || m.CoreSettings.IPv6 != "off" || appliedConfigFields(t, a)["ipv6"] != false {
-				t.Fatal("failed to restore saved IPv6 when disabling TUN without pinned inputs", err)
+			testutil.NoError(t, err)
+			if m.TUN || m.TUNRestore != (mihomo.TUNRestore{}) || m.CoreSettings.IPv6 != "off" || !reflect.DeepEqual(appliedConfigFields(t, a), before) {
+				t.Fatal("emergency TUN deactivation left a change in the ordinary policy")
 			}
 		})
 	}

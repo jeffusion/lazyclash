@@ -112,6 +112,6 @@ func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit 
 	if err != nil {
 		return nil, err
 	}
-	m.EditNotices = built.notices
+	m.useBuild(built)
 	return built.config, nil
 }

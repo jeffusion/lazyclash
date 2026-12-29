@@ -202,7 +202,6 @@ func (a *App) stageFreshInstallation(ctx context.Context, m manifest, stagedBin 
 	if err != nil {
 		return stagedInstallation{}, err
 	}
-	m.Build = &recipe
 	m.accessRules = mihomo.AccessRules{LANAllowedIPs: mihomo.DefaultLANAllowedIPs}
 	m.Mode = mihomo.DefaultMode
 	m.CoreSettings = mihomo.DefaultGeneralSettings()
@@ -211,7 +210,7 @@ func (a *App) stageFreshInstallation(ctx context.Context, m manifest, stagedBin 
 		return stagedInstallation{}, err
 	}
 	cfg := built.config
-	m.EditNotices = built.notices
+	m.useBuild(built)
 	m.GeoSources, err = mihomo.GeoSources(cfg)
 	if err != nil {
 		return stagedInstallation{}, err

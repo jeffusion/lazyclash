@@ -57,7 +57,7 @@ func tunNeedsDNS(t map[string]any) bool {
 
 // applyTUN runs last. A subscription can describe a native listener but it
 // cannot switch it on, attach an inherited descriptor or create another TUN.
-func (opts BuildOptions) applyTUN(cfg configDocument) error {
+func (opts BuildOptions) applyTUN(cfg configDocument, restore *TUNRestore) error {
 	t := stringMapping(cfg["tun"])
 	if t == nil {
 		if cfg["tun"] != nil {
@@ -83,11 +83,21 @@ func (opts BuildOptions) applyTUN(cfg configDocument) error {
 	if name, ok := t["device"].(string); ok && name != "" && !ValidDevice(name) {
 		return diag.New("diagnostic.tun.device", "Enter a Linux interface name of at most 15 bytes without whitespace, slash or colon.")
 	}
-	if err := applyTUNFamily(t, opts.TUNIPv4Only || cfg[ipv6Key] == false); err != nil {
+	ipv4Only := opts.TUNIPv4Only || cfg[ipv6Key] == false
+	if restore != nil && ipv4Only && t["inet6-address"] == nil {
+		restore.IPv6 = priorField(t, "inet6-address")
+	}
+	if err := applyTUNFamily(t, ipv4Only); err != nil {
 		return err
 	}
 	if tunNeedsDNS(t) {
 		dns, _ := cfg["dns"].(map[string]any)
+		if restore != nil {
+			restore.DNS = priorField(dns, dnsEnableKey)
+			if dns == nil {
+				restore.DNS = restoreNullMapping
+			}
+		}
 		if dns == nil {
 			dns = make(map[string]any)
 			cfg["dns"] = dns
@@ -119,19 +129,6 @@ func applyTUNFamily(t map[string]any, ipv4Only bool) error {
 		return diag.New("diagnostic.tun.ipv6Unavailable", "The configured TUN IPv6 addresses require IPv6 and a working IPv6 route.")
 	}
 	return nil
-}
-
-// WithoutTUN is the emergency path for an unavailable source recipe. Normal
-// deactivation rebuilds the pinned inputs to restore the original DNS policy.
-func WithoutTUN(raw []byte) ([]byte, error) {
-	cfg, err := decodeConfig(raw)
-	if err != nil {
-		return nil, err
-	}
-	if err := (BuildOptions{}).applyTUN(cfg); err != nil {
-		return nil, err
-	}
-	return cfg.encode()
 }
 
 // WithTUNFamily applies a fresh route observation to a verified payload. The

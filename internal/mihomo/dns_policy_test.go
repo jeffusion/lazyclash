@@ -59,7 +59,7 @@ dns:
 		{"IPv4-only TUN", func() ([]byte, error) {
 			return EffectiveListeners(BuildOptions{Base: opts.Base, Secret: opts.Secret, TUN: true, TUNIPv4Only: true})
 		}},
-		{"without TUN", func() ([]byte, error) { return WithoutTUN(opts.Base) }},
+		{"without TUN", func() ([]byte, error) { return new(TUNRestore).Reapply(BuildOptions{Base: opts.Base}) }},
 		{"validation paths", func() ([]byte, error) {
 			out, _, err := ValidationConfig(opts.Base, "/runtime")
 			return out, err
