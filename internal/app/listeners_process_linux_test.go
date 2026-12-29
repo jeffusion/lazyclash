@@ -26,6 +26,8 @@ func TestPatchedDesktopRejectsStaleEvidence(t *testing.T) {
 	testutil.NoError(t, installTestCore(ctx, a, sleep))
 	bin, config, _ := a.paths()
 	core := exec.Command(bin, "60")
+	// Multi-call binaries dispatch on argv[0] even after the copy is renamed.
+	core.Args[0] = "sleep"
 	testutil.NoError(t, core.Start())
 	t.Cleanup(func() {
 		_ = core.Process.Kill()
