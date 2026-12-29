@@ -211,6 +211,20 @@ func TestHooksMissingOrCorruptRequestRetainsAppliedEnvironment(t *testing.T) {
 	}
 }
 
+func TestBashHookIgnoresCaseInsensitivePatternMatching(t *testing.T) {
+	script, dir := hookFixture(t, "bash")
+	runHookShell(t, "bash", fmt.Sprintf(`shopt -s nocasematch
+export no_proxy=Example.test NO_PROXY=example.test
+source %s || exit 1
+shopt -q nocasematch || exit 2
+printf '2 2 OFF 127.0.0.1 0\n' > %s/request
+__lazyclash_sync
+test "$HTTP_PROXY" = http://127.0.0.1:17891 || exit 3
+test "$no_proxy" = Example.test,example.test,localhost,127.0.0.1,::1 || exit 4
+shopt -q nocasematch || exit 5
+exit 0`, hookQuote(script), hookQuote(dir)))
+}
+
 func TestHooksNormalizeInheritedBypassSeparators(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) {

@@ -35,14 +35,14 @@ __lazyclash_matches() {
 @LAZYCLASH_SYNC@
 __lazyclash_sync() {
     # xtrace prints expanded arguments, including authenticated proxy URLs.
-    if [[ $- == *x* ]]; then
-        set +x
-        __lazyclash_sync
-        local __lc_result=$?
-        set -x
-        return "$__lc_result"
-    fi
-    __lazyclash_process 0
+    # Request actions and bypass entries must match Go's case-sensitive rules.
+    local __lc_trace=0 __lc_nocase=0 __lc_result=0
+    if [[ $- == *x* ]]; then set +x; __lc_trace=1; fi
+    if shopt -q nocasematch; then shopt -u nocasematch; __lc_nocase=1; fi
+    __lazyclash_process 0 || __lc_result=$?
+    if [ "$__lc_nocase" = 1 ]; then shopt -s nocasematch; fi
+    if [ "$__lc_trace" = 1 ]; then set -x; fi
+    return "$__lc_result"
 }
 
 __lazyclash_prompt() {
