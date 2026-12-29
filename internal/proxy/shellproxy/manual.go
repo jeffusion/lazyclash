@@ -116,9 +116,20 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
 		}
 		setup = strings.NewReplacer("@AUTH_PATTERN@", quoted, "@AUTH_READ@", reader).Replace(auth)
 	}
+	rules := proxy.MergeBypass(proxy.Bypass, custom)
+	switch shell {
+	case "bash", "zsh", "dash":
+		// Linux canonical input truncates lines at 4096 bytes (notably
+		// in Dash). A backslash-newline inside the double quotes vanishes
+		// during parsing. Leave room for the assignment and its suffix.
+		const width = 2048
+		for i := len(rules) - width; i > 0; i -= width {
+			rules = rules[:i] + "\\\n" + rules[i:]
+		}
+	}
 	apply = strings.NewReplacer(
 		"@PROXY_SETUP@", strings.TrimRight(setup, "\n"),
-		"@BYPASS@", proxy.MergeBypass(proxy.Bypass, custom),
+		"@BYPASS@", rules,
 		"@BYPASS_ORIGINAL@", original,
 		"@BYPASS_EXPORT@", export,
 		"@NONSPACE@", nonspace,

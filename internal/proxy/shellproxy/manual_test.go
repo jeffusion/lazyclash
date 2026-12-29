@@ -1,6 +1,7 @@
 package shellproxy
 
 import (
+	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -69,6 +70,29 @@ func TestEnvironmentCommandsMergeInTargetAndExportBothCases(t *testing.T) {
 			}
 			if EnvironmentCommand(shell, 17891, false, "'$(false)'") != "" {
 				t.Fatal("invalid custom rule accepted")
+			}
+		})
+	}
+}
+
+func TestLongBypassFitsCanonicalTerminalLines(t *testing.T) {
+	var rules []string
+	for i := range 950 {
+		rules = append(rules, fmt.Sprintf("domain-%04d.test", i))
+	}
+	list := strings.Join(rules, ",")
+	for _, shell := range []string{"bash", "zsh", "dash"} {
+		t.Run(shell, func(t *testing.T) {
+			apply := EnvironmentCommand(shell, 17891, false, list)
+			for line := range strings.SplitSeq(apply, "\n") {
+				if len(line) >= 4096 {
+					t.Fatalf("a %d-byte input line would be truncated", len(line))
+				}
+			}
+			env := runEnvironmentScript(t, shell, apply, "no_proxy=target.test")
+			want := "target.test,localhost,127.0.0.1,::1," + list
+			if env["no_proxy"] != want || env["NO_PROXY"] != want {
+				t.Fatal("long bypass list was changed by line wrapping")
 			}
 		})
 	}
