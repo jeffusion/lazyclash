@@ -16,7 +16,7 @@ import time
 
 from e2e_instance import UserInstance, UnixHTTPConnection, accepted_mixed_connection, inbound_keepalive_timer
 from geodata_e2e import local_sources
-from pty_driver import Terminal
+from pty_driver import Terminal, wait_runtime_saved
 
 
 ORIGIN = "https://panel.fixture.invalid"
@@ -115,15 +115,27 @@ def check_saved_keepalive(instance, enabled):
     return status["Service"]
 
 
+def wait_keepalive_saved(terminal, enabled, *, restart=False):
+    def ready(text, refreshed):
+        # The initial timer edit leaves the switch unchanged. After a stale
+        # read wait for the core version to be available on this page too.
+        actionable = (terminal.screen.setting_control("Core Version", "Mihomo ") if refreshed
+                      else "Enter Edit TCP Keep Alive" in text)
+        return ("Enable TCP Keep Alive" not in text and "Change TCP Keep Alive?" not in text
+                and actionable
+                and terminal.screen.setting_control("TCP Keep Alive", "On ❯" if enabled else "Off ❯"))
+
+    wait_runtime_saved(terminal, ready, "TCP Keep Alive did not return to the saved row",
+                       restart=restart, confirmation="TCP Keep Alive saved")
+
+
 def configure_keepalive(terminal, instance):
     terminal.click_text("Connections & DNS")
     open_keepalive(terminal, True)
     for value in (IDLE, INTERVAL):
         terminal.key(b"\t\x05\x15" + str(value).encode("ascii"))
     click_save(terminal)
-    terminal.wait_absent("Enable TCP Keep Alive")
-    terminal.wait("Enter Edit TCP Keep Alive")  # The summary stays On while the save runs.
-    wait_keepalive_control(terminal, True)
+    wait_keepalive_saved(terminal, True)  # The summary stays On throughout validation.
     assert not check_saved_keepalive(instance, True)["Active"], "saving both timers started the stopped service"
 
 
@@ -146,8 +158,7 @@ def check_keepalive(terminal, instance, port):
         click_save(terminal)
         terminal.wait("Change TCP Keep Alive?")
         terminal.click_text("Apply & restart")
-        terminal.wait_absent("Change TCP Keep Alive?", timeout=30)
-        wait_keepalive_control(terminal, enabled)
+        wait_keepalive_saved(terminal, enabled, restart=True)
         service = check_saved_keepalive(instance, enabled)
         assert service["Active"] and service["PID"] != pid, "keepalive change did not restart the core"
         check_timers(port, enabled)
@@ -206,7 +217,7 @@ def toggle_controller(terminal, paused, *, running):
     if running:
         terminal.wait("Apply & restart")
         terminal.click_text("Apply & restart")
-    terminal.wait_controller_saved()
+    terminal.wait_controller_saved(restart=running)
 
 
 def check_controller(terminal, instance, settings, tls_port, certificate):
@@ -287,7 +298,10 @@ def check_auth(terminal, instance, port, origin):
         click_save(terminal)
         terminal.wait(warning)
         terminal.click_text("Apply settings")
-        terminal.wait(("1 user" if count else "Not configured") + " ❯", timeout=30)
+        value = ("1 user" if count else "Not configured") + " ❯"
+        wait_runtime_saved(terminal, lambda text, _: "Add user" not in text and "Apply settings" not in text
+                           and terminal.screen.setting_control("User Authentication", value),
+                           "User Authentication did not return to the saved row")
         saved = saved_settings(instance)
         assert saved.get("proxy_user_count", 0) == count and saved["skip_auth_prefixes"] == NETWORK
 
@@ -376,6 +390,11 @@ def check_dns_override(instance, upstream):
         return service["PID"]
 
     pid = probe("before", PROFILE_DNS)
+    def wait_dns_saved(terminal, value):
+        wait_runtime_saved(terminal, lambda text, _: "Enable instance override" not in text
+                           and terminal.screen.setting_control("DNS Override", value),
+                           "DNS Override did not return to the saved row", confirmation="DNS Override saved")
+
     inherited, applied = "Inherited ❯", "Redir-Host ❯"
     with settings_page(instance) as terminal:
         terminal.click_text("Connections & DNS")
@@ -389,8 +408,7 @@ def check_dns_override(instance, upstream):
         terminal.paste(upstream)
         terminal.wait(upstream)
         click_save(terminal)
-        terminal.wait_absent("Enable instance override")
-        wait_setting_control(terminal, "DNS Override", applied)
+        wait_dns_saved(terminal, applied)
         assert probe("during", OVERRIDE_DNS) == pid, "enabling DNS override restarted the core"
 
     # A new client must load the saved override independently of the draft.
@@ -404,7 +422,7 @@ def check_dns_override(instance, upstream):
         # The read-only view is shorter, so Save moves after the toggle.
         wait_setting_control(terminal, "Enable instance override", "██░░")
         click_save(terminal)
-        terminal.wait_absent("Enable instance override")
+        wait_dns_saved(terminal, inherited)
         control = wait_setting_control(terminal, "DNS Override", inherited)
         assert probe("return", PROFILE_DNS) == pid, "disabling DNS override restarted the core"
         terminal.click(*control)

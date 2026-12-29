@@ -9,7 +9,7 @@ import subprocess
 
 from e2e_instance import UnixHTTPConnection, UserInstance
 from geodata_e2e import accepted, geosite, local_sources
-from pty_driver import Terminal
+from pty_driver import Terminal, wait_runtime_saved
 
 
 DOMAIN = "lan-probe.fixture.invalid"
@@ -74,30 +74,12 @@ def check_mac_proxy(address, port, origin, reachable):
 
 
 def wait_lan_saved(terminal, enabled, *, restart=False):
-    # A settings row can already be visible behind the progress dialog.
-    # Restoring GeoSite and restarting also waits for the service hooks.
     face = "░░██" if enabled else "██░░"
 
-    def ready():
-        text = terminal.screen.text()
-        return ("Binding address" not in text and "Apply & restart" not in text
-                and "Applying runtime settings" not in text and "[Back to Settings]" not in text
-                and terminal.screen.setting_control("Allow LAN", face))
+    def ready(text, _refreshed):
+        return "Binding address" not in text and terminal.screen.setting_control("Allow LAN", face)
 
-    def refresh_offered():
-        text = terminal.screen.text()
-        return ("Runtime settings applied" in text and "Could not refresh the dashboard" in text
-                and "Could not publish" not in text and "[Back to Settings]" in text)
-
-    problem = "LAN switch did not reflect the saved state"
-    terminal.wait_until(lambda: ready() or refresh_offered(), problem, timeout=120 if restart else 30)
-    if refresh_offered():
-        # The service already applied the change. Follow the result dialog's
-        # recovery instructions once without resubmitting the edit.
-        terminal.key(b"\r")
-        terminal.wait_absent("[Back to Settings]")
-        terminal.key(b"\x12")  # Ctrl+R
-        terminal.wait_until(ready, problem, timeout=120)
+    wait_runtime_saved(terminal, ready, "LAN switch did not reflect the saved state", restart=restart)
     terminal.settle()
 
 

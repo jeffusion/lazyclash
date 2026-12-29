@@ -268,6 +268,36 @@ class Screen:
         return "\n".join("".join(line).rstrip() for line in self.cells)
 
 
+def wait_runtime_saved(terminal, ready, problem, *, restart=False, confirmation="Runtime settings applied"):
+    """Wait for an actionable settings row after the application task ends."""
+    refresh = False
+
+    def finished(*, allow_refresh):
+        nonlocal refresh
+        text = terminal.screen.text()
+        if "Apply & restart" in text or "Applying runtime settings" in text:
+            return False
+        if "[Back to Settings]" in text:
+            if not allow_refresh:
+                return False
+            refresh = (confirmation in text
+                       and "Could not refresh the dashboard" in text and "Could not publish" not in text)
+            return refresh
+        # A stale snapshot temporarily disables the edited row. Focus then
+        # moves to another setting and stays there after the fresh read.
+        return ready(text, refresh)
+
+    # A confirmed restart waits for the service hooks as well as validation.
+    terminal.wait_until(lambda: finished(allow_refresh=True), problem, timeout=120 if restart else 30)
+    if refresh:
+        # Follow a committed save's explicit recovery instructions exactly
+        # once. Never resubmit the draft or dismiss a publication failure.
+        terminal.key(b"\r")
+        terminal.wait_absent("[Back to Settings]")
+        terminal.key(b"\x12")  # Ctrl+R
+        terminal.wait_until(lambda: finished(allow_refresh=False), problem, timeout=120)
+
+
 class Terminal:
     def __init__(self, command, *, columns=120, rows=40, screen_type=Screen, environment=None):
         self.raw = bytearray()
@@ -460,21 +490,23 @@ class Terminal:
     def wait_proxy_port_saved(self, port):
         # Wait through validation, the listener change and the fresh snapshot.
         # A typed value in the open editor is not evidence of a completed save.
-        def ready():
-            text = self.screen.text()
-            return ("Edit Proxy Ports" not in text and "Enter Edit ports" in text
+        def ready(text, refreshed):
+            return ("Edit Proxy Ports" not in text and (refreshed or "Enter Edit ports" in text)
                     and any("Proxy Ports" in row and str(port) in row for row in text.splitlines()))
 
-        self.wait_until(ready, "Proxy port did not return to the updated settings row", timeout=30)
+        wait_runtime_saved(self, ready, "Proxy port did not return to the updated settings row")
 
-    def wait_controller_saved(self):
+    def wait_controller_saved(self, *, restart=False):
         # The editor title can disappear while the save is still pending.
         # Wait for the listener row's action to become available again.
-        def ready():
-            text = self.screen.text()
-            return "Edit External Control (API)" not in text and "Enter Edit HTTP(S) Listener" in text
+        def ready(text, refreshed):
+            if "Edit External Control (API)" in text:
+                return False
+            if refreshed:
+                return self.screen.setting_control("HTTP(S) Listener", "⚙")
+            return "Enter Edit HTTP(S) Listener" in text
 
-        self.wait_until(ready, "Controller settings did not return to the listener row", timeout=30)
+        wait_runtime_saved(self, ready, "Controller settings did not return to the listener row", restart=restart)
 
     def enter_acceleration_url(self, address):
         self.key(b"\t")  # Move from the selected method to its empty address.

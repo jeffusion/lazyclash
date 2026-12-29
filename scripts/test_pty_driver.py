@@ -162,6 +162,78 @@ class PollingTests(unittest.TestCase):
         terminal.wait_controller_saved()
         self.assertEqual(len(terminal.intervals), 3)
 
+    def test_running_controller_restart_waits_for_the_new_actionable_row(self):
+        terminal = PollingTerminal()
+        action = "Enter Edit HTTP(S) Listener"
+
+        def observe(done, problem, *, timeout):
+            self.assertEqual(timeout, 120)
+            for overlay in ("Apply & restart", "Applying runtime settings", "[Back to Settings]"):
+                terminal.screen.text = lambda: overlay + "\n" + action
+                self.assertFalse(done())
+            terminal.screen.text = lambda: action
+            self.assertTrue(done())
+
+        terminal.wait_until = observe
+        terminal.wait_controller_saved(restart=True)
+
+    def test_runtime_refresh_does_not_acknowledge_a_second_error(self):
+        terminal = PollingTerminal()
+        result = "Runtime settings applied\nCould not refresh the dashboard\n[Back to Settings]"
+        terminal.screen.setting_control = Mock(side_effect=[None, (50, 17)])
+        terminal.screen.text = lambda: result
+        terminal.key, terminal.wait_absent = Mock(), Mock()
+        calls = []
+
+        def observe(done, problem, *, timeout):
+            calls.append(timeout)
+            self.assertEqual(done(), len(calls) == 1)
+            if len(calls) == 2:
+                # The disabled listener temporarily gave focus to another setting.
+                terminal.screen.text = lambda: "Enter Choose language"
+                self.assertFalse(done())
+                self.assertTrue(done())
+                terminal.screen.setting_control.assert_called_with("HTTP(S) Listener", "⚙")
+
+        terminal.wait_until = observe
+        terminal.wait_controller_saved()
+        self.assertEqual(calls, [30, 120])
+        self.assertEqual([c.args[0] for c in terminal.key.call_args_list], [b"\r", b"\x12"])
+
+    def test_keepalive_validates_its_own_commit_and_fresh_snapshot(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["wait_keepalive_saved"]
+        terminal = PollingTerminal()
+        terminal.key, terminal.wait_absent = Mock(), Mock()
+        terminal.screen.setting_control = Mock(side_effect=[None, (45, 12), (50, 20)])
+        suffix = "Could not refresh the dashboard\n[Back to Settings]"
+        terminal.screen.text = Mock(side_effect=[
+            "Runtime settings applied\n" + suffix, "TCP Keep Alive saved\nCould not publish\n" + suffix,
+            "TCP Keep Alive saved\n" + suffix, "Enter Choose language", "Enter Choose language",
+        ])
+        calls = []
+
+        def observe(done, problem, *, timeout):
+            calls.append(timeout)
+            if len(calls) == 1:
+                self.assertFalse(done())
+            self.assertFalse(done())
+            self.assertTrue(done())
+
+        terminal.wait_until = observe
+        wait(terminal, True)
+        self.assertEqual(calls, [30, 120])
+        terminal.screen.setting_control.assert_called_with("TCP Keep Alive", "On ❯")
+        self.assertEqual([c.args[0] for c in terminal.key.call_args_list], [b"\r", b"\x12"])
+
+    def test_controller_toggle_uses_the_restart_wait_only_for_a_running_core(self):
+        toggle = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["toggle_controller"]
+        for running in (False, True):
+            terminal = Mock()
+            terminal.screen.setting_control.return_value = (20, 12)
+            toggle(terminal, True, running=running)
+            terminal.wait_controller_saved.assert_called_once_with(restart=running)
+            self.assertEqual(terminal.click_text.call_count, int(running))
+
     def test_profile_card_age_tracks_fetch_and_can_cross_a_minute_during_save(self):
         module = runpy.run_path(str(Path(__file__).with_name("profiles-pty.py")))
         check = module["assert_fetch_age"]
