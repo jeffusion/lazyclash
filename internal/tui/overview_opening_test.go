@@ -10,6 +10,7 @@ import (
 
 func pendingOverview(t *testing.T) (Model, tea.MouseWheelMsg) {
 	t.Helper()
+	t.Setenv("NO_COLOR", "")
 	m := proxyHoverModel(t, 48)
 	g := m.snapshot.Groups[0]
 	proxy := m.snapshot.Proxies[g.Name]
