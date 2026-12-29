@@ -50,6 +50,36 @@ class PollingTests(unittest.TestCase):
             instance.run_captured("profile", "edit", default_timeout=60, body=b"draft")
             run.assert_called_once_with(["owned-test-binary"], input=b"draft", capture_output=True, timeout=60)
 
+    def test_listener_conflict_waits_for_the_reviewed_dispatch(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("ports-e2e.py")))["wait_listener_dispatch"]
+        journal, change = Mock(), Mock()
+        change.poll.return_value = None
+        transaction = {"Old": "generation-a", "listener_patch": True}
+        journal.read_bytes.side_effect = [
+            FileNotFoundError, json.dumps(transaction), json.dumps(dict(transaction, reloading={"pid": 17})),
+        ]
+        with patch("time.monotonic", side_effect=[0, 13, 17]), patch("time.sleep") as sleep:
+            wait(journal, change, 17, "generation-a")
+            self.assertEqual(sleep.call_count, 2)
+
+    def test_listener_conflict_rejects_unrelated_transactions_and_early_exit(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("ports-e2e.py")))["wait_listener_dispatch"]
+        journal, change = Mock(), Mock()
+        change.poll.return_value = None
+        pending = {"Old": "generation-a", "listener_patch": True, "reloading": {"pid": 17}}
+        for replacement, reason in [({"Old": "generation-b"}, "Unexpected transaction"),
+                                    ({"listener_patch": False}, "Unexpected transaction"),
+                                    ({"reloading": {"pid": 18}}, "different core")]:
+            journal.read_bytes.return_value = json.dumps(dict(pending, **replacement))
+            with self.subTest(reason=reason), self.assertRaisesRegex(AssertionError, reason):
+                wait(journal, change, 17, "generation-a")
+        journal.read_bytes.side_effect = FileNotFoundError
+        with patch("time.monotonic", side_effect=[0, 61]), self.assertRaisesRegex(AssertionError, "still running"):
+            wait(journal, change, 17, "generation-a")
+        change.poll.return_value = 1
+        with self.assertRaisesRegex(AssertionError, "exited before listener dispatch"):
+            wait(journal, change, 17, "generation-a")
+
     def test_committed_install_only_retries_an_explicit_read_failure(self):
         actions = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["wait_install_actions"]
         normal = "Import config  Start core"
