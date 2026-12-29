@@ -79,14 +79,18 @@ func TestEnvironmentCommandPlainFormats(t *testing.T) {
 		"bash":       {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
 		"zsh":        {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
 		"dash":       {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
-		"fish":       {"set -gx http_proxy ", `set -gx ALL_PROXY "$all_proxy"`, 6},
+		"fish":       {"set -gx http_proxy ", `set -gx ALL_PROXY "socks5h://127.0.0.1:7891"`, 6},
 		"nu":         {"load-env {", `ALL_PROXY: "socks5h://127.0.0.1:7891"`, 8},
-		"powershell": {"$env:http_proxy = ", "$env:ALL_PROXY = $env:all_proxy", 6},
+		"powershell": {"$env:http_proxy = ", `$env:ALL_PROXY = "socks5h://127.0.0.1:7891"`, 6},
 		"cmd":        {`set "HTTP_PROXY=`, `set "ALL_PROXY=socks5h://127.0.0.1:7891"`, 3},
 	} {
 		got := EnvironmentCommand(shell, 7891, false)
+		httpCount, socksCount := 4, 2
+		if shell == "cmd" {
+			httpCount, socksCount = 2, 1
+		}
 		if strings.Count(got, "\n")+1 != syntax.lines || !strings.HasPrefix(got, syntax.head) || !strings.Contains(got, syntax.ref) ||
-			!strings.Contains(got, "socks5h://127.0.0.1:7891") || !strings.Contains(got, "http://127.0.0.1:7891") {
+			strings.Count(got, "socks5h://127.0.0.1:7891") != socksCount || strings.Count(got, "http://127.0.0.1:7891") != httpCount {
 			t.Errorf("%s: unexpected command %q", shell, got)
 		}
 		if strings.Contains(strings.ToUpper(got+ManualCloseCommand(shell)), "NO_PROXY") {

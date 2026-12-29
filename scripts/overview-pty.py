@@ -1650,14 +1650,10 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     terminal.wait_absent(help_text[:16])
     terminal.key(b"\x1b[Z")
     command = clipboard_command(terminal, words)
-    assert command.splitlines() == [
-        b'export http_proxy="http://127.0.0.1:17897"',
-        b'export https_proxy="http://127.0.0.1:17897"',
-        b'export all_proxy="socks5h://127.0.0.1:17897"',
-        b'export HTTP_PROXY="http://127.0.0.1:17897"',
-        b'export HTTPS_PROXY="http://127.0.0.1:17897"',
-        b'export ALL_PROXY="socks5h://127.0.0.1:17897"',
-    ]
+    http, socks = b'"http://127.0.0.1:17897"', b'"socks5h://127.0.0.1:17897"'
+    addresses = [(b"http_proxy", http), (b"https_proxy", http), (b"all_proxy", socks),
+                 (b"HTTP_PROXY", http), (b"HTTPS_PROXY", http), (b"ALL_PROXY", socks)]
+    assert command.splitlines() == [b"export " + name + b"=" + url for name, url in addresses]
     terminal.wait_absent(words["notification.copyRequested"])
     offset = len(terminal.raw)
     terminal.key(b"\x1b[Z\r")
@@ -1680,7 +1676,15 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     row = terminal.screen.require_text("Fish")[1]
     copy = next(point for point in text_points(terminal, "⧉") if point[1] == row)
     command = clipboard_command(terminal, words, copy)
-    assert command.startswith(b"set -gx http_proxy ") and b"NO_PROXY" not in command.upper()
+    assert command.splitlines() == [b"set -gx " + name + b" " + url for name, url in addresses]
+    terminal.wait_absent(words["notification.copyRequested"])
+    terminal.click_text("Fish")
+    terminal.wait("PowerShell")
+    terminal.click_text("PowerShell")
+    terminal.wait_absent("Bash / Zsh / Dash")
+    terminal.settle()
+    command = clipboard_command(terminal, words)
+    assert command.splitlines() == [b"$env:" + name + b" = " + url for name, url in addresses]
     terminal.key(b"\x1b")
     terminal.exit()
     calls = json.loads(report.read_text())

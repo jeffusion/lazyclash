@@ -98,11 +98,11 @@ export HTTPS_PROXY="http://%[1]s"
 export ALL_PROXY="socks5h://%[1]s"`, address)
 	case "fish":
 		return fmt.Sprintf(`set -gx http_proxy "http://%[1]s"
-set -gx https_proxy "$http_proxy"
+set -gx https_proxy "http://%[1]s"
 set -gx all_proxy "socks5h://%[1]s"
-set -gx HTTP_PROXY "$http_proxy"
-set -gx HTTPS_PROXY "$https_proxy"
-set -gx ALL_PROXY "$all_proxy"`, address)
+set -gx HTTP_PROXY "http://%[1]s"
+set -gx HTTPS_PROXY "http://%[1]s"
+set -gx ALL_PROXY "socks5h://%[1]s"`, address)
 	case "nu":
 		// Set both spellings in one record even if only one existed before.
 		return fmt.Sprintf(`load-env {
@@ -115,11 +115,11 @@ set -gx ALL_PROXY "$all_proxy"`, address)
 }`, address)
 	case "powershell":
 		return fmt.Sprintf(`$env:http_proxy = "http://%[1]s"
-$env:https_proxy = $env:http_proxy
+$env:https_proxy = "http://%[1]s"
 $env:all_proxy = "socks5h://%[1]s"
-$env:HTTP_PROXY = $env:http_proxy
-$env:HTTPS_PROXY = $env:https_proxy
-$env:ALL_PROXY = $env:all_proxy`, address)
+$env:HTTP_PROXY = "http://%[1]s"
+$env:HTTPS_PROXY = "http://%[1]s"
+$env:ALL_PROXY = "socks5h://%[1]s"`, address)
 	case "cmd":
 		// Environment names in cmd.exe are case-insensitive.
 		return fmt.Sprintf(`set "HTTP_PROXY=http://%[1]s"
