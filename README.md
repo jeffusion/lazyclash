@@ -74,6 +74,12 @@ brew install --cask nelvko/tap/lazyclash
 2. 按向导安装 Mihomo，然后导入订阅链接或本地 YAML 配置。
 3. 回到「概览」，在「内核状态」中选择「启动」。
 
+## 终端代理
+
+在 Linux 交互式 Bash、Zsh 或 Fish 中运行 `lazyclash on`，首次使用按提示激活。每次开启都会在返回提示符后写入六个代理地址。已加载集成时，**`lazyclash off` 会清除全部六个地址**，包括继承和手改的地址，并还原未被手改的绕过列表。默认保持内核运行，`lazyclash off --stop` 会同时停机。
+
+点击「终端代理」旁的齿轮可复制当前 Shell 的环境命令或设置新终端默认值。混合端口在「内核配置 → 代理端口」管理。详见[终端代理与 Shell 集成](docs/shell-integration.md)。
+
 ---
 
 <p align="center">

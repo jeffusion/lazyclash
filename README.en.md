@@ -73,3 +73,9 @@ See the [offline installation guide](https://lazyclash.pages.dev/en/guide/start/
 1. Run `lazyclash`. If your shell can't find a user installation, run `~/.local/bin/lazyclash`.
 2. Follow the wizard to install Mihomo, then import a subscription URL or a local YAML file.
 3. Return to **Overview** and select **Start** under **Core Status**.
+
+## Terminal proxy
+
+In interactive Bash, Zsh or Fish on Linux, run `lazyclash on` and follow the activation prompt if shown. Each `on` writes all six HTTP, HTTPS and ALL proxy variables at the next prompt. With Shell Integration loaded, **`lazyclash off` clears all six addresses**, including inherited or manually edited ones. It restores untouched bypass lists and leaves Mihomo running. Use `lazyclash off --stop` to stop Mihomo too.
+
+Open the gear beside **Terminal Proxy** to copy commands for your shell or set the default for new terminals. Change the mixed port under **Core Settings → Proxy Ports**.

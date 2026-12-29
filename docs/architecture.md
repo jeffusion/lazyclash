@@ -69,7 +69,7 @@ scripts/                 Linux、PTY、打包和端到端验证
 
 `app` 调用 `profile`、`prefs`、`mihomo`、`service`、`netprobe`、`shellproxy` 和 `sysproxy` 等模块。Profile 和服务使用 `store` 提供原子文件更新及实例锁。控制器使用 Mihomo 配置端的监听类型，发行解析使用内核版本语义和受限执行身份，配置构建使用 GeoData 默认目录。内核下载、默认 GeoData 补齐和客户端更新检查共用 `download` 的下载方式。内核与 GeoData 传输共用进度报告。取 IP 和站点响应之前，`app` 先验证内核归属、已确认的代理端口、凭据和本地源地址，再把 HTTP 客户端交给 `netprobe`。Linux 后端与 TUN 钩子共用固定系统目录中的管理程序查找。
 
-设置文件使用独立的 `settings.lock`。语言、主题、图标、起始页、快捷键提示和滚动条只需要这把锁，保存时无需等待服务管理。其他同时涉及实例状态的操作先取实例锁，再取设置锁。所有写入都在设置锁内重新读取、按字段修改并以原始字节为条件替换。首装镜像、首次成功运行、终端代理默认值及绕过规则也遵守此顺序。设置回调不得反向获取实例锁，提交后再同步系统和终端代理。
+设置文件使用独立的 `settings.lock`。语言、主题、图标、起始页、快捷键提示、滚动条和新终端代理默认值只需要这把锁，保存时无需等待服务管理。其他同时涉及实例状态的操作先取实例锁，再取设置锁。所有写入都在设置锁内重新读取、按字段修改并以原始字节为条件替换。首装镜像、首次成功运行及绕过规则也遵守此顺序。设置回调不得反向获取实例锁，提交后再同步系统和终端代理。
 
 TUI 的居中模态对话框共用底板和坐标转换，各页面保留自己的输入与操作逻辑。[模态对话框与预览入口](tui-modals.md)
 
@@ -146,7 +146,7 @@ TUI 卡片的固定英文标题使用 Title Case，例如 `Core Status`。状态
 - `snapshot.go`：供界面和 CLI 使用的运行及安装状态。
 - `preferences.go` 提供 CLI/TUI 的偏好读取和保存用例。`prefs` 包维护 `settings.json` 的数据、校验和原子更新。CLI、TUI 和终端代理读取同一设置文件；概览编辑站点列表时通过 `prefs.WebsiteList` 写入该文件，站点探测仍由应用用例核验运行中的代理。
 - `settings.go` 定义运行设置和审阅结果。`RuntimeSettingsPlan.Warnings` 根据已准备的变更给出警告类型，`tui/panels/network` 负责选择文案。`settings_plan.go` 在实例锁内准备并验证修改。`loadCurrent` 返回同一次验证的清单、运行代、配置字节和清单摘要。准备修改时复用这些字节，审阅身份仍对照磁盘上的文件树。
-- `settings_apply.go` 管理热更新或重启、发布与回滚。代理端口、局域网和来源规则编辑调用 `SaveRuntimeSettingsEdit`。没有警告时，准备和提交共用一次持锁期间验证的候选目录，提交前复核安装、配置代际、服务、监听文件与端口。出现任何警告时释放候选目录并返回计划，确认后由 `ApplyRuntimeSettings` 重新准备并核对计划。外部控制、认证和终端偏好保留各自的审阅流程。
+- `settings_apply.go` 管理热更新或重启、发布与回滚。代理端口、局域网和来源规则编辑调用 `SaveRuntimeSettingsEdit`。没有警告时，准备和提交共用一次持锁期间验证的候选目录，提交前复核安装、配置代际、服务、监听文件与端口。出现任何警告时释放候选目录并返回计划，确认后由 `ApplyRuntimeSettings` 重新准备并核对计划。外部控制和认证保留各自的审阅流程。终端代理设置单独保存新终端默认值，不参与内核配置的审阅、事务或回滚。
 - `core_settings_edit.go` 按配置代际提交 DNS 或 TCP Keep Alive 弹窗中的完整改动。DNS 从已部署代固定的输入重新构建，保活时间与开关一起保存。重启确认绑定已审阅的修改、配置代际、进程和 GEO 文件。
 - `listeners.go` 决定哪些监听地址可由当前操作复用。`process` 读取实际监听及进程归属，`manifest.go` 和 `installation_tree.go` 核对配置代际和所有权。
 - `state.go`：绑定安装的运行意图、自启动偏好、操作状态与差异；Stop 优先于配置恢复。
@@ -290,6 +290,10 @@ latest 安装和升级检查从官方 `version.txt` 固定稳定标签，指定�
 
 ## 终端代理集成
 
-`internal/proxy/shellproxy` 独立管理用户的 Shell 安装、Linux 进程身份、pending 请求、正式会话、请求/回执和卸载日志；它不依赖内核 manifest 或服务恢复。`internal/app/terminal_proxy.go` 负责验证可信的运行内核、读取实际 Mixed Port 并保存当前 Shell 的意图。`on` 和概览中确认「启动并开启」的操作通过 `EnsureTerminalProxy` 在实例锁内检查服务状态，确认已停止才执行启动流程。安装集成后再次检查端口，此时若有人停止了内核，不会再次启动。内核已运行时的概览操作、确认改用可用端口并启动成功后的接入和 `off` 使用 `SetTerminalProxy`，保持内核运行状态。CLI 和 TUI 共用 `Snapshot.TerminalListenerIssue`，独立判断本机代理可用性。`off --stop` 在恢复请求保存成功后再调用共享的停止用例。已提交端口设置和可信运行时观测按 Home/Service namespace 发布端口，不使用全局代理 enabled 标志。
+`internal/app/terminal_proxy.go` 负责核验内核归属、实际混合端口、本机访问和认证要求。`EnsureTerminalProxy` 在实例锁内按需启动内核，安装集成后再次核验。已在运行或解决启动端口冲突后，概览使用 `SetTerminalProxy` 提交开启请求。CLI 的 `DisableTerminalProxy` 始终请求主动关闭已加载的会话，`off --stop` 提交成功后才调用停止用例。概览用 `SetTerminalProxy(false)` 区分关闭已接管的会话和撤销尚未生效的开启。`SaveTerminalDefault` 仅在设置锁内核对原值、按需准备集成并修改偏好。新 Shell 加载时读取该偏好，等待期间只尝试只读核验端点。
 
-Shell 私有 Hook 保存原始变量并在提示符同步小型状态记录；source 阶段主动 attach/sync/finalize，普通提示符只读取状态文件。新会话等待默认启用时会调用有限时的内部端点检查，就绪后结束等待。首次开启时，TUI 将所选操作交给 CLI。Bubble Tea 恢复终端后，「立即启用」通过 `StartTerminalSubshell` 核对实例和请求修订，将请求绑定到即将运行的子 Shell。子 Shell 使用调用者的 Shell 程序和常规启动文件。收到成功回执后才清除原会话中仍匹配的请求。卸载时，CLI 按需启动独立进程以便父 Shell 先返回提示符，`shellproxy` 负责恢复请求、回执等待和清理。协议、安装边界和支持限制见 [Shell Integration](shell-integration.md)。
+`internal/proxy/shellproxy` 管理安装、待激活请求、会话、请求与回执及卸载日志。交互命令校验调用进程和终端，清理记录则核对进程启动标识、用户和命名空间，临时重定向标准输入不会使记录失效。无法确认存活状态时保留记录。端点按实例发布，缺少端点时，可信会话仍能提交关闭请求。服务暂时停止时保留环境和请求，明确停用混合端口、排除本机或认证不一致时解除接管。
+
+Bash、Zsh 和 Fish 的 Hook 在加载时注册并同步，之后在提示符读取版本化请求。`on` 覆盖六个地址，`off` 清空六个地址。`sync` 及同一请求下的端点变化只更新仍受管的变量，`release` 和卸载的 `detach` 只移除仍受管的地址。Hook 跟踪每项最后写入的值和导出状态，只为两项绕过变量保存原值。处理过的修订可补写回执，不重复强制开关。手动命令由同一个包生成，在目标 Shell 内合并规则，认证时单独读取隐藏输入。
+
+`internal/networkview` 根据快照判断可用地址和操作。终端代理弹窗编辑默认偏好和提供复制操作，监听端口统一在内核配置中修改。首次激活可以取消、复制激活命令或进入新 Shell。Bubble Tea 恢复终端后，CLI 按 TUI 返回的选择调用 `StartTerminalSubshell`，复核实例及请求修订并绑定子 Shell，收到成功回执后才清除原会话中匹配的待激活请求。卸载时 CLI 按需启动独立进程，让父 Shell 先返回提示符。协议和限制见 [Shell 集成](shell-integration.md)。
