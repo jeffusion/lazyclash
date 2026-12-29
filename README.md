@@ -57,9 +57,13 @@ brew install --cask nelvko/tap/lazyclash
 从 [GitHub Releases](https://github.com/lazyclash/lazyclash/releases) 下载对应架构的一份 `.gz` 和同版本的 SHA256SUMS，放进同一个空目录。确认目标路径没有其他渠道管理的程序或符号链接后，在该目录执行以下命令。
 
 ```sh
-sha256sum --check --ignore-missing lazyclash_v*_SHA256SUMS &&
-  gzip -dc -- lazyclash_v*_linux_*64.gz > lazyclash &&
-  install -Dm 0755 -- ./lazyclash "$HOME/.local/bin/lazyclash"
+(
+  set -- lazyclash_v*_linux_*64.gz
+  [ "$#" -eq 1 ] && [ -f "$1" ] &&
+    awk -v name="$1" '$2 == name { print }' "${1%_linux_*}_SHA256SUMS" | sha256sum --check - &&
+    gzip -dc -- "$1" > lazyclash &&
+    install -Dm 0755 -- ./lazyclash "$HOME/.local/bin/lazyclash"
+)
 ```
 
 系统安装及旧版 `.tar.gz` 的解压方法见[离线安装指南](https://lazyclash.pages.dev/guide/start/#离线安装)。

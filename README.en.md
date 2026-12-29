@@ -57,9 +57,13 @@ brew install --cask nelvko/tap/lazyclash
 Download one `.gz` file for your architecture and the matching SHA256SUMS file from [GitHub Releases](https://github.com/lazyclash/lazyclash/releases) into an empty directory. Check that the destination is neither a symlink nor managed by a package manager. In the download directory, run the following commands.
 
 ```sh
-sha256sum --check --ignore-missing lazyclash_v*_SHA256SUMS &&
-  gzip -dc -- lazyclash_v*_linux_*64.gz > lazyclash &&
-  install -Dm 0755 -- ./lazyclash "$HOME/.local/bin/lazyclash"
+(
+  set -- lazyclash_v*_linux_*64.gz
+  [ "$#" -eq 1 ] && [ -f "$1" ] &&
+    awk -v name="$1" '$2 == name { print }' "${1%_linux_*}_SHA256SUMS" | sha256sum --check - &&
+    gzip -dc -- "$1" > lazyclash &&
+    install -Dm 0755 -- ./lazyclash "$HOME/.local/bin/lazyclash"
+)
 ```
 
 See the [offline installation guide](https://lazyclash.pages.dev/en/guide/start/#offline-installation) for system-wide installation and older `.tar.gz` releases.
