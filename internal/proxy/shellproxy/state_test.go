@@ -435,6 +435,27 @@ func TestMissingEndpointAllowsDisableOnlyWithVerifiedRequest(t *testing.T) {
 	}
 }
 
+func TestEndpointPublicationSkipsMismatchedSessionID(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890, Namespace: "test"}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach("bash", owner.PID, "")
+	testutil.NoError(t, err)
+	path := filepath.Join(a.SessionDir, "owner.json")
+	var record ownerRecord
+	testutil.NoError(t, readJSON(path, &record))
+	record.SessionID = strings.Repeat("f", len(a.SessionID))
+	testutil.NoError(t, jsonFile(path, record))
+	before := endpointRevision(t, m, a.SessionID)
+	ep.Port = 7891
+	testutil.NoError(t, m.PublishEndpoint(t.Context(), ep))
+	if endpointRevision(t, m, a.SessionID) != before {
+		t.Fatal("endpoint changed despite a mismatched owner record")
+	}
+}
+
 func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)
@@ -623,6 +644,16 @@ func TestStateRejectsSymlinkAndWorldReadableFilesWithoutWriting(t *testing.T) {
 	}
 	if err = atomicFile(path, []byte("y")); err == nil {
 		t.Fatal("unsafe existing state replaced")
+	}
+}
+
+func TestRequestRevisionStaysWithinHookProtocol(t *testing.T) {
+	for _, revision := range []uint64{0, 1, maxRequestRevision - 1, maxRequestRevision} {
+		next := nextRevision(revision)
+		data := requestBytes(Request{Revision: next, Action: requestOff, Host: "127.0.0.1"})
+		if _, err := parseRequest(data); err != nil || next == revision {
+			t.Fatalf("unusable revision after %d: %d, %v", revision, next, err)
+		}
 	}
 }
 

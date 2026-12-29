@@ -25,13 +25,24 @@ func parseBit(value string) (bool, error) {
 	return false, fmt.Errorf("invalid state flag")
 }
 
+// Request numbers fit in 19 decimal digits. Both hook implementations can
+// check the full range as text, without relying on shell integer precision.
+const maxRequestRevision uint64 = 9_999_999_999_999_999_999
+
+func nextRevision(current uint64) uint64 {
+	if current == maxRequestRevision {
+		return 1
+	}
+	return current + 1
+}
+
 func parseRequest(data []byte) (Request, error) {
 	f := strings.Fields(string(data))
 	if len(f) != 5 || f[0] != "2" || f[3] != "127.0.0.1" {
 		return Request{}, fmt.Errorf("invalid terminal proxy request")
 	}
 	revision, err := strconv.ParseUint(f[1], 10, 64)
-	if err != nil || revision == 0 {
+	if err != nil || revision == 0 || revision > maxRequestRevision {
 		return Request{}, fmt.Errorf("invalid request revision")
 	}
 	port, err := strconv.Atoi(f[4])

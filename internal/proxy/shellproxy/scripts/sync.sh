@@ -80,16 +80,18 @@ __lazyclash_update() {
 }
 
 __lazyclash_process() {
-    local __lc_v __lc_rev __lc_action __lc_host __lc_port __lc_extra __lc_detach=0
+    local __lc_record='' __lc_rev __lc_action __lc_port __lc_extra __lc_detach=0
     local __lc_ev __lc_er=0 __lc_eh __lc_ep __lc_auth='' __lc_custom='' __lc_line
     [ -n "${__lazyclash_dir:-}" ] || return 0
-    {
-        IFS=' ' read -r __lc_v __lc_rev __lc_action __lc_host __lc_port __lc_extra || return 0
-        if IFS= read -r __lc_line || [ -n "$__lc_line" ]; then return 0; fi
-    } 2>/dev/null < "$__lazyclash_dir/request" || return 0
-    [ "$__lc_v" = 2 ] && [ -z "$__lc_extra" ] && [ "$__lc_host" = 127.0.0.1 ] || return 0
+    # A damaged off record must never become an instruction to clear the
+    # environment. Read to EOF, rejecting NULs and noncanonical whitespace.
+    IFS= read -r -d '' __lc_record 2>/dev/null < "$__lazyclash_dir/request" && return 0
+    __lc_rev=${__lc_record#2 }; __lc_rev=${__lc_rev%% *}
     case $__lc_rev in ''|0*|*[!0-9]*) return 0 ;; esac
-    [ ${#__lc_rev} -le 20 ] || return 0
+    [ ${#__lc_rev} -le 19 ] || return 0
+    __lc_action=${__lc_record#2 "$__lc_rev" }; __lc_action=${__lc_action%% *}
+    __lc_port=${__lc_record##* }; __lc_port=${__lc_port%$'\n'}
+    [ "$__lc_record" = "2 $__lc_rev $__lc_action 127.0.0.1 $__lc_port"$'\n' ] || return 0
     case $__lc_action in
         sync|on)
             if [ "$__lc_action:$__lc_port" = sync:0 ]; then

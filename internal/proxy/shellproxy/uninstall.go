@@ -96,7 +96,7 @@ func (m *Manager) requestDetach() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		r.Revision++
+		r.Revision = nextRevision(r.Revision)
 		r.Action, r.Port = requestDetach, 0
 		ticket := uninstallTicket{SessionID: record.SessionID, Owner: owner, Revision: r.Revision, RequestedAt: time.Now().UTC()}
 		if err = jsonFile(m.uninstallTicketPath(record.SessionID), ticket); err != nil {

@@ -31,7 +31,7 @@ function __lazyclash_bypass --argument-names custom
     set -g __lazyclash_bypass_value
     set -l __lc_items
     for __lc_value in $__lazyclash_bypass_original @LAZYCLASH_BYPASS@ "$custom"
-        for __lc_item in (string split -- , "$__lc_value")
+        for __lc_item in (string split -- , (string replace -ar '[\r\n]' , -- "$__lc_value"))
             set __lc_item (string trim -- "$__lc_item")
             test -n "$__lc_item"; or continue
             contains -- "$__lc_item" $__lc_items; or set -a __lc_items "$__lc_item"
@@ -40,7 +40,7 @@ function __lazyclash_bypass --argument-names custom
     if contains -- '*' $__lc_items
         set -g __lazyclash_bypass_value '*'
     else
-        set -g __lazyclash_bypass_value (string join , $__lc_items)
+        set -g __lazyclash_bypass_value (string join , -- $__lc_items)
     end
     return 0
 end
@@ -94,15 +94,9 @@ function __lazyclash_sync
     set -l fish_trace
     test -n "$__lazyclash_dir"; or return 0
     set -l __lc_record
-    begin
-        read __lc_record; or return 0
-        read -l extra; and return 0
-    end 2>/dev/null < "$__lazyclash_dir/request"
-    set -l __lc_fields (string split ' ' -- "$__lc_record")
-    test (count $__lc_fields) = 5; or return 0
-    test "$__lc_fields[1]" = 2; or return 0
-    string match -qr '^[1-9][0-9]{0,19}$' -- "$__lc_fields[2]"; or return 0
-    test "$__lc_fields[4]" = 127.0.0.1; or return 0
+    read -z __lc_record 2>/dev/null < "$__lazyclash_dir/request"; or return 0
+    string match -qr '\A2 [1-9][0-9]{0,18} [a-z]+ 127\.0\.0\.1 (0|[1-9][0-9]{0,4})\n\z' -- "$__lc_record"; or return 0
+    set -l __lc_fields (string split ' ' -- (string trim -- "$__lc_record"))
     set -l __lc_rev "$__lc_fields[2]"
     set -l __lc_action "$__lc_fields[3]"
     set -l __lc_port "$__lc_fields[5]"

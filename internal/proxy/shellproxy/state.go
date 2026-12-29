@@ -80,6 +80,9 @@ func (m *Manager) readPending(owner Identity) (pendingRecord, error) {
 	if pending.Owner != owner || pending.UpdatedAt.IsZero() || time.Since(pending.UpdatedAt) > pendingTTL || pending.UpdatedAt.After(time.Now().Add(time.Minute)) {
 		return pendingRecord{}, os.ErrNotExist
 	}
+	if pending.Revision > maxRequestRevision {
+		return pendingRecord{}, fmt.Errorf("invalid pending request revision")
+	}
 	return pending, nil
 }
 
@@ -379,7 +382,7 @@ func (m *Manager) set(action requestAction, endpoint Endpoint) error {
 		if err != nil {
 			return err
 		}
-		request.Revision++
+		request.Revision = nextRevision(request.Revision)
 		request.Action = action
 		request.Host = endpoint.Host
 		request.Port = 0
@@ -404,7 +407,7 @@ func (m *Manager) set(action requestAction, endpoint Endpoint) error {
 	pending.Origin = nil
 	pending.Enabled = enabled
 	pending.Endpoint = endpoint
-	pending.Revision++
+	pending.Revision = nextRevision(pending.Revision)
 	pending.UpdatedAt = time.Now().UTC()
 	return jsonFile(m.pendingPath(owner), pending)
 }
@@ -594,7 +597,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		if err := readJSON(filepath.Join(m.sessionDir(entry.Name()), "owner.json"), &owner); err != nil {
 			continue
 		}
-		if owner.Namespace != namespace || m.ownerState(owner.Owner) != ownerLive {
+		if owner.SessionID != entry.Name() || owner.Namespace != namespace || m.ownerState(owner.Owner) != ownerLive {
 			continue
 		}
 		path := filepath.Join(m.sessionDir(entry.Name()), "endpoint")
@@ -618,7 +621,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 			// A new shell waiting for its first live endpoint keeps its intent.
 			if req.enabled() && req.Port != 0 {
 				req.Action, req.Port = requestRelease, 0
-				req.Revision++
+				req.Revision = nextRevision(req.Revision)
 				if err := atomicFile(filepath.Join(m.sessionDir(entry.Name()), "request"), requestBytes(req)); err != nil {
 					return err
 				}
@@ -645,7 +648,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		if readJSON(path, &p) != nil {
 			continue
 		}
-		if p.Endpoint.Namespace == namespace && m.ownerState(p.Owner) == ownerLive {
+		if p.Revision <= maxRequestRevision && p.Endpoint.Namespace == namespace && m.ownerState(p.Owner) == ownerLive {
 			endpoint := next(p.Endpoint)
 			if err := validEndpoint(endpoint, false); err != nil {
 				return err
@@ -657,7 +660,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 			if endpoint.Port == 0 {
 				p.Enabled = false
 			}
-			p.Revision++
+			p.Revision = nextRevision(p.Revision)
 			if err := jsonFile(path, p); err != nil {
 				return err
 			}
@@ -764,6 +767,6 @@ func (m *Manager) ResolveDefault(ctx context.Context, endpoint Endpoint) error {
 		return err
 	}
 	request.Port = endpoint.Port
-	request.Revision++
+	request.Revision = nextRevision(request.Revision)
 	return atomicFile(filepath.Join(dir, "request"), requestBytes(request))
 }

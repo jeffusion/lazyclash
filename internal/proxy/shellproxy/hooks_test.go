@@ -174,28 +174,51 @@ exit 0
 `, hookQuote(script), hookQuote(script), hookQuote(dir)))
 }
 func TestHooksMissingOrCorruptRequestRetainsAppliedEnvironment(t *testing.T) {
+	records := []string{
+		"broken\n",
+		"2 2  off 127.0.0.1 0\n",
+		"2 2 off 127.0.0.1 0",
+		"2 2 off 127.0.0.1 0 \n",
+		"2 2 off 127.0.0.1 0\n\n",
+		"2 2 off 127.0.0.1 0\nextra",
+		"2 2 off 127.0.0.1 01\n",
+		"2 18446744073709551616 off 127.0.0.1 0\n",
+	}
 	for _, shell := range []string{"bash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) {
 			script, dir := hookFixture(t, shell)
+			fail := "||"
 			if shell == "fish" {
-				runHookShell(t, shell, fmt.Sprintf(`source %s; or exit 1
-printf 'broken\n' > %s/request
-__lazyclash_sync
-test "$http_proxy" = http://127.0.0.1:17891; or exit 2
-rm %s/request
-__lazyclash_sync
-test "$http_proxy" = http://127.0.0.1:17891; or exit 3
-exit 0`, hookQuote(script), hookQuote(dir), hookQuote(dir)))
-			} else {
-				runHookShell(t, shell, fmt.Sprintf(`. %s || exit 1
-printf 'broken\n' > %s/request
-__lazyclash_sync
-[ "$http_proxy" = http://127.0.0.1:17891 ] || exit 2
-rm %s/request
-__lazyclash_sync
-[ "$http_proxy" = http://127.0.0.1:17891 ] || exit 3
-exit 0`, hookQuote(script), hookQuote(dir), hookQuote(dir)))
+				fail = "; or"
 			}
+			var body strings.Builder
+			fmt.Fprintf(&body, "source %s %s exit 1\n", hookQuote(script), fail)
+			for i, data := range records {
+				if _, err := parseRequest([]byte(data)); err == nil {
+					t.Fatalf("manager accepted malformed request %q", data)
+				}
+				fmt.Fprintf(&body, "printf '%%s' %s > %s/request\n", hookQuote(data), hookQuote(dir))
+				fmt.Fprintf(&body, "__lazyclash_sync\ntest \"$http_proxy\" = http://127.0.0.1:17891 %s exit %d\n", fail, i+2)
+			}
+			fmt.Fprintf(&body, "rm %s/request\n__lazyclash_sync\ntest \"$http_proxy\" = http://127.0.0.1:17891 %s exit 20\nexit 0", hookQuote(dir), fail)
+			runHookShell(t, shell, body.String())
+		})
+	}
+}
+
+func TestHooksNormalizeInheritedBypassSeparators(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			script, _ := hookFixture(t, shell)
+			setup, fail := "export no_proxy=", "||"
+			if shell == "fish" {
+				setup, fail = "set -gx no_proxy ", "; or"
+			}
+			runHookShell(t, shell, fmt.Sprintf(`%s%s
+source %s %s exit 1
+test "$no_proxy" = '-first,second,third,localhost,127.0.0.1,::1' %s exit 2
+test "$NO_PROXY" = "$no_proxy" %s exit 3
+exit 0`, setup, hookQuote("-first\rsecond\nthird, second"), hookQuote(script), fail, fail, fail))
 		})
 	}
 }
