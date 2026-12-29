@@ -4,6 +4,11 @@ __lc_manual_update() {
 }
 __lc_manual_run() {
     local __lc_options=$- __lc_nocase=0
+    if [ -n "${ZSH_VERSION-}" ]; then
+        setopt localoptions
+    elif [ -z "${BASH_VERSION-}" ]; then
+        local -
+    fi
     set +ax
     if [ -n "${BASH_VERSION-}" ] && shopt -q nocasematch 2>/dev/null; then
         shopt -u nocasematch

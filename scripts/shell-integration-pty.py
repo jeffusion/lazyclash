@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import termios
 import time
 
 
@@ -28,6 +29,8 @@ class Shell:
         self.transcript = bytearray()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            # Background test runners may have inherited an ignored SIGINT.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
             argv = {"bash": ["bash", "--noprofile", "--norc", "-i"],
                     "dash": ["dash", "-i"],
                     "zsh": ["zsh", "-f", "-i"],
@@ -153,6 +156,7 @@ def temporary_bash(binary, helper):
             assert not (root/"config"/"lazyclash"/"shell"/"bash.sh").exists()
             for subdir in ("pending", "sessions"):
                 assert not list((root/"cache"/"lazyclash"/"shell"/subdir).iterdir())
+            interrupt_paste(shell, shell.command(action.format("clipboard-auth")))
         finally:
             shell.close()
 
@@ -189,22 +193,54 @@ def redirected_session(first, second, root, script, binary, action):
     action(first, "port")
 
 
-def paste_environment(shell, binary, action):
+def clipboard_command(shell, output):
     # History expansion and bracketed paste are specific to an interactive
     # prompt. A script passed with -c does not exercise these paths.
-    output = action(shell, "clipboard", 17896)
     encoded = re.search(r"LC_CLIPBOARD ([A-Za-z0-9+/=]+)", output)
     assert encoded, "missing environment command"
     command = base64.b64decode(encoded[1], validate=True).decode()
     if b"\x1b[?2004h" in shell.transcript:
         command = "\x1b[200~" + command + "\x1b[201~"
-    shell.command(command)
+    return command
+
+
+def interrupt_paste(shell, output):
+    def wait_for_prompt(expected):
+        start = len(shell.transcript)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            shell.read_for(.05)
+            if re.search(expected, shell.transcript[start:]):
+                return
+        raise AssertionError(f"{shell.name} did not reach {expected!r}")
+
+    shell.command("PS1='LC-READY> '; export HTTP_PROXY=unchanged; set -a")
+    if shell.name == "bash":
+        shell.command("shopt -s nocasematch; trap 'echo LC_TRAP' INT")
+    command = clipboard_command(shell, output)
+    os.write(shell.fd, command.encode() + b"\n")
+    # The paste itself contains the prompt in a quoted printf. Wait for
+    # the actual prompt, which has no closing quote or trailing newline.
+    wait_for_prompt(rb"\(hidden\): \Z")
+    assert not termios.tcgetattr(shell.fd)[3] & termios.ECHO
+    os.write(shell.fd, b"\x03")
+    wait_for_prompt(b"LC-READY> ")
+    shell.command("case $- in *a*) : ;; *) false ;; esac")
+    shell.command('test "$HTTP_PROXY" = unchanged')
+    if shell.name == "bash":
+        shell.command("shopt -q nocasematch && trap -p INT | grep -q LC_TRAP")
+
+
+def paste_environment(shell, binary, action):
+    shell.command(clipboard_command(shell, action(shell, "clipboard", 17896)))
     shell.command('test "$http_proxy" = http://127.0.0.1:17896')
     shell.command('test "$ALL_PROXY" = socks5h://127.0.0.1:17896')
     action(shell, "port", 17897)
     shell.command('test "$http_proxy" = http://127.0.0.1:17896')
     status = shell.command(shlex.quote(str(binary))+" __shell status --json")
     assert '"state":"off"' in status and '"external":true' in status, status
+    if shell.name != "fish":
+        interrupt_paste(shell, action(shell, "clipboard-auth"))
 
 
 def explicit_requests(shell, binary, action):

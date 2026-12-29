@@ -26,6 +26,11 @@ var nuManual string
 //go:embed scripts/manual-auth-read.sh
 var authenticatedInput string
 
+// Ctrl+C must reach the terminal reader without bypassing option cleanup.
+// Zsh and Dash scope options to the function. Bash also needs to restore a
+// shopt flag, so the outer shell catches INT during the read. Only Bash's
+// own trap -p output is replayed, never text read from the terminal.
+//
 //go:embed scripts/manual-auth-posix.sh
 var posixAuthenticatedSetup string
 

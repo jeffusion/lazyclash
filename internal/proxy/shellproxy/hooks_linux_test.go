@@ -64,8 +64,8 @@ func TestShellPTYDriver(t *testing.T) {
 		err = m.PublishBypass(endpoint.Namespace, "corp.test,10.0.0.0/8")
 	case "port":
 		err = m.PublishEndpoint(t.Context(), endpoint)
-	case "clipboard":
-		command := EnvironmentCommand(status.Shell, port, false, "office.test")
+	case "clipboard", "clipboard-auth":
+		command := EnvironmentCommand(status.Shell, port, action == "clipboard-auth", "office.test")
 		fmt.Println("LC_CLIPBOARD", base64.StdEncoding.EncodeToString([]byte(command)))
 	default:
 		t.Fatalf("unknown PTY helper action %q", action)
