@@ -73,6 +73,34 @@ def check_mac_proxy(address, port, origin, reachable):
     assert origin.requests.count("/routed") == previous + int(reachable), "unexpected host traffic at VM origin"
 
 
+def wait_lan_saved(terminal, enabled, *, restart=False):
+    # A settings row can already be visible behind the progress dialog.
+    # Restoring GeoSite and restarting also waits for the service hooks.
+    face = "░░██" if enabled else "██░░"
+
+    def ready():
+        text = terminal.screen.text()
+        return ("Binding address" not in text and "Apply & restart" not in text
+                and "Applying runtime settings" not in text and "[Back to Settings]" not in text
+                and terminal.screen.setting_control("Allow LAN", face))
+
+    def refresh_offered():
+        text = terminal.screen.text()
+        return ("Runtime settings applied" in text and "Could not refresh the dashboard" in text
+                and "Could not publish" not in text and "[Back to Settings]" in text)
+
+    problem = "LAN switch did not reflect the saved state"
+    terminal.wait_until(lambda: ready() or refresh_offered(), problem, timeout=120 if restart else 30)
+    if refresh_offered():
+        # The service already applied the change. Follow the result dialog's
+        # recovery instructions once without resubmitting the edit.
+        terminal.key(b"\r")
+        terminal.wait_absent("[Back to Settings]")
+        terminal.key(b"\x12")  # Ctrl+R
+        terminal.wait_until(ready, problem, timeout=120)
+    terminal.settle()
+
+
 def verify(instance, origin, output):
     runtime = instance.home / "installation/runtime"
     unit = instance.name + ".service"
@@ -140,18 +168,11 @@ def verify(instance, origin, output):
             terminal.settle()
             terminal.click_text("Save")
 
-        def returned(enabled):
-            terminal.wait_absent("Binding address", timeout=30)
-            face = "░░██" if enabled else "██░░"
-            terminal.wait_until(lambda: terminal.screen.setting_control("Allow LAN", face),
-                                "LAN switch did not reflect the saved state", timeout=30)
-            terminal.settle()
-
         toggle(address)
-        returned(True)
+        wait_lan_saved(terminal, True)
         assert check_state(True, address, []) == original_pid
         toggle()
-        returned(False)
+        wait_lan_saved(terminal, False)
         assert check_state(False, address, []) == original_pid
 
         # The running core keeps its rules in memory. On the next edit the real
@@ -169,12 +190,12 @@ def verify(instance, origin, output):
         assert not geo.exists() and lifecycle_events(unit) == initial
         terminal.click_text("Save")
         terminal.click_text("Apply & restart")
-        returned(True)
+        wait_lan_saved(terminal, True, restart=True)
         assert geo.read_bytes() == origin.content["/geosite"]
         restarted_pid = check_state(True, "*", [STOPPED, STARTED])
         assert restarted_pid != original_pid, "confirmed restart kept the original process"
         toggle()
-        returned(False)
+        wait_lan_saved(terminal, False)
         assert check_state(False, "*", [STOPPED, STARTED]) == restarted_pid
         terminal.exit()
     except Exception:

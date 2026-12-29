@@ -46,6 +46,22 @@ class PollingTests(unittest.TestCase):
                 self.assertEqual([c.args[0] for c in terminal.click_text.call_args_list], clicks)
                 terminal.key.assert_not_called()
 
+    def test_start_acknowledges_only_a_completed_running_install(self):
+        leave = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["leave_started_install"]
+        result = "Installation complete  ✓  ● Running  [Import config] ›[View overview]"
+        for screen, should_click in ((result, True), ("● Running", False),
+                                     (result.replace("● Running", "○ Stopped"), False),
+                                     (result.replace("View overview", "Start core"), False)):
+            with self.subTest(screen=screen):
+                terminal = Mock()
+                terminal.screen.text.return_value = screen
+                leave(terminal)
+                if should_click:
+                    terminal.click_text.assert_called_once_with("[View overview]")
+                else:
+                    terminal.click_text.assert_not_called()
+                terminal.key.assert_not_called()
+
     def test_kitty_counts_startup_icons_through_the_first_plot_only(self):
         graphics = runpy.run_path(str(Path(__file__).with_name("graphics-pty.py")))
         end = graphics["FRAME_END"]

@@ -47,6 +47,16 @@ def installed_status(instance):
     return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=120))
 
 
+def leave_started_install(terminal):
+    # Called only after an independent status read confirms an active PID.
+    # A slow dashboard refresh can leave the completed wizard on screen.
+    terminal.settle()
+    text = terminal.screen.text()
+    if ("Installation complete" in text and "● Running" in text
+            and "[View overview]" in text and "Import config" in text):
+        terminal.click_text("[View overview]")
+
+
 def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
     terminal.click_text("Start core")
     terminal.wait("Start port conflict")
@@ -260,6 +270,8 @@ def main():
             else:
                 terminal.key(b"\x1b")
                 terminal.wait("Stopped")
+            if args.mode == "install-local-start":
+                leave_started_install(terminal)
             terminal.wait_absent("Import config")
             terminal.exit()
         elif args.mode == "no-profile":
