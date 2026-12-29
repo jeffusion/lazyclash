@@ -195,7 +195,7 @@ python3 scripts/input-fields-pty.py --scenario website-address --scenario advanc
 
 `settings-pty.py --ports-only` 检查代理端口的分组和对齐、随机选号、开关悬停、停用后的端口保留、键盘焦点及保存。连续点击随机图标时，输入框、下一行和底部按钮应保持原位。测试仅短暂探测本机端口，使用内存后端。
 
-`settings-pty.py --ipv6-only` 模拟运行中的双栈虚拟网卡。在 160×45、80×24、40×24 检查关闭全局 IPv6 时的断连提示、默认返回编辑和明确确认只保存一次。
+`settings-pty.py --ipv6-only` 模拟运行中的双栈虚拟网卡，后端报告修改 IPv6 需要重启。在 160×45、80×24、40×24 检查断连提示、默认返回编辑和明确确认只保存一次。单独修改全局 IPv6 时的热加载由真实内核验收覆盖。
 
 `settings-pty.py --icons-only` 检查默认选择自动且无图形回复时显示基础图标、Nerd Fonts 预览取消与保存、预览和页头的两格间距、侧栏图标位置和菜单名居中、说明图标前的一格间距、说明图标两格都只显示提示且不触发整行设置、切回基础样式，以及切换图标时不发起字形查询。
 
@@ -500,6 +500,8 @@ sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Ro
 
 请分别在有 IPv6 出口和没有 IPv6 出口的专用 VM 上验证。有出口时检查 IPv6 HTTP 经过 TUN。没有出口时，即使其他接口有局域网 IPv6 地址，TUN 也不应分配 IPv6 地址或安装 IPv6 规则。保持全局 IPv6 与 DNS IPv6 开启，使用同时含 IPv6 和 IPv4 地址的域名验证默认请求能回退到 IPv4。切换网络后重启内核，复查网卡、路由和配置热加载。
 
+脚本在用户实例上分别使用显式 `inet6-address: []` 和自动地址，关闭再开启全局 IPv6。检查保存值、控制接口回读、进程身份、路由和 DNS 响应。全局关闭时 AAAA 应答为空。全局开启时，即使 TUN 只接管 IPv4，也应收到测试 DNS 的 AAAA 记录。
+
 ```sh
 ./scripts/service-scopes-e2e.sh "$VM" /absolute/packaged/lazyclash /absolute/vm/mihomo
 ```
@@ -512,6 +514,8 @@ sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Ro
 - 让 GeoSite 写入成功而 GeoIP 写入失败，确认原进程和隧道保留，原库和原分流恢复。在加载正式配置期间改写文件，分别检查写入不同内容时的原进程回滚和写回旧内容时的重启恢复。强制终止管理程序后，检查下次调用可以离线恢复。需重启的场景单独验证就绪失败与中断恢复。
 
 ### 无 systemd 的内置托管
+
+在 `lc-test root` 或专用非 systemd VM 中，可先对编译好的 `internal/service` 测试程序运行 `LAZYCLASH_TEST_BUILTIN_SANDBOX=1 ./service.test -test.run '^Test(UserCoreDropsInheritedCapabilities|SystemCoreSandbox)$' -test.v`，检查用户内核清空继承能力和系统内核的文件隔离。
 
 使用未由 systemd 引导的专用 Linux VM，验证每实例监护、SSH 断开后的运行状态、异常重启、用户与 root 实例并存、TUN 授权及撤权。脚本在回环 SSH 会话中使用一次性账号。先删除该账号加载过的合成 GeoSite 数据库。在 sudo 提示处检查私有候选目录及运行目录，再按 Ctrl+C，确认两个 PID、配置代及权限未变，数据库也没有提前发布。随后使用随机测试密码批准，核对运行目录中的数据库与测试来源一致。密码只通过终端输入，不记录在证据中。
 
