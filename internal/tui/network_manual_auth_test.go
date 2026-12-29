@@ -82,7 +82,7 @@ func TestManualProxyCredentialClipboardRequiresExplicitSelection(t *testing.T) {
 			m.network.Focus, m.network.Reveal = tc.button, true
 			m.layout()
 			hit := findTarget(t, *m, tc.button)
-			if hit.W < 5 || !strings.Contains(ansi.Strip(m.screen), strings.TrimPrefix(tc.button, "terminal.copyCredential")) || reads != 0 {
+			if hit.W < 4 || hit.Tooltip.MessageKey != network.CopyHint(tc.button) || !strings.Contains(ansi.Strip(m.screen), strings.TrimPrefix(tc.button, "terminal.copyCredential")) || reads != 0 {
 				t.Fatal("credential button was not labeled or accessed a secret before activation")
 			}
 			cmd := m.networkKey(special(tea.KeyEnter))
@@ -125,7 +125,7 @@ func TestManualProxyCredentialClipboardRequiresExplicitSelection(t *testing.T) {
 }
 
 func TestManualProxyCredentialClipboardDropsStaleAndCancelledReplies(t *testing.T) {
-	for _, reason := range []string{"port", "auth", "mismatch", "generation", "restart", "same port restart", "list changed", "cancel", "stale job", "error"} {
+	for _, reason := range []string{"port", "format", "auth", "mismatch", "generation", "restart", "same port restart", "list changed", "cancel", "stale job", "error"} {
 		t.Run(reason, func(t *testing.T) {
 			m, b := credentialDialog(t, false, "dash", 80, []string{"desktop"})
 			const secret = "private-error-fixture"
@@ -139,6 +139,8 @@ func TestManualProxyCredentialClipboardDropsStaleAndCancelledReplies(t *testing.
 			switch reason {
 			case "port":
 				m.snapshot.TerminalPort++
+			case "format":
+				m.network.Terminal.CopyFormat = "fish"
 			case "auth":
 				m.snapshot.TerminalAuthRequired = false
 			case "mismatch":
@@ -181,5 +183,34 @@ func TestManualProxyCredentialChooserReturnsToSafeFocusWhenEndpointStops(t *test
 	m.layout()
 	if m.network.Kind != "terminal" || m.network.Focus != "terminal.default" || !m.network.Terminal.DefaultEnabled {
 		t.Fatal("stale picker lost the unsaved editor or its remaining actions")
+	}
+}
+
+func TestTerminalCopyFormatRequiresPrivateCredentialInput(t *testing.T) {
+	m, _ := credentialDialog(t, true, "bash", 120, []string{"desktop", "tablet"})
+	for _, index := range []int{3, 4} {
+		*m, _ = clickTarget(t, *m, network.TerminalFormatID)
+		*m, _ = update(*m, menuMouse(m.menu, index, tea.MouseLeft))
+		if m.network.Focus != network.TerminalFormatID || m.activateNetwork("terminal.copyApply") != nil ||
+			hasAction(m.targets, "terminal.copyApply") || !hasAction(m.targets, credentialHTTP) || !hasAction(m.targets, credentialSOCKS) {
+			t.Fatal("unsupported authenticated format must offer only explicit credential copies")
+		}
+		m.acceptProxyCopy(m.activateNetwork(credentialSOCKS)().(proxyCopyMsg))
+		m.layout()
+		if m.network.Kind != "copyProxy" {
+			t.Fatal("format override was lost when the account picker opened")
+		}
+		m.networkKey(special(tea.KeyEscape))
+		m.layout()
+		if m.network.Kind != "terminal" || m.network.Focus != credentialSOCKS || !m.network.Terminal.Changed() {
+			t.Fatal("cancelling account selection lost the terminal draft")
+		}
+	}
+	*m, _ = clickTarget(t, *m, network.TerminalFormatID)
+	*m, _ = update(*m, menuMouse(m.menu, 1, tea.MouseLeft))
+	cmd := m.activateNetwork("terminal.copyApply")
+	if cmd == nil || cmd() != tea.SetClipboard(shellproxy.EnvironmentCommand("fish", 18081, true))() ||
+		m.activateNetwork(credentialSOCKS) != nil || !m.network.Terminal.Changed() {
+		t.Fatal("returning to Fish did not restore the hidden-input command and preserve the draft")
 	}
 }

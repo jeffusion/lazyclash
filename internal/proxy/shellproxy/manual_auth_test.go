@@ -33,9 +33,12 @@ func TestManualAuthenticatedCommandPTY(t *testing.T) {
 			if err != nil {
 				t.Skip(shell + " unavailable")
 			}
-			apply := EnvironmentCommand(shell, 17891, true, "office.test")
-			again := EnvironmentCommand(shell, 17892, true, "")
-			restore := ManualCloseCommand(shell)
+			apply := EnvironmentCommand(shell, 17891, true)
+			again := EnvironmentCommand(shell, 17892, true)
+			closeCommand := ManualCloseCommand(shell)
+			if strings.Contains(strings.ToUpper(apply+again+closeCommand), "NO_PROXY") {
+				t.Fatal("authenticated copy accessed a bypass variable")
+			}
 			checkInvalid := "test \"$HTTP_PROXY\" = corporate && test \"${all_proxy+x}\" = '' || exit 11"
 			if shell == "fish" {
 				checkInvalid = `test "$HTTP_PROXY" = corporate; and not set -q all_proxy; or exit 11`
@@ -59,7 +62,7 @@ func TestManualAuthenticatedCommandPTY(t *testing.T) {
 				program.WriteString(apply + "\n" +
 					"if $env.HTTP_PROXY != 'http://" + authority + "17891' or $env.all_proxy != 'socks5h://" + authority + "17891' { exit 12 }\n" +
 					"$env.NO_PROXY = 'edited'; hide-env https_proxy\n" + again + "\n" +
-					"if $env.HTTP_PROXY != 'http://" + authority + "17892' { exit 13 }\n" + restore + "\n" +
+					"if $env.HTTP_PROXY != 'http://" + authority + "17892' { exit 13 }\n" + closeCommand + "\n" +
 					"if ($env.HTTP_PROXY? != null) or $env.NO_PROXY != 'edited' or ($env.https_proxy? != null) or ($env.all_proxy? != null) { exit 14 }\n")
 			default:
 				program.WriteString("set -ax\n" + apply + "\nset +ax\n" +
@@ -67,7 +70,7 @@ func TestManualAuthenticatedCommandPTY(t *testing.T) {
 					"NO_PROXY=edited; unset https_proxy\n" + again + "\n" +
 					"test \"$HTTP_PROXY\" = 'http://" + authority + "17892' || exit 13\n")
 				if shell == "dash" {
-					program.WriteString("set -x\n" + restore + "\nset +x\n" +
+					program.WriteString("set -x\n" + closeCommand + "\nset +x\n" +
 						"test \"$NO_PROXY\" = edited && test \"${HTTP_PROXY+x}${https_proxy+x}${all_proxy+x}\" = '' || exit 14\n")
 				}
 			}

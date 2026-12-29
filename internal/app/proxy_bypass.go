@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/nelvko/lazyclash/internal/diag"
@@ -37,14 +36,11 @@ func (s SystemProxyStatus) BypassApplied() bool {
 func terminalBypassPreview(custom string, status shellproxy.Status) BypassPreview {
 	current, hidden := proxy.DisplayBypass(os.Getenv("no_proxy"), os.Getenv("NO_PROXY"))
 	preview := BypassPreview{Custom: custom, Current: current, Inherited: current, Hidden: hidden}
-	var owner string
-	if status.Loaded {
-		owner = status.SessionID
-	} else if shellproxy.ManualShell(status.Shell) {
-		owner = "manual:" + strconv.Itoa(os.Getppid())
-	}
-	if owner != "" {
-		if base, ok := strings.CutPrefix(os.Getenv("LAZYCLASH_SHELL_BYPASS_BASE"), owner+"|"); ok {
+	if shellproxy.ManualShell(status.Shell) {
+		// A manual paste does not merge either list. Keep the observed values in Current.
+		preview.Inherited = ""
+	} else if status.Loaded && status.SessionID != "" {
+		if base, ok := strings.CutPrefix(os.Getenv("LAZYCLASH_SHELL_BYPASS_BASE"), status.SessionID+"|"); ok {
 			var omitted bool
 			preview.Inherited, omitted = proxy.DisplayBypass(base)
 			preview.Hidden = preview.Hidden || omitted

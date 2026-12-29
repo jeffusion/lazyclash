@@ -199,6 +199,7 @@ def clipboard_command(shell, output):
     encoded = re.search(r"LC_CLIPBOARD ([A-Za-z0-9+/=]+)", output)
     assert encoded, "missing environment command"
     command = base64.b64decode(encoded[1], validate=True).decode()
+    assert "NO_PROXY" not in command.upper(), "manual copies must leave bypass rules alone"
     if b"\x1b[?2004h" in shell.transcript:
         command = "\x1b[200~" + command + "\x1b[201~"
     return command
@@ -232,7 +233,13 @@ def interrupt_paste(shell, output):
 
 
 def paste_environment(shell, binary, action):
-    shell.command(clipboard_command(shell, action(shell, "clipboard", 17896)))
+    shell.command("set -gx no_proxy local.test; set -gx NO_PROXY office.test" if shell.name == "fish" else
+                  "export no_proxy=local.test NO_PROXY=office.test")
+    command = clipboard_command(shell, action(shell, "clipboard", 17896))
+    assert len(command.splitlines()) == 6 and "__lc" not in command
+    shell.command(command)
+    shell.command('test "$no_proxy" = local.test')
+    shell.command('test "$NO_PROXY" = office.test')
     shell.command('test "$http_proxy" = http://127.0.0.1:17896')
     shell.command('test "$ALL_PROXY" = socks5h://127.0.0.1:17896')
     action(shell, "port", 17897)

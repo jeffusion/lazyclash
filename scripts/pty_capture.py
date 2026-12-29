@@ -54,9 +54,14 @@ def png(screen, path, font_path, cjk_path, size):
     # Terminals fall back to a symbol font for the one-cell information icon.
     # Menlo has no circled i; its CJK fallback contains the glyph at full width.
     info_font = cjk.font_variant(size=cell_w)
-    # A terminal can fall back to Apple Symbols for locate, paste and copy.
+    # The copy glyph is missing from common monospace fonts. Use the
+    # platform symbol fallback, including Debian's fonts-symbola layout.
     symbols_path = Path("/System/Library/Fonts/Apple Symbols.ttf")
-    symbols = ImageFont.truetype(str(symbols_path), cell_w + 2) if symbols_path.is_file() else None
+    symbol_size = cell_w + 2
+    if not symbols_path.is_file():
+        symbols_path = font_path.parent.parent / "ancient-scripts/Symbola_hint.ttf"
+        symbol_size = cell_w
+    symbols = ImageFont.truetype(str(symbols_path), symbol_size) if symbols_path.is_file() else None
     image = Image.new("RGB", (screen.columns * cell_w, screen.rows * cell_h), DEFAULT_STYLE[1])
     draw = ImageDraw.Draw(image)
     for y, row in enumerate(screen.cells):

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
+	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
@@ -281,6 +282,13 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 		}
 	case "terminal.updateIntegration":
 		return m.updateTerminalIntegration()
+	case network.TerminalFormatID:
+		if m.canChooseTerminalFormat() && !m.menu.IsOpen() {
+			if anchor, ok := layout.Find(m.targets, id); ok {
+				m.hover, p.Focus, p.Reveal = "", id, true
+				m.terminalEnvironment().FormatSelect(m.icons()).Show(&m.menu, anchor)
+			}
+		}
 	case "terminal.default":
 		if p.Open && p.Kind == "terminal" && p.Step == "edit" && m.navigationOptions().networkView().HasAutomaticTerminal() {
 			p.Terminal.DefaultEnabled = !p.Terminal.DefaultEnabled

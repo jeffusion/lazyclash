@@ -74,9 +74,9 @@ func CopyHint(id string) string {
 
 // Reject late clipboard results when navigation, the owner, or its port changed.
 type CopyTarget struct {
-	Action, Page, Dialog, Shell string
-	Source                      corestatus.ListSource
-	Port                        int
+	Action, Page, Dialog, Shell, Format string
+	Source                              corestatus.ListSource
+	Port                                int
 }
 
 const CopyAccountPrefix = "ports.copyUser."

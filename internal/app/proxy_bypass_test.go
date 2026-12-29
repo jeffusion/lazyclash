@@ -79,3 +79,14 @@ func TestSystemBypassAppliedRequiresMatchingReadback(t *testing.T) {
 		}
 	}
 }
+
+func TestManualBypassPreviewSeparatesCurrentFromIntegrationRules(t *testing.T) {
+	t.Setenv("no_proxy", "old.test")
+	t.Setenv("NO_PROXY", "inherited.test")
+	for _, shell := range []string{"dash", "nu"} {
+		p := terminalBypassPreview("office.test", shellproxy.Status{Shell: shell})
+		if p.Current != "old.test,inherited.test" || p.Inherited != "" || p.Effective(proxy.TerminalBypass, p.Custom) != "localhost,127.0.0.1,::1,office.test" {
+			t.Errorf("%s: wrong manual preview: %+v", shell, p)
+		}
+	}
+}

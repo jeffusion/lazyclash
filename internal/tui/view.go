@@ -348,6 +348,10 @@ func (m *Model) renderOverlay(base string, o *dashboardOptions) {
 	switch m.contentLayer() {
 	case layerNetwork:
 		m.screen, m.targets = m.renderNetwork(base)
+		if m.menu.IsOpen() {
+			m.reanchorMenu(m.targets)
+			m.screen = m.renderMenu(m.screen, m.modalHeight())
+		}
 	case layerWizard:
 		m.screen, m.targets = m.renderWizard(base)
 	case layerMirrorGuide:

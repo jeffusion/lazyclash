@@ -2,154 +2,148 @@ package shellproxy
 
 import (
 	_ "embed"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/nelvko/lazyclash/internal/proxy"
 )
 
-//go:embed scripts/manual-posix.sh
-var posixManual string
-
-//go:embed scripts/manual-posix-run.sh
-var posixRun string
-
-//go:embed scripts/manual-dash.sh
-var dashManual string
-
-//go:embed scripts/manual.fish
-var fishManual string
-
-//go:embed scripts/manual.nu
-var nuManual string
+// Only authenticated commands need code in the receiving shell to read a
+// credential without putting it in the command, shell history or a trace.
 
 //go:embed scripts/manual-auth-read.sh
 var authenticatedInput string
 
-// Ctrl+C must reach the terminal reader without bypassing option cleanup.
-// Zsh and Dash scope options to the function. Bash also needs to restore a
-// shopt flag, so the outer shell catches INT during the read. Only Bash's
-// own trap -p output is replayed, never text read from the terminal.
-//
 //go:embed scripts/manual-auth-posix.sh
-var posixAuthenticatedSetup string
+var posixAuthenticated string
 
 //go:embed scripts/manual-auth.fish
-var fishAuthenticatedSetup string
+var fishAuthenticated string
 
 //go:embed scripts/manual-auth.nu
-var nuAuthenticatedSetup string
+var nuAuthenticated string
 
 func ManualShell(shell string) bool { return shell == "dash" || shell == "nu" }
 
-func SupportsEnvironmentCommand(shell string) bool {
-	return installerShell(shell) || ManualShell(shell)
+func SupportsEnvironmentCommand(format string, authenticated bool) bool {
+	return installerShell(format) || ManualShell(format) || !authenticated && (format == "powershell" || format == "cmd")
 }
 
-// ManualCloseCommand clears addresses even without a snapshot or live core.
-// Only shells without prompt integration keep a manual bypass snapshot.
-func ManualCloseCommand(shell string) string {
-	var script string
-	switch shell {
-	case "dash":
-		script = dashManual
+// ManualCloseCommand is for the chosen paste destination. The dialog decides
+// whether to offer it based on the actual shell, independently of this format.
+func ManualCloseCommand(format string) string {
+	const names = "http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY"
+	switch format {
+	case "bash", "zsh", "dash":
+		return "unset " + names
+	case "fish":
+		// Erasing a global must not expose a universal proxy or change it
+		// for other sessions.
+		return `begin
+    set -l name
+    for name in ` + names + `
+        if set -qUx $name
+            set -gx $name ""
+        else if set -qU $name
+            set -gu $name ""
+        else if set -qg $name
+            set -eg $name
+        end
+    end
+end`
 	case "nu":
-		script = nuManual
+		return "hide-env --ignore-errors " + names
+	case "powershell":
+		return `$env:http_proxy = $null
+$env:https_proxy = $null
+$env:all_proxy = $null
+$env:HTTP_PROXY = $null
+$env:HTTPS_PROXY = $null
+$env:ALL_PROXY = $null`
+	case "cmd":
+		return `set "HTTP_PROXY="
+set "HTTPS_PROXY="
+set "ALL_PROXY="`
 	default:
 		return ""
 	}
-	_, close, _ := strings.Cut(script, "\n# CLOSE\n")
-	if shell == "dash" {
-		return posixCommand(close)
-	}
-	return strings.TrimSpace(close)
 }
 
-func posixCommand(body string) string {
-	return strings.TrimSpace(strings.Replace(posixRun, "@UPDATE@", strings.TrimRight(body, "\n"), 1))
-}
-
-// EnvironmentCommand is evaluated in the receiving shell. Never substitute
-// the sender's environment or account into the clipboard text.
-func EnvironmentCommand(shell string, port int, authenticated bool, bypass string) string {
-	if !SupportsEnvironmentCommand(shell) || port < 1 || port > 65535 {
+// EnvironmentCommand only writes proxy addresses. A paste must not read,
+// replace or export either of the destination's bypass variables.
+func EnvironmentCommand(format string, port int, authenticated bool) string {
+	if !SupportsEnvironmentCommand(format, authenticated) || port < 1 || port > 65535 {
 		return ""
-	}
-	custom, err := proxy.NormalizeBypass(proxy.TerminalBypass, bypass)
-	if err != nil {
-		return ""
-	}
-	apply := posixManual
-	nonspace := "[![:space:]]"
-	setup := "    __lc_http=http://127.0.0.1:@PORT@"
-	auth := posixAuthenticatedSetup
-	original := `    remaining="${no_proxy-},${NO_PROXY-}"`
-	export := `    export no_proxy="$bypass" NO_PROXY="$bypass"`
-	var attributes string
-	switch shell {
-	case "bash":
-		attributes = `    local name decl
-    for name in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
-        decl=$(declare -p "$name" 2>/dev/null || { printf -v "$name" '%s' '' && declare -p "$name"; } 2>/dev/null) || decl=''
-        case $decl in 'declare -- '*|'declare -x '*) ;; *) printf 'Cannot update %s\n' "$name" >&2; return 1 ;; esac
-    done`
-	case "zsh":
-		// History expansion runs before the pasted function can set options.
-		nonspace = "[^[:space:]]"
-		attributes = `    emulate -L zsh
-    local name
-    for name in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
-        case ${parameters[$name]-scalar} in scalar|scalar-export) ;; *) printf 'Cannot update %s\n' "$name" >&2; return 1 ;; esac
-    done`
-	case "dash":
-		save, _, _ := strings.Cut(dashManual, "\n# CLOSE\n")
-		original, export, _ = strings.Cut(save, "\n# EXPORT\n")
-	case "fish":
-		apply, auth = fishManual, fishAuthenticatedSetup
-		setup = "    set -l http_url 'http://127.0.0.1:@PORT@'"
-	case "nu":
-		apply, _, _ = strings.Cut(nuManual, "\n# CLOSE\n")
-		auth = nuAuthenticatedSetup
-		setup = "    let http_url = 'http://127.0.0.1:@PORT@'"
 	}
 	if authenticated {
-		// RFC 3986 userinfo, with complete percent encodings and a password.
-		const userChar = "([A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})"
-		const passChar = "([A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})"
-		const pattern = "^http://" + userChar + "+:" + passChar + "+@127[.]0[.]0[.]1:@PORT@$"
-		quoted := integrationQuote(pattern, shell)
-		if shell == "nu" {
-			quoted = "r#'" + pattern + "'#"
-		}
-		// Fish can display a read -s prompt before disabling terminal echo.
-		// Use the same guarded terminal read as the POSIX shells.
-		reader := strings.TrimSpace(authenticatedInput)
-		if shell == "fish" {
-			reader = integrationQuote(reader, shell)
-		} else {
-			reader = "        " + strings.ReplaceAll(reader, "\n", "\n        ")
-		}
-		setup = strings.NewReplacer("@AUTH_PATTERN@", quoted, "@AUTH_READ@", reader).Replace(auth)
+		return authenticatedCommand(format, port)
 	}
-	rules := proxy.MergeBypass(proxy.Bypass, custom)
-	switch shell {
+	address := proxy.Host + ":" + strconv.Itoa(port)
+	switch format {
 	case "bash", "zsh", "dash":
-		apply = posixCommand(apply)
-		// Linux canonical input truncates lines at 4096 bytes (notably
-		// in Dash). A backslash-newline inside the double quotes vanishes
-		// during parsing. Leave room for the assignment and its suffix.
-		const width = 2048
-		for i := len(rules) - width; i > 0; i -= width {
-			rules = rules[:i] + "\\\n" + rules[i:]
-		}
+		return fmt.Sprintf(`export http_proxy="http://%[1]s"
+export https_proxy="$http_proxy"
+export all_proxy="socks5h://%[1]s"
+export HTTP_PROXY="$http_proxy"
+export HTTPS_PROXY="$https_proxy"
+export ALL_PROXY="$all_proxy"`, address)
+	case "fish":
+		return fmt.Sprintf(`set -gx http_proxy "http://%[1]s"
+set -gx https_proxy "$http_proxy"
+set -gx all_proxy "socks5h://%[1]s"
+set -gx HTTP_PROXY "$http_proxy"
+set -gx HTTPS_PROXY "$https_proxy"
+set -gx ALL_PROXY "$all_proxy"`, address)
+	case "nu":
+		// Set both spellings in one record even if only one existed before.
+		return fmt.Sprintf(`load-env {
+  http_proxy: "http://%[1]s"
+  https_proxy: "http://%[1]s"
+  all_proxy: "socks5h://%[1]s"
+  HTTP_PROXY: "http://%[1]s"
+  HTTPS_PROXY: "http://%[1]s"
+  ALL_PROXY: "socks5h://%[1]s"
+}`, address)
+	case "powershell":
+		return fmt.Sprintf(`$env:http_proxy = "http://%[1]s"
+$env:https_proxy = $env:http_proxy
+$env:all_proxy = "socks5h://%[1]s"
+$env:HTTP_PROXY = $env:http_proxy
+$env:HTTPS_PROXY = $env:https_proxy
+$env:ALL_PROXY = $env:all_proxy`, address)
+	case "cmd":
+		// Environment names in cmd.exe are case-insensitive.
+		return fmt.Sprintf(`set "HTTP_PROXY=http://%[1]s"
+set "HTTPS_PROXY=http://%[1]s"
+set "ALL_PROXY=socks5h://%[1]s"`, address)
+	default:
+		return ""
 	}
-	apply = strings.NewReplacer(
-		"@PROXY_SETUP@", strings.TrimRight(setup, "\n"),
-		"@BYPASS@", rules,
-		"@BYPASS_ORIGINAL@", original,
-		"@BYPASS_EXPORT@", export,
-		"@NONSPACE@", nonspace,
-		"@ATTRIBUTES@", attributes,
-	).Replace(apply)
-	return strings.TrimSpace(strings.ReplaceAll(apply, "@PORT@", strconv.Itoa(port)))
+}
+
+func authenticatedCommand(format string, port int) string {
+	// RFC 3986 userinfo, with complete percent encodings and a password.
+	const userChar = "([A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})"
+	const passChar = "([A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})"
+	const pattern = "^http://" + userChar + "+:" + passChar + "+@127[.]0[.]0[.]1:@PORT@$"
+	quoted := integrationQuote(pattern, format)
+	reader := strings.TrimSpace(authenticatedInput)
+	var script string
+	switch format {
+	case "bash", "zsh", "dash":
+		script = posixAuthenticated
+		reader = "        " + strings.ReplaceAll(reader, "\n", "\n        ")
+	case "fish":
+		// Fish can display a read -s prompt before disabling terminal echo.
+		script = fishAuthenticated
+		reader = integrationQuote(reader, format)
+	case "nu":
+		script = nuAuthenticated
+		quoted = "r#'" + pattern + "'#"
+	default:
+		return ""
+	}
+	command := strings.NewReplacer("@AUTH_PATTERN@", quoted, "@AUTH_READ@", reader).Replace(script)
+	return strings.TrimSpace(strings.ReplaceAll(command, "@PORT@", strconv.Itoa(port)))
 }

@@ -1588,9 +1588,12 @@ def open_terminal_settings(terminal, words, *, manual=False):
     terminal.settle()
 
 
-def clipboard_command(terminal, words):
+def clipboard_command(terminal, words, point=None):
     offset = len(terminal.raw)
-    terminal.key(b"\r")
+    if point is None:
+        terminal.key(b"\r")
+    else:
+        terminal.click(*point)
     terminal.wait(words["notification.copyRequested"])
     pattern = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\\\)")
     terminal.wait_until(lambda: pattern.search(terminal.raw, offset), "missing clipboard payload")
@@ -1609,19 +1612,26 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
-        terminal.wait(words["network.manualConfig.apply"])
+        label = words["network.manualConfig.variables" if width > 40 else "network.manualConfig.variablesShort"]
+        terminal.wait(label)
         text = terminal_dialog_text(terminal, words, profile)
-        assert "Bash" in text and text.count("127.0.0.1:17897") == 1, text
+        assert text.count("Bash") == 2 and text.count("127.0.0.1:17897") == 1, text
+        assert any(label in line and re.search("Bash.*⧉", line) for line in text.splitlines()), text
         labels = (words["network.terminalConfig.shell"], words["network.terminalConfig.state"],
                   words["network.manualConfig.address"])
         rows = [y for y, line in enumerate(text.splitlines()) if any(label in line for label in labels)]
         step = 1 if height == 16 else 2
         assert len(rows) == 3 and rows[1] - rows[0] == rows[2] - rows[1] == step, text
         assert words["network.terminalConfig.default"] in text and help_text[:16] not in text
-        assert words["network.manualConfig.close"] not in text and "socks5h://" not in text
+        assert words["network.manualConfig.closeCommand"] not in text and "socks5h://" not in text
         preview.capture(terminal, output, f"terminal-settings-{width}x{height}", args)
     terminal.resize(120, 32)
     terminal.settle()
+    terminal.key(b"\x1bOP")
+    terminal.wait(words["network.manualConfig.applyHelp"][:14])
+    preview.capture(terminal, output, "copy-help-120x32", args)
+    terminal.key(b"\x1b")
+    terminal.wait_absent(words["network.manualConfig.applyHelp"][:14])
     terminal.key(b"\t\x1bOP")
     terminal.wait(help_text[:16])
     preview.capture(terminal, output, "default-help-120x32", args)
@@ -1629,7 +1639,31 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     terminal.wait_absent(help_text[:16])
     terminal.key(b"\x1b[Z")
     command = clipboard_command(terminal, words)
-    assert b"127.0.0.1:17897" in command and b"socks5h://" in command and b"NO_PROXY" in command
+    assert len(command.splitlines()) == 6 and command.startswith(b'export http_proxy="http://127.0.0.1:17897"')
+    assert b'export ALL_PROXY="$all_proxy"' in command and b"NO_PROXY" not in command.upper()
+    terminal.wait_absent(words["notification.copyRequested"])
+    offset = len(terminal.raw)
+    terminal.key(b"\x1b[Z\r")
+    terminal.wait("PowerShell")
+    terminal.settle()
+    preview.capture(terminal, output, "copy-format-120x32", args)
+    terminal.key(b"\x1b")
+    terminal.wait_absent("PowerShell")
+    # A click changes only the command syntax. The detected shell and
+    # selected preference keep their original values.
+    terminal.click(*max(text_points(terminal, "Bash"), key=lambda point: point[1]))
+    terminal.wait("PowerShell")
+    terminal.click_text("Fish")
+    terminal.wait_absent("PowerShell")
+    terminal.settle()
+    text = terminal_dialog_text(terminal, words, profile)
+    assert "Bash" in text and "Fish" in text and "⧉" in text, text
+    assert b"\x1b]52;" not in terminal.raw[offset:]
+    preview.capture(terminal, output, "copy-fish-120x32", args)
+    row = terminal.screen.require_text("Fish")[1]
+    copy = next(point for point in text_points(terminal, "⧉") if point[1] == row)
+    command = clipboard_command(terminal, words, copy)
+    assert command.startswith(b"set -gx http_proxy ") and b"NO_PROXY" not in command.upper()
     terminal.key(b"\x1b")
     terminal.exit()
     calls = json.loads(report.read_text())
@@ -1651,7 +1685,7 @@ def exercise_manual_credentials(preview, terminal, output, words, profile, args)
         preview.capture(terminal, output, f"manual-addresses-{width}x{height}", args)
         if width == 160:
             command = clipboard_command(terminal, words)
-            assert b"pty-fixture" not in command and b"127.0.0.1" in command
+            assert b"pty-fixture" not in command and b"127.0.0.1" in command and b"NO_PROXY" not in command.upper()
             terminal.wait_absent(receipt)
             terminal.key(b"\t")  # The picker will return to this action after each copy.
         terminal.key(b"\r")
@@ -1775,7 +1809,7 @@ def exercise_temporary_bash(preview, terminal, output, words, report, args):
     terminal.wait(words["terminal.useNow"])
     terminal.key(b"\t\r")
     terminal.wait_absent(words["terminal.temporaryTitle"])
-    assert words["network.manualConfig.apply"] not in terminal.screen.text()
+    assert words["network.manualConfig.variables"] not in terminal.screen.text()
     terminal.key(b"\r")
     for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
@@ -1795,7 +1829,7 @@ def exercise_manual_commands(preview, terminal, output, words, args):
     check_terminal_hint(preview, terminal, output, words, args, "manual")
     open_terminal_settings(terminal, words, manual=True)
     terminal.wait(words["network.manualConfig.setup"])
-    terminal.wait(words["network.manualConfig.close"])
+    terminal.wait(words["network.manualConfig.closeCommand"])
     for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
@@ -1804,12 +1838,12 @@ def exercise_manual_commands(preview, terminal, output, words, args):
         assert words["profiles.close"] in text and "127.0.0.1:17897" in text
         preview.capture(terminal, output, f"manual-{width}x{height}", args)
     apply = clipboard_command(terminal, words)
-    assert b"127.0.0.1:17897" in apply and b"NO_PROXY" in apply
+    assert b"127.0.0.1:17897" in apply and b"NO_PROXY" not in apply.upper() and b"ALL_PROXY" in apply
     terminal.key(b"\t")
     close = clipboard_command(terminal, words)
-    assert b"HTTP_PROXY" in close and b"all_proxy" in close and b"127.0.0.1:17897" not in close
+    assert b"HTTP_PROXY" in close and b"all_proxy" in close and b"127.0.0.1:17897" not in close and b"NO_PROXY" not in close.upper()
     terminal.key(b"\x1b")
-    terminal.wait_absent(words["network.manualConfig.close"])
+    terminal.wait_absent(words["network.manualConfig.closeCommand"])
     terminal.wait("Enter " + words["network.terminalConfig.title"])
     terminal.exit()
     print("PASS manual environment and close clipboard commands at 120x32, 80x24 and 40x16", flush=True)

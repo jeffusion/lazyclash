@@ -35,6 +35,7 @@ func (p *Model) ReconcileFocus(doc modal.Document, buttons []modal.Action) bool 
 
 type TerminalDraft struct {
 	OriginalDefault, DefaultEnabled bool
+	CopyFormat                      string // Local to this dialog. Only the default preference is saved.
 }
 
 func (t TerminalDraft) Changed() bool {

@@ -1,7 +1,6 @@
 package shellproxy
 
 import (
-	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
@@ -42,64 +41,72 @@ func runEnvironmentScript(t *testing.T, shell, script string, initial ...string)
 	return env
 }
 
-func TestEnvironmentCommandsMergeInTargetAndExportBothCases(t *testing.T) {
+func TestManualPasteUpdatesAddressesAndLeavesBypassAlone(t *testing.T) {
 	for _, shell := range commandShells {
 		t.Run(shell, func(t *testing.T) {
 			t.Setenv("NO_PROXY", "sender.invalid")
-			apply := EnvironmentCommand(shell, 17891, false, "office.test,10.0.0.0/8")
-			if apply == "" || strings.Contains(apply, "sender.invalid") || strings.Contains(apply, "__shell") {
-				t.Fatal("missing or sender-dependent command")
+			apply := EnvironmentCommand(shell, 17891, false)
+			if apply == "" || strings.Contains(apply, "sender.invalid") || strings.Contains(apply, "__lc") || strings.Contains(apply, "LAZYCLASH") {
+				t.Fatal("missing command, helper code or sender-dependent command")
 			}
-			base := `intranet, localhost, 'quoted', $(false), $value`
-			env := runEnvironmentScript(t, shell, apply, "http_proxy=external", "ALL_PROXY=old", "no_proxy="+base, "NO_PROXY=other,intranet")
+			env := runEnvironmentScript(t, shell, apply+"\n"+apply, "http_proxy=external", "ALL_PROXY=old", "no_proxy=*,old", "NO_PROXY=other")
 			for name, expected := range map[string]string{
 				"http_proxy": "http://127.0.0.1:17891", "https_proxy": "http://127.0.0.1:17891",
 				"all_proxy": "socks5h://127.0.0.1:17891",
-				"no_proxy":  `intranet,localhost,'quoted',$(false),$value,other,127.0.0.1,::1,office.test,10.0.0.0/8`,
 			} {
 				if env[name] != expected || env[strings.ToUpper(name)] != expected {
 					t.Errorf("%s=%q, upper=%q, want %q", name, env[name], env[strings.ToUpper(name)], expected)
 				}
 			}
-			if _, ok := env[SessionVariable]; ok || !ManualShell(shell) && env["LAZYCLASH_SHELL_BYPASS_BASE"] != "" {
-				t.Fatal("manual paste enrolled a hook")
+			if env["no_proxy"] != "*,old" || env["NO_PROXY"] != "other" {
+				t.Fatal("paste changed an existing bypass list")
 			}
-			wild := runEnvironmentScript(t, shell, apply, "NO_PROXY=example.test,*,local")
-			if wild["no_proxy"] != "*" || wild["NO_PROXY"] != "*" {
-				t.Fatal("wildcard not collapsed")
-			}
-			if EnvironmentCommand(shell, 17891, false, "'$(false)'") != "" {
-				t.Fatal("invalid custom rule accepted")
+			clean := runEnvironmentScript(t, shell, apply)
+			for _, name := range []string{"no_proxy", "NO_PROXY", SessionVariable, "LAZYCLASH_SHELL_BYPASS_BASE"} {
+				if _, present := clean[name]; present {
+					t.Fatalf("paste introduced %s", name)
+				}
 			}
 		})
 	}
 }
 
-func TestBashManualBypassMatchesHookWithNoCaseMatch(t *testing.T) {
-	script := "set -eu\nshopt -s nocasematch\n" + EnvironmentCommand("bash", 17891, false, "example.test") +
-		"\nshopt -q nocasematch"
-	env := runEnvironmentScript(t, "bash", script, "no_proxy=Example.test")
-	want := "Example.test,localhost,127.0.0.1,::1,example.test"
-	if env["no_proxy"] != want || env["NO_PROXY"] != want {
-		t.Fatal("nocasematch changed bypass merging")
+func TestEnvironmentCommandPlainFormats(t *testing.T) {
+	for shell, syntax := range map[string]struct {
+		head, ref string
+		lines     int
+	}{
+		"bash":       {"export http_proxy=", `export ALL_PROXY="$all_proxy"`, 6},
+		"zsh":        {"export http_proxy=", `export ALL_PROXY="$all_proxy"`, 6},
+		"dash":       {"export http_proxy=", `export ALL_PROXY="$all_proxy"`, 6},
+		"fish":       {"set -gx http_proxy ", `set -gx ALL_PROXY "$all_proxy"`, 6},
+		"nu":         {"load-env {", `ALL_PROXY: "socks5h://127.0.0.1:7891"`, 8},
+		"powershell": {"$env:http_proxy = ", "$env:ALL_PROXY = $env:all_proxy", 6},
+		"cmd":        {`set "HTTP_PROXY=`, `set "ALL_PROXY=socks5h://127.0.0.1:7891"`, 3},
+	} {
+		got := EnvironmentCommand(shell, 7891, false)
+		if strings.Count(got, "\n")+1 != syntax.lines || !strings.HasPrefix(got, syntax.head) || !strings.Contains(got, syntax.ref) ||
+			!strings.Contains(got, "socks5h://127.0.0.1:7891") || !strings.Contains(got, "http://127.0.0.1:7891") {
+			t.Errorf("%s: unexpected command %q", shell, got)
+		}
+		if strings.Contains(strings.ToUpper(got+ManualCloseCommand(shell)), "NO_PROXY") {
+			t.Errorf("%s included bypass variables", shell)
+		}
 	}
 }
 
-func TestBashManualRefusesUnassignedInteger(t *testing.T) {
-	script := "declare -i ALL_PROXY\n" + EnvironmentCommand("bash", 17891, false, "")
+func TestBashAuthenticatedCommandRefusesUnassignedInteger(t *testing.T) {
+	script := "declare -i ALL_PROXY\n" + EnvironmentCommand("bash", 17891, true)
 	env := runEnvironmentScript(t, "bash", script, "http_proxy=original")
 	if env["http_proxy"] != "original" || env["HTTP_PROXY"] != "" {
 		t.Fatal("unassigned integer caused a partial update")
 	}
 }
 
-func TestManualReadOnlyPreflightKeepsShellOptionsAndEnvironment(t *testing.T) {
+func TestAuthenticatedReadOnlyPreflightKeepsShellOptionsAndEnvironment(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "dash"} {
 		t.Run(shell, func(t *testing.T) {
-			script := "readonly HTTP_PROXY\nset -ea\n" + EnvironmentCommand(shell, 17891, false, "")
-			if shell == "dash" {
-				script += "\n" + ManualCloseCommand(shell)
-			}
+			script := "readonly HTTP_PROXY\nset -ea\n" + EnvironmentCommand(shell, 17891, true)
 			script += "\ncheck_export=kept\ncase $- in *e*) ;; *) exit 1 ;; esac"
 			env := runEnvironmentScript(t, shell, script, "HTTP_PROXY=external", "no_proxy=original")
 			if env["check_export"] != "kept" || env["HTTP_PROXY"] != "external" ||
@@ -110,53 +117,31 @@ func TestManualReadOnlyPreflightKeepsShellOptionsAndEnvironment(t *testing.T) {
 	}
 }
 
-func TestLongBypassFitsCanonicalTerminalLines(t *testing.T) {
-	var rules []string
-	for i := range 950 {
-		rules = append(rules, fmt.Sprintf("domain-%04d.test", i))
-	}
-	list := strings.Join(rules, ",")
-	for _, shell := range []string{"bash", "zsh", "dash"} {
+func TestManualCloseClearsOnlyAddresses(t *testing.T) {
+	for _, shell := range commandShells {
 		t.Run(shell, func(t *testing.T) {
-			apply := EnvironmentCommand(shell, 17891, false, list)
-			for line := range strings.SplitSeq(apply, "\n") {
-				if len(line) >= 4096 {
-					t.Fatalf("a %d-byte input line would be truncated", len(line))
-				}
-			}
-			env := runEnvironmentScript(t, shell, apply, "no_proxy=target.test")
-			want := "target.test,localhost,127.0.0.1,::1," + list
-			if env["no_proxy"] != want || env["NO_PROXY"] != want {
-				t.Fatal("long bypass list was changed by line wrapping")
-			}
-		})
-	}
-}
-
-func TestManualCloseClearsEvenUnmanagedAndPreservesLaterBypassEdits(t *testing.T) {
-	for _, shell := range []string{"dash", "nu"} {
-		t.Run(shell, func(t *testing.T) {
-			apply := EnvironmentCommand(shell, 17891, false, "office.test")
-			again := EnvironmentCommand(shell, 17892, false, "")
-			close := ManualCloseCommand(shell)
+			apply := EnvironmentCommand(shell, 17891, false)
+			closeCommand := ManualCloseCommand(shell)
 			edit := "export HTTP_PROXY=external NO_PROXY=edited; unset https_proxy"
-			reset := "export http_proxy=external"
 			if shell == "nu" {
 				edit = "$env.HTTP_PROXY = 'external'; $env.NO_PROXY = 'edited'; hide-env https_proxy"
-				reset = "$env.http_proxy = 'external'"
+			} else if shell == "fish" {
+				edit = "set -gx HTTP_PROXY external; set -gx NO_PROXY edited; set -eg https_proxy"
 			}
-			for _, script := range []string{close, apply + "\n" + edit + "\n" + close, strings.Join([]string{apply, edit, again, close, reset, close}, "\n")} {
+			for _, applied := range []bool{false, true} {
+				script := closeCommand + "\n" + closeCommand
+				lower, upper := "office, localhost", "old"
+				if applied {
+					script = apply + "\n" + edit + "\n" + script
+					upper = "edited"
+				}
 				env := runEnvironmentScript(t, shell, script, "http_proxy=private", "HTTPS_PROXY=corporate", "no_proxy=office, localhost", "NO_PROXY=old")
 				for _, k := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "LAZYCLASH_SHELL_BYPASS_BASE"} {
 					if _, ok := env[k]; ok {
 						t.Errorf("manual close left %s", k)
 					}
 				}
-				want := "edited"
-				if script == close {
-					want = "old"
-				}
-				if env["no_proxy"] != "office, localhost" || env["NO_PROXY"] != want {
+				if env["no_proxy"] != lower || env["NO_PROXY"] != upper {
 					t.Errorf("bypass changed to %q %q", env["no_proxy"], env["NO_PROXY"])
 				}
 			}
@@ -164,39 +149,52 @@ func TestManualCloseClearsEvenUnmanagedAndPreservesLaterBypassEdits(t *testing.T
 	}
 }
 
-func TestDashManualRestoresUnassignedExport(t *testing.T) {
-	script := "set -eu\nexport no_proxy\n" + EnvironmentCommand("dash", 17891, false, "") +
-		"\n" + ManualCloseCommand("dash") + "\n" + `test -z "${no_proxy+x}${NO_PROXY+x}"
-no_proxy=lower NO_PROXY=upper`
-	env := runEnvironmentScript(t, "dash", script)
-	if _, present := env["NO_PROXY"]; present || env["no_proxy"] != "lower" {
-		t.Fatal("lost export attributes on unset bypass variables")
+func TestManualCloseMasksFishUniversal(t *testing.T) {
+	closeCommand := ManualCloseCommand("fish")
+	script := "set -gx name keep; set -Ux http_proxy universal; set -U HTTPS_PROXY hidden\n" +
+		EnvironmentCommand("fish", 17891, false) + "\n" + closeCommand + `
+test "$name" = keep; or exit 9
+set -eg name
+` + closeCommand + `
+not set -q name; or exit 10
+test -z "$http_proxy"; and test -z "$HTTPS_PROXY"; or exit 11
+set -eg http_proxy HTTPS_PROXY
+test "$http_proxy" = universal; and test "$HTTPS_PROXY" = hidden; or exit 12`
+	// --no-config also disables universal variables on Fish 3.6.
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skip("fish unavailable")
+	}
+	cmd := exec.Command(fish, "-c", script)
+	cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "TERM=xterm"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
 
-func TestDashManualBypassRestoresExistenceAndExport(t *testing.T) {
-	script := "set -eu\nno_proxy='intranet, localhost'\nexport NO_PROXY=''\n" + EnvironmentCommand("dash", 17891, false, "") +
-		"\n" + ManualCloseCommand("dash") + "\n" + `test "$no_proxy" = 'intranet, localhost'`
-	env := runEnvironmentScript(t, "dash", script)
-	if _, ok := env["no_proxy"]; ok {
-		t.Fatal("unexported list was exported")
-	}
-	if value, ok := env["NO_PROXY"]; !ok || value != "" {
-		t.Fatal("exported empty list was lost")
+func TestWindowsEnvironmentCommands(t *testing.T) {
+	for _, shell := range []string{"powershell", "cmd"} {
+		if EnvironmentCommand(shell, 17891, true) != "" {
+			t.Errorf("%s offered an unsupported authenticated command", shell)
+		}
+		closeCommand := ManualCloseCommand(shell)
+		if !strings.Contains(closeCommand, "HTTP_PROXY") || !strings.Contains(closeCommand, "ALL_PROXY") || strings.Contains(strings.ToUpper(closeCommand), "NO_PROXY") {
+			t.Errorf("bad %s close command %q", shell, closeCommand)
+		}
 	}
 }
 
 func TestEnvironmentCommandUnavailable(t *testing.T) {
-	if EnvironmentCommand("other", 17891, false, "") != "" || ManualCloseCommand("other") != "" {
+	if EnvironmentCommand("other", 17891, false) != "" || ManualCloseCommand("other") != "" {
 		t.Fatal("emitted a command for an unknown shell")
 	}
 	for _, shell := range commandShells {
-		if (ManualCloseCommand(shell) != "") != ManualShell(shell) {
+		if ManualCloseCommand(shell) == "" {
 			t.Fatalf("invalid manual close support for %s", shell)
 		}
 		for _, port := range []int{0, -1, 65536} {
 			for _, auth := range []bool{false, true} {
-				if EnvironmentCommand(shell, port, auth, "") != "" {
+				if EnvironmentCommand(shell, port, auth) != "" {
 					t.Fatalf("%s generated a command for invalid port %d", shell, port)
 				}
 			}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/i18n"
-	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
 	"github.com/nelvko/lazyclash/internal/tui/internal/corestatus"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
@@ -22,13 +21,13 @@ func (m *Model) terminalCopyTarget(action string, p *network.Model) (network.Cop
 		p.Kind != "terminal" || p.Step != "edit" {
 		return network.CopyTarget{}, false
 	}
-	shell := m.snapshot.TerminalProxy.Shell
-	if action != "terminal.copyCredentialHTTP" && (action != "terminal.copyCredentialSOCKS" || shellproxy.SupportsEnvironmentCommand(shell)) {
+	env := m.terminalEnvironment()
+	if action != "terminal.copyCredentialHTTP" && (action != "terminal.copyCredentialSOCKS" || env.CanApply()) {
 		return network.CopyTarget{}, false
 	}
 	target := network.CopyTarget{
 		Action: action, Page: m.page, Dialog: p.Kind, Source: corestatus.ListSourceOf(&m.snapshot),
-		Shell: shell, Port: m.terminalEnvironment().Port,
+		Shell: env.Shell, Format: env.CommandFormat(), Port: env.Port,
 	}
 	return target, target.Port > 0
 }

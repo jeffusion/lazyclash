@@ -34,6 +34,8 @@ func (m Editor) Help(canConfigureTUN bool) string {
 	}
 	label := ""
 	switch p.Focus {
+	case TerminalFormatID:
+		label = m.Locale.T("network.manualConfig.format")
 	case "terminal.updateIntegration":
 		return m.Locale.T("navigation.hints.control", m.Locale.T("dashboard.network.updateIntegration"))
 	case "system.enable", "system.disable", "system.release", "system.cleanup":

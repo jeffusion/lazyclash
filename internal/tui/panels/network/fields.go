@@ -326,7 +326,11 @@ func (m Editor) accessControlCopyField(d *modal.Document, fieldID string, column
 }
 
 func (m Editor) accessCopyButton(id string) layout.Block {
-	enabled := m.Panel.CanCopyAccessValue(id) && !m.Busy
+	return m.copyButton(id, "tooltip.copy", m.Panel.CanCopyAccessValue(id))
+}
+
+func (m Editor) copyButton(id, tooltip string, enabled bool) layout.Block {
+	enabled = enabled && !m.Busy
 	face := widget.Button(m.Rows.Icons.Glyph(widget.IconCopy), widget.ButtonOptions{
 		Decorations: m.Shape.Decorations,
 		Kind:        widget.ButtonIcon, Compact: true, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
@@ -335,7 +339,7 @@ func (m Editor) accessCopyButton(id string) layout.Block {
 	button := layout.Block{Lines: []string{face}}
 	if enabled {
 		hit := layout.Region{ID: id, W: ansi.StringWidth(face), H: 1}
-		button.Targets = []layout.Region{hit.WithTooltip("tooltip.copy")}
+		button.Targets = []layout.Region{hit.WithTooltip(tooltip)}
 	}
 	return button
 }

@@ -47,7 +47,7 @@ func (s Snapshot) TerminalListenerIssue() TerminalPortIssue {
 		return TerminalAuthMismatch
 	case s.TerminalPortIssue != 0:
 		return s.TerminalPortIssue
-	case s.TerminalPort <= 0:
+	case s.TerminalPort <= 0 || s.TerminalPort > 65535:
 		return TerminalListenerUnknown
 	case s.TerminalProxy.State == "on" && s.TerminalProxy.MixedPort > 0 && s.TerminalProxy.MixedPort != s.TerminalPort:
 		return TerminalListenerUnknown

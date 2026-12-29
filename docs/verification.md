@@ -360,7 +360,7 @@ orb -m "$VM" systemctl --user is-active default.target
 ./scripts/verify-linux.sh "$VM"
 ```
 
-如果 VM 同时具备 Bash、Zsh 和 Fish，脚本会额外构建 Linux 版 lazyclash，并通过 `TestShellIntegrationPTY` 在每种 Shell 的两个独立终端中运行。用例使用临时家目录，检查首次加载、重复开关和加载、双终端临时重定向、会话隔离、端点缺失或损坏、安装中断、端口同步、手改与撤销导出、关闭后清除六个地址和还原未手改的绕过列表。还会在交互式提示符粘贴环境变量命令，覆盖 Zsh 历史展开，并验证后续端口变更不会接管手动设置。在 Bash、Zsh 以及可用的 Dash 中，还会在隐藏输入处按 Ctrl+C，检查代理环境和 Shell 选项是否保留。缺少任一 Shell 时，脚本会提示跳过这组用例，继续执行其他检查。
+如果 VM 同时具备 Bash、Zsh 和 Fish，脚本会额外构建 Linux 版 lazyclash，并通过 `TestShellIntegrationPTY` 在每种 Shell 的两个独立终端中运行。用例使用临时家目录，检查首次加载、重复开关和加载、双终端临时重定向、会话隔离、端点缺失或损坏、安装中断、端口同步、手改与撤销导出、关闭后清除六个地址和还原未手改的绕过列表。还会在交互式提示符粘贴环境变量命令，覆盖 Zsh 历史展开，检查普通命令只有六行、保留不同的大小写绕过列表，且后续端口变更不会接管手动设置。在 Bash、Zsh 以及可用的 Dash 中，还会在隐藏输入处按 Ctrl+C，检查代理环境和 Shell 选项是否保留。缺少任一 Shell 时，脚本会提示跳过这组用例，继续执行其他检查。
 
 ### systemd 和真实 Mihomo
 
@@ -396,7 +396,7 @@ python3 scripts/core-toggle-e2e.py --binary "$PWD/bin/lazyclash" --mihomo "$MIHO
 
 运行 `python3 scripts/overview-pty.py --scenario terminal-start --profile truecolor`，在 120×32、80×24、40×16 检查启动确认、首次激活的三个选项以及取消后恢复「已关闭」且未写入剪贴板。这个场景使用内存后端。改用 `--scenario terminal-toggle` 可在 160×45、120×32 和 80×24 检查已加载集成时概览只更新开关，省略成功通知。
 
-用 `--scenario terminal-settings` 检查终端设置和新终端默认偏好的帮助。120×32 和 80×24 下，Shell、代理状态和代理地址之间各留一行空白。40×16 下三项紧凑排列，复制按钮和默认开关仍可见。
+用 `--scenario terminal-settings` 检查终端设置和新终端默认偏好的帮助。120×32 和 80×24 下，Shell、代理状态和代理地址之间各留一行空白。40×16 下三项紧凑排列，格式选择框、右侧复制图标和默认开关仍可见。用键盘取消选择，再用鼠标切换到 Fish，核对识别到的 Shell 仍为 Bash。检查 OSC 52 只在主动复制时发送，命令不含绕过变量。
 
 用 `--scenario temporary-bash --scenario manual-dash --scenario manual-nu --scenario manual-credentials` 检查临时 Bash 选项、手动配置入口和复制凭据时的账号选择与取消。内核重启或热加载后，完整快照核验前应禁用复制环境变量，手动关闭命令仍可用。真实内核用例 `--temporary-bash` 从 Dash 打开临时 Bash，验证启停、HTTP 和 SOCKS 访问、启用验证后的同步、退出后原环境和启动文件保持不变。
 

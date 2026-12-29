@@ -36,8 +36,36 @@ func (m *Model) terminalEnvironment() network.TerminalEnvironment {
 	if m.snapshotReady && !m.snapshotStale {
 		port = networkview.ManualPort(m.snapshot)
 	}
-	return network.TerminalEnvironment{Port: port, Shell: m.snapshot.TerminalProxy.Shell,
-		Bypass: m.snapshot.TerminalBypass.Custom, AuthRequired: m.snapshot.TerminalAuthRequired}
+	p := &m.network
+	if p.Parent != nil {
+		p = p.Parent // The account picker suspends the terminal editor.
+	}
+	return network.TerminalEnvironment{Port: port, Shell: m.snapshot.TerminalProxy.Shell, Format: p.Terminal.CopyFormat,
+		AuthRequired: m.snapshot.TerminalAuthRequired}
+}
+
+func (m *Model) canChooseTerminalFormat() bool {
+	p := &m.network
+	return p.Open && p.Kind == "terminal" && p.Step == "edit" && !m.busy && !m.quitting && m.terminalEnvironment().CanChooseFormat()
+}
+
+func (m *Model) applyTerminalFormat(result widget.MenuResult) {
+	if !result.Closed || !m.canChooseTerminalFormat() {
+		return
+	}
+	m.hover = ""
+	p := &m.network
+	p.Focus, p.Reveal = network.TerminalFormatID, true
+	if !shellproxy.SupportsEnvironmentCommand(result.Action, false) {
+		return
+	}
+	p.Terminal.CopyFormat = result.Action
+	env := m.terminalEnvironment()
+	if env.CanApply() {
+		p.Focus = "terminal.copyApply"
+	} else if shellproxy.ManualShell(env.Shell) && env.Port == 0 {
+		p.Focus = "terminal.copyClose"
+	}
 }
 
 func (m *Model) terminalInitialFocus() string {
@@ -47,7 +75,7 @@ func (m *Model) terminalInitialFocus() string {
 		return "terminal.copyActivation"
 	case m.canUpdateTerminalIntegration():
 		return "terminal.updateIntegration"
-	case env.Port > 0 && shellproxy.SupportsEnvironmentCommand(env.Shell):
+	case env.CanApply():
 		return "terminal.copyApply"
 	case env.Port > 0 && env.AuthRequired:
 		return "terminal.copyCredentialHTTP"
@@ -62,22 +90,6 @@ func (m *Model) terminalInitialFocus() string {
 	}
 }
 
-func terminalShellName(shell string) string {
-	switch shell {
-	case "bash":
-		return "Bash"
-	case "zsh":
-		return "Zsh"
-	case "fish":
-		return "Fish"
-	case "dash":
-		return "Dash"
-	case "nu":
-		return "Nushell"
-	}
-	return shell
-}
-
 func (m *Model) terminalDocument(d *modal.Document) []modal.Action {
 	p := &m.network
 	if p.Step == "applying" {
@@ -87,16 +99,8 @@ func (m *Model) terminalDocument(d *modal.Document) []modal.Action {
 	view := m.navigationOptions().networkView()
 	env := m.terminalEnvironment()
 	automatic := view.HasAutomaticTerminal()
-	d.Disabled = func(id string) bool {
-		switch id {
-		case "ports.save":
-			return !p.Terminal.Changed()
-		case "terminal.copyApply", "terminal.copyHTTP", "terminal.copySOCKS":
-			return env.Port == 0
-		}
-		return false
-	}
-	name := terminalShellName(env.Shell)
+	d.Disabled = func(id string) bool { return id == "ports.save" && !p.Terminal.Changed() }
+	name := network.ShellName(env.Shell)
 	if name == "" {
 		name = m.tr("dashboard.status.unknown")
 	}
@@ -115,12 +119,8 @@ func (m *Model) terminalDocument(d *modal.Document) []modal.Action {
 		d.Line(layout.Clean(detail))
 	}
 	d.Blank()
-	control := func(id string) {
-		d.PreferGap()
-		d.Control(id, m.tr(network.CopyHint(id)), p.Focus, widget.ButtonModalSecondary)
-	}
 	if networkview.IntegrationCommand(m.snapshot.TerminalProxy) != "" {
-		control("terminal.copyActivation")
+		d.Control("terminal.copyActivation", m.tr("terminal.activationCopy"), p.Focus, widget.ButtonModalSecondary)
 		if m.snapshot.TerminalProxy.State == "off" {
 			d.Hint(m.tr("terminal.loadOnly"))
 		} else {
@@ -132,23 +132,7 @@ func (m *Model) terminalDocument(d *modal.Document) []modal.Action {
 		d.Control("terminal.updateIntegration", m.tr("dashboard.network.updateIntegration"), p.Focus, widget.ButtonModalSecondary)
 		d.Blank()
 	}
-	if shellproxy.SupportsEnvironmentCommand(env.Shell) {
-		control("terminal.copyApply")
-		if env.AuthRequired && env.Port > 0 {
-			d.Hint(m.tr("network.manualConfig.authCommandHelp"))
-			control("terminal.copyCredentialHTTP")
-		}
-		if !automatic && shellproxy.ManualShell(env.Shell) {
-			control("terminal.copyClose")
-		}
-	} else if env.AuthRequired && env.Port > 0 {
-		d.Hint(m.tr("network.manualConfig.authAddressHelp"))
-		control("terminal.copyCredentialHTTP")
-		control("terminal.copyCredentialSOCKS")
-	} else {
-		control("terminal.copyHTTP")
-		control("terminal.copySOCKS")
-	}
+	m.networkEditor().TerminalCommands(d, env, m.menu.SelectOpen(network.TerminalFormatID))
 	if !automatic {
 		return []modal.Action{{ID: "ports.cancel", Label: m.tr("profiles.close")}}
 	}
