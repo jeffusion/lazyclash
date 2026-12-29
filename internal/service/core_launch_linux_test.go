@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -30,6 +31,43 @@ func TestCoreLauncherDoesNotInheritControllerOverrides(t *testing.T) {
 	}
 	if cmd.SysProcAttr.Pdeathsig != unix.SIGKILL {
 		t.Fatal("launcher can outlive its supervisor during startup")
+	}
+}
+
+func TestUserCoreDropsInheritedCapabilities(t *testing.T) {
+	if os.Getenv("LAZYCLASH_TEST_BUILTIN_SANDBOX") != "1" {
+		t.Skip("run explicitly as root on a dedicated Linux VM")
+	}
+	if bin := os.Getenv("LAZYCLASH_TEST_USER_CORE"); bin != "" {
+		t.Fatal(ExecSupervisedCore(User, os.Geteuid(), os.Getegid(), bin, "/unused-config", filepath.Dir(bin), false))
+	}
+	if os.Geteuid() != 0 {
+		t.Fatal("launching the test identity requires root")
+	}
+	u, err := user.Lookup("nobody")
+	testutil.NoError(t, err)
+	uid, _ := strconv.Atoi(u.Uid)
+	gid, _ := strconv.Atoi(u.Gid)
+	dir, err := os.MkdirTemp("", "lazyclash-user-core-")
+	testutil.NoError(t, err)
+	defer os.RemoveAll(dir)
+	testutil.NoError(t, os.Chmod(dir, 0755))
+	bin := filepath.Join(dir, "core")
+	testutil.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nwhile IFS= read -r line; do echo \"$line\"; done </proc/self/status\n"), 0755))
+	cmd := exec.Command(os.Args[0], "-test.run=^TestUserCoreDropsInheritedCapabilities$")
+	cmd.Env = append(os.Environ(), "LAZYCLASH_TEST_USER_CORE="+bin, fmt.Sprintf("LAZYCLASH_SUPERVISOR_PID=%d", os.Getpid()), "LAZYCLASH_RUN_ID="+strings.Repeat("a", 32))
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Credential:  &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
+		AmbientCaps: []uintptr{unix.CAP_NET_BIND_SERVICE},
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("launch failed: %v\n%s", err, out)
+	}
+	for _, key := range []string{"CapInh", "CapPrm", "CapEff", "CapAmb"} {
+		if !strings.Contains(string(out), key+":\t0000000000000000\n") {
+			t.Errorf("user core did not start with an empty %s", key)
+		}
 	}
 }
 

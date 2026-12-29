@@ -4,7 +4,7 @@
 
 ## 普通用户首次开启
 
-安装和使用普通 HTTP/SOCKS 代理无须 sudo。普通 Mihomo 位于用户数据目录的 `installation/mihomo`，拒绝 setuid、setgid 和任何文件能力。服务设置 `NoNewPrivileges=true`。
+安装和使用普通 HTTP/SOCKS 代理无须 sudo。普通 Mihomo 位于用户数据目录的 `installation/mihomo`，拒绝 setuid、setgid 和任何文件能力。服务设置 `NoNewPrivileges=true`。内置监护进程在执行用户内核前清空从登录环境继承的能力。已授权用户内核仅从受保护的可执行文件取得 `CAP_NET_ADMIN`。
 
 在「概览 → 代理设置」打开「虚拟网卡」。确认窗口默认选中取消。首次选择「授权并开启」后，TUI 把终端交给一次交互式 sudo。sudo 自行读取密码。运行中的内核需要重启，已停止的内核保持停止，在下次启动时尝试恢复 TUN。权限与开关分别保存。
 

@@ -81,6 +81,10 @@ func ExecSupervisedCore(scope Scope, uid, gid int, bin, config, data string, net
 		if err := dropCorePrivileges(uid, gid, network); err != nil {
 			return fmt.Errorf("enter the dedicated core identity: %w", err)
 		}
+	} else if err := setCoreCapabilities(false); err != nil {
+		// User TUN gets its grant only from the approved file at exec.
+		// Never carry capabilities from the login or supervisor into it.
+		return fmt.Errorf("clear inherited core capabilities: %w", err)
 	}
 	if scope == System || !network {
 		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
@@ -133,6 +137,10 @@ func dropCorePrivileges(uid, gid int, network bool) error {
 	if err := unix.Setresuid(uid, uid, uid); err != nil {
 		return err
 	}
+	return setCoreCapabilities(network)
+}
+
+func setCoreCapabilities(network bool) error {
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var caps [2]unix.CapUserData
 	if network {
