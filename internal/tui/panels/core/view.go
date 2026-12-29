@@ -73,7 +73,11 @@ func (v View) Document(d modal.Document) (modal.Document, []modal.Action, string
 		} else {
 			d.Pair(d.Locale.T("wizard.disk_space"), d.Locale.T("wizard.disk_unknown"))
 		}
-		d.Pair(d.Locale.T("wizard.permissions"), d.Locale.T("wizard.permissions_current"))
+		permissions, boundary := "wizard.permissions_current", "wizard.confirm_boundary"
+		if p.NetworkAuthorized && p.Operation != "use existing" {
+			permissions, boundary = "wizard.permissions_authorized", "wizard.authorized_boundary"
+		}
+		d.Pair(d.Locale.T("wizard.permissions"), d.Locale.T(permissions))
 		d.Pair(d.Locale.T("wizard.download_source"), v.Method)
 		if p.Local != "" {
 			d.Pair(d.Locale.T("wizard.binary_source"), d.Locale.T("wizard.local.verification"))
@@ -89,7 +93,7 @@ func (v View) Document(d modal.Document) (modal.Document, []modal.Action, string
 		}
 		d.Blank()
 		d.Control("network", d.Locale.T("wizard.network.title"), w.Focus, widget.ButtonModalSecondary)
-		d.Line(d.Locale.T("wizard.confirm_boundary"))
+		d.Line(d.Locale.T(boundary))
 		if p.BlockedReason != "" {
 			d.Blank()
 			d.Line(theme.Render(d.Locale.T("wizard.cannot_install", layout.Clean(d.Locale.Diagnostic(p.BlockedReason, p.BlockedDiagnostic))), theme.Error, theme.ModalBackground, false))

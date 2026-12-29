@@ -20,6 +20,8 @@ from http.client import HTTPConnection
 
 from e2e_instance import UnixHTTPConnection, UserInstance
 
+SETTINGS_TIMEOUT = 60
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -28,6 +30,32 @@ def digest(path):
 def without_ports(config):
     return b"".join(line for line in config.splitlines(keepends=True)
                     if not line.startswith((b"mixed-port:", b"external-controller:")))
+
+
+def wait_listener_dispatch(journal, changing, pid, previous):
+    # The normal settings command includes file and core validation before
+    # it can journal a PATCH. Do not claim the port during that preflight.
+    deadline = time.monotonic() + SETTINGS_TIMEOUT
+    while True:
+        code = changing.poll()
+        if code is not None:
+            raise AssertionError(f"Port change exited before listener dispatch (status {code})")
+        try:
+            pending = json.loads(journal.read_bytes())
+        except FileNotFoundError:
+            pending = None
+        if pending is not None:
+            if pending.get("Old") != previous or not pending.get("listener_patch"):
+                raise AssertionError("Unexpected transaction while waiting for the listener update")
+            if request := pending.get("reloading"):
+                if request.get("pid") != pid:
+                    raise AssertionError("Listener update targeted a different core")
+                return
+        if time.monotonic() >= deadline:
+            phase = "no journal" if pending is None else "journal present"
+            raise AssertionError(f"Port change still running after {SETTINGS_TIMEOUT}s "
+                                 f"without listener dispatch ({phase})")
+        time.sleep(.015)
 
 
 def main():
@@ -49,8 +77,7 @@ def main():
     instance = UserInstance(args.binary, args.home, args.service_name)
 
     def cli(*arguments, success=True, body=None):
-        result = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, input=body, timeout=60)
+        result = instance.run_captured(*arguments, default_timeout=SETTINGS_TIMEOUT, body=body)
         if (result.returncode == 0) != success:
             raise AssertionError("Dedicated port-test command returned unexpected status: " + " ".join(arguments[:2]))
         return result.stdout
@@ -246,12 +273,7 @@ def main():
                 changing = processes.enter_context(subprocess.Popen(
                     instance.fixture("settings", "ports", "--mixed-port", str(race_port)),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE))
-                deadline = time.monotonic() + 12
-                journal = args.home / "apply-pending.json"
-                while not (journal.exists() and json.loads(journal.read_bytes()).get("reloading")):
-                    if changing.poll() is not None or time.monotonic() >= deadline:
-                        raise AssertionError("Settings transaction did not dispatch its listener update")
-                    time.sleep(.015)
+                wait_listener_dispatch(args.home / "apply-pending.json", changing, pid, previous)
                 occupant.bind(("127.0.0.1", race_port))
                 occupant.listen()
             changing.communicate(timeout=45)

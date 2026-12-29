@@ -130,15 +130,12 @@ func TestBuiltinManagerStatusAndDoctor(t *testing.T) {
 
 func TestTUNStatusReportsRoutingScopeAndLostSession(t *testing.T) {
 	locale := i18n.New(i18n.English)
-	for _, scope := range []string{"uid", "host"} {
+	for _, scope := range []string{"user", "system"} {
 		s := app.Snapshot{Installed: true, TUN: true, TUNActual: new(true),
 			Service:      service.Status{State: "active", Active: true, PID: 70},
-			Capabilities: app.Capabilities{TUNScope: scope}}
+			Capabilities: app.Capabilities{Scope: scope, TUNScope: "host"}}
 		var summary, doctor bytes.Buffer
 		label := "Host TUN"
-		if scope == "uid" {
-			label = "User TUN"
-		}
 		if err := printStatus(&summary, locale, "lazyclash-test", s); err != nil || !strings.Contains(summary.String(), label+"  "+locale.T("dashboard.network.on")) {
 			t.Fatal("TUN scope missing", summary.String(), err)
 		}

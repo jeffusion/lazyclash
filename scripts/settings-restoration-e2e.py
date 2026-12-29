@@ -16,7 +16,7 @@ import time
 
 from e2e_instance import UserInstance, UnixHTTPConnection, accepted_mixed_connection, inbound_keepalive_timer
 from geodata_e2e import local_sources
-from pty_driver import Terminal
+from pty_driver import Terminal, wait_runtime_review, wait_runtime_saved
 
 
 ORIGIN = "https://panel.fixture.invalid"
@@ -115,20 +115,47 @@ def check_saved_keepalive(instance, enabled):
     return status["Service"]
 
 
+def wait_keepalive_saved(terminal, enabled, *, restart=False):
+    def ready(text, refreshed):
+        # The initial timer edit leaves the switch unchanged. After a stale
+        # read wait for the core version to be available on this page too.
+        actionable = (terminal.screen.setting_control("Core Version", "Mihomo ") if refreshed
+                      else "Enter Edit TCP Keep Alive" in text)
+        return ("Enable TCP Keep Alive" not in text and "Change TCP Keep Alive?" not in text
+                and actionable
+                and terminal.screen.setting_control("TCP Keep Alive", "On ❯" if enabled else "Off ❯"))
+
+    wait_runtime_saved(terminal, ready, "TCP Keep Alive did not return to the saved row",
+                       restart=restart, confirmation="TCP Keep Alive saved")
+
+
+def open_connections_after_controller(terminal):
+    # A previous save's dashboard timeout stays visible after the read-only
+    # refresh. Both callers have checked the restored controller first.
+    label = "Connections & DNS"
+    terminal.settle()
+    text = terminal.screen.text()
+    if (label not in text and "Ports & Access" in text
+            and terminal.screen.find_text("context deadline exceeded", last_row=7)
+            and terminal.screen.setting_control("HTTP(S) Listener", "⚙")):
+        close = terminal.screen.find_text("×", last_row=3)
+        if close is not None:
+            terminal.click(*close)
+    terminal.click_text(label)
+
+
 def configure_keepalive(terminal, instance):
-    terminal.click_text("Connections & DNS")
+    open_connections_after_controller(terminal)
     open_keepalive(terminal, True)
     for value in (IDLE, INTERVAL):
         terminal.key(b"\t\x05\x15" + str(value).encode("ascii"))
     click_save(terminal)
-    terminal.wait_absent("Enable TCP Keep Alive")
-    terminal.wait("Enter Edit TCP Keep Alive")  # The summary stays On while the save runs.
-    wait_keepalive_control(terminal, True)
+    wait_keepalive_saved(terminal, True)  # The summary stays On throughout validation.
     assert not check_saved_keepalive(instance, True)["Active"], "saving both timers started the stopped service"
 
 
 def check_keepalive(terminal, instance, port):
-    terminal.click_text("Connections & DNS")
+    open_connections_after_controller(terminal)
     check_timers(port, True)
     for enabled in (False, True):
         pid = check_saved_keepalive(instance, not enabled)["PID"]
@@ -136,7 +163,7 @@ def check_keepalive(terminal, instance, port):
         terminal.click(*switch)
         wait_keepalive_control(terminal, enabled, editor=True)
         click_save(terminal)
-        terminal.wait("Change TCP Keep Alive?")
+        wait_runtime_review(terminal, "Change TCP Keep Alive?")
         terminal.wait("Back to edit")
         terminal.wait("Apply & restart")
         terminal.key(b"\r")  # Safe default returns to the same draft.
@@ -144,10 +171,9 @@ def check_keepalive(terminal, instance, port):
         wait_keepalive_control(terminal, enabled, editor=True)
         assert check_saved_keepalive(instance, not enabled)["PID"] == pid, "review restarted the core"
         click_save(terminal)
-        terminal.wait("Change TCP Keep Alive?")
+        wait_runtime_review(terminal, "Change TCP Keep Alive?")
         terminal.click_text("Apply & restart")
-        terminal.wait_absent("Change TCP Keep Alive?", timeout=30)
-        wait_keepalive_control(terminal, enabled)
+        wait_keepalive_saved(terminal, enabled, restart=True)
         service = check_saved_keepalive(instance, enabled)
         assert service["Active"] and service["PID"] != pid, "keepalive change did not restart the core"
         check_timers(port, enabled)
@@ -204,9 +230,9 @@ def toggle_controller(terminal, paused, *, running):
         terminal.wait_absent(read_only)
     click_save(terminal)
     if running:
-        terminal.wait("Apply & restart")
+        wait_runtime_review(terminal, "Apply & restart")
         terminal.click_text("Apply & restart")
-    terminal.wait_controller_saved()
+    terminal.wait_controller_saved(restart=running)
 
 
 def check_controller(terminal, instance, settings, tls_port, certificate):
@@ -263,6 +289,27 @@ def check_controller(terminal, instance, settings, tls_port, certificate):
     print("Controller HTTP and HTTPS refused connections while paused. TLS, original key, CORS and DoH restored", flush=True)
 
 
+def auth_summary(count):
+    return ("1 user" if count else "Not configured") + " ❯"
+
+
+def open_auth(terminal, count):
+    # A notification and the footer can repeat the heading after a save.
+    terminal.click(*wait_setting_control(terminal, "User Authentication", auth_summary(count)))
+    terminal.wait("Add user", timeout=30)
+    terminal.settle()
+
+
+def enter_account(terminal, username, password):
+    terminal.paste(username)
+    terminal.key(b"\t")
+    terminal.paste(password)
+    # The single-line field scrolls. Wait for the end of the input, keeping
+    # the value out of timeout descriptions. HTTP verifies the full password.
+    terminal.wait_until(lambda: username in terminal.screen.text() and password[-8:] in terminal.screen.text(),
+                        "Account inputs did not finish rendering", timeout=30)
+
+
 def check_auth(terminal, instance, port, origin):
     password = secrets.token_urlsafe(24)
 
@@ -278,16 +325,14 @@ def check_auth(terminal, instance, port, origin):
             if expected == 200:
                 assert response.read() == origin.content["/routed"], "proxy did not reach the local origin"
 
-    def open_auth():
-        terminal.click_text("User Authentication")
-        terminal.wait("Add user")
-        terminal.settle()
-
     def save_accounts(warning, count):
         click_save(terminal)
-        terminal.wait(warning)
+        wait_runtime_review(terminal, warning)
         terminal.click_text("Apply settings")
-        terminal.wait(("1 user" if count else "Not configured") + " ❯", timeout=30)
+        value = auth_summary(count)
+        wait_runtime_saved(terminal, lambda text, _: "Add user" not in text and "Apply settings" not in text
+                           and terminal.screen.setting_control("User Authentication", value),
+                           "User Authentication did not return to the saved row")
         saved = saved_settings(instance)
         assert saved.get("proxy_user_count", 0) == count and saved["skip_auth_prefixes"] == NETWORK
 
@@ -296,8 +341,8 @@ def check_auth(terminal, instance, port, origin):
         request("127.0.0.1", 407)
         request("127.0.0.1", 200, username)
 
-    open_auth()
-    terminal.key(b"first\t" + password.encode())
+    open_auth(terminal, 0)
+    enter_account(terminal, "first", password)
     terminal.click_text("Exceptions")
     terminal.wait("skip-auth-prefixes")
     terminal.key(b"\t" + NETWORK.encode())
@@ -305,7 +350,7 @@ def check_auth(terminal, instance, port, origin):
     save_accounts("will need a username and password", 1)
     check_policy("first")
 
-    open_auth()
+    open_auth(terminal, 1)
     terminal.click_text("Remove")
     # The disclosure moves up when the last account row disappears.
     terminal.wait("No users configured.")
@@ -317,15 +362,14 @@ def check_auth(terminal, instance, port, origin):
     request(EXEMPT, 200)
     request("127.0.0.1", 200)
 
-    open_auth()
+    open_auth(terminal, 0)
     terminal.click_text("Exceptions")
     terminal.wait("Enter a valid account to edit these networks.")
     terminal.wait(NETWORK)
     terminal.key(b"\x1b")
     terminal.wait_absent("Add user")
-    open_auth()
-    terminal.key(b"replacement")
-    terminal.key(b"\t" + password.encode())
+    open_auth(terminal, 0)
+    enter_account(terminal, "replacement", password)
     save_accounts("will need a username and password", 1)
     check_policy("replacement")
     request("127.0.0.1", 403, "first")
@@ -376,6 +420,11 @@ def check_dns_override(instance, upstream):
         return service["PID"]
 
     pid = probe("before", PROFILE_DNS)
+    def wait_dns_saved(terminal, value):
+        wait_runtime_saved(terminal, lambda text, _: "Enable instance override" not in text
+                           and terminal.screen.setting_control("DNS Override", value),
+                           "DNS Override did not return to the saved row", confirmation="DNS Override saved")
+
     inherited, applied = "Inherited ❯", "Redir-Host ❯"
     with settings_page(instance) as terminal:
         terminal.click_text("Connections & DNS")
@@ -389,8 +438,7 @@ def check_dns_override(instance, upstream):
         terminal.paste(upstream)
         terminal.wait(upstream)
         click_save(terminal)
-        terminal.wait_absent("Enable instance override")
-        wait_setting_control(terminal, "DNS Override", applied)
+        wait_dns_saved(terminal, applied)
         assert probe("during", OVERRIDE_DNS) == pid, "enabling DNS override restarted the core"
 
     # A new client must load the saved override independently of the draft.
@@ -404,7 +452,7 @@ def check_dns_override(instance, upstream):
         # The read-only view is shorter, so Save moves after the toggle.
         wait_setting_control(terminal, "Enable instance override", "██░░")
         click_save(terminal)
-        terminal.wait_absent("Enable instance override")
+        wait_dns_saved(terminal, inherited)
         control = wait_setting_control(terminal, "DNS Override", inherited)
         assert probe("return", PROFILE_DNS) == pid, "disabling DNS override restarted the core"
         terminal.click(*control)

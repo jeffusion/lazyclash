@@ -47,7 +47,7 @@
   "cli.command.core.uninstall.short": "Uninstall Mihomo",
   "cli.command.core.uninstall.long": "Stop Mihomo, disable autostart and remove the core and its service. Keep profiles and general settings.\nPress Enter to cancel. Non-interactive use requires --yes.",
   "cli.flag.core.uninstall.yes": "Skip the uninstall confirmation",
-  "cli.uninstall.prompt": "This will uninstall Mihomo and keep your profiles and general settings.\nUninstall Mihomo? [y/N] ",
+  "cli.uninstall.prompt": "Uninstalling Mihomo keeps profiles and general settings. Removing a TUN grant may require sudo.\nUninstall Mihomo? [y/N] ",
   "diagnostic.cli.uninstallConfirmation": "non-interactive uninstall requires --yes",
   "diagnostic.cli.uninstallDeclined": "uninstall canceled",
   "cli.command.status.short": "Show instance, core and proxy status",

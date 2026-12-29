@@ -56,6 +56,9 @@ func (v View) management(d modal.Document) (modal.Document, []modal.Action, stri
 			}
 		}
 		d.Line(theme.Render(d.Locale.T(impact), theme.Warning, theme.ModalBackground, false))
+		if check.NetworkAuthorized || s.Capabilities.TUNAuthorized || s.Capabilities.TUNNeedsRepair {
+			d.Line(theme.Render(d.Locale.T("wizard.permissions_authorized"), theme.Warning, theme.ModalBackground, false))
+		}
 	} else if checked {
 		if check.LatestVersion != "" && check.Status != mihomo.UpdateCurrent {
 			d.Pair(d.Locale.T("core_update.latest"), check.LatestVersion)
@@ -221,6 +224,9 @@ func (v View) removal(d modal.Document) (modal.Document, []modal.Action, string)
 	d.Pair(d.Locale.T(scope), v.Model.RemovalTarget.ServiceName)
 	d.Blank()
 	d.Line(d.Locale.T("settings.removeEffect"))
+	if v.Snapshot.Capabilities.TUNAuthorized || v.Snapshot.Capabilities.TUNNeedsRepair {
+		d.Line(theme.Render(d.Locale.T("settings.removeGrant"), theme.Warning, theme.ModalBackground, false))
+	}
 	d.Line(d.Locale.T("settings.removeKeep"))
 	buttons := []modal.Action{{ID: "cancel", Label: d.Locale.T("wizard.cancel")}}
 	if issue := v.Model.RemovalIssue(*v.Snapshot, v.Observed, d.Locale); issue != "" {

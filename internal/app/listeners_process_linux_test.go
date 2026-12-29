@@ -43,7 +43,7 @@ func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 		}
 		testutil.NoError(t, err)
 		defer foreign.Close()
-		if err := checkRuntimePorts(t.Context(), current, RuntimeSettings{MixedPort: port}, running); err != nil {
+		if err := (&App{}).checkRuntimePorts(t.Context(), current, RuntimeSettings{MixedPort: port}, running); err != nil {
 			t.Fatalf("IPv6-only socket blocked IPv4 handoff: %v", err)
 		}
 	})
@@ -53,11 +53,11 @@ func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 		"tproxy": {ListenerOptions: mihomo.ListenerOptions{TProxyPort: port}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := checkRuntimePorts(t.Context(), current, next, running); err != nil {
+			if err := (&App{}).checkRuntimePorts(t.Context(), current, next, running); err != nil {
 				t.Fatalf("managed Redir UDP prevented port transfer: %v", err)
 			}
 			var occupied *occupiedListener
-			if err := checkRuntimePorts(t.Context(), current, next, service.Status{Active: true, PID: os.Getpid()}); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
+			if err := (&App{}).checkRuntimePorts(t.Context(), current, next, service.Status{Active: true, PID: os.Getpid()}); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
 				t.Fatalf("foreign UDP bind was not reported: %v", err)
 			}
 		})
@@ -67,7 +67,7 @@ func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 	defer foreign.Close()
 	widened := RuntimeSettings{ListenerOptions: mihomo.ListenerOptions{AllowLAN: true}, MixedPort: port}
 	var occupied *occupiedListener
-	if err := checkRuntimePorts(t.Context(), current, widened, running); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
+	if err := (&App{}).checkRuntimePorts(t.Context(), current, widened, running); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
 		t.Fatalf("managed Redir UDP masked another process's bind on the new wildcard: %v", err)
 	}
 }

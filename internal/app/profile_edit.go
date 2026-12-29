@@ -160,10 +160,10 @@ func (a *App) checkGlobalOverride(ctx context.Context, lib profile.Library, prev
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := a.checkRecipeStructure(lib, id, m); err != nil {
+		if err := a.checkRecipeStructure(ctx, lib, id, m); err != nil {
 			// A recipe with a pre-existing failure can be repaired separately.
 			// The active pinned recipe always has to build and validate below.
-			if id == "default" || a.checkRecipeStructure(oldLib, id, m) == nil {
+			if id == "default" || a.checkRecipeStructure(ctx, oldLib, id, m) == nil {
 				return diag.New("diagnostic.profile.globalBuild", "global override could not be applied: %w", err)
 			}
 		}
@@ -171,12 +171,12 @@ func (a *App) checkGlobalOverride(ctx context.Context, lib profile.Library, prev
 	return nil
 }
 
-func (a *App) checkRecipeStructure(lib profile.Library, id string, m manifest) error {
+func (a *App) checkRecipeStructure(ctx context.Context, lib profile.Library, id string, m manifest) error {
 	recipe, _, err := a.recipeRecord(lib, id)
 	if err != nil {
 		return err
 	}
-	_, err = a.buildRecipe(recipe, m)
+	_, err = a.buildRecipe(ctx, recipe, m)
 	return err
 }
 
@@ -214,7 +214,7 @@ func (a *App) publishProfileEdit(ctx context.Context, lib profile.Library, old [
 	if err = a.library().Save(lib, old); err != nil {
 		return errors.Join(err, a.recoverProfileEdit())
 	}
-	m.Build, m.EditNotices = &built.recipe, built.notices
+	m.useBuild(built)
 	if err = a.publishProfileRefreshUpdate(ctx, target, m, built.config, candidate, update); err != nil {
 		// Generation recovery must finish first while its journal exists.
 		if _, journalErr := os.Lstat(filepath.Join(a.Home, "apply-pending.json")); !errors.Is(journalErr, os.ErrNotExist) {

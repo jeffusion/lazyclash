@@ -22,15 +22,15 @@ func networkTarget(card Card, id string) (layout.Region, bool) {
 	return layout.Region{}, false
 }
 
-func TestNetworkCardUsesScopeSpecificTUNLabel(t *testing.T) {
+func TestNetworkCardAlwaysUsesHostTUNLabel(t *testing.T) {
 	for _, language := range []string{i18n.Chinese, i18n.English} {
 		o := Options{Locale: i18n.New(language)}
 		o.Snapshot.Installed, o.Snapshot.Capabilities.TUN.Supported = true, true
 		for _, tc := range []struct{ scope, name string }{
-			{"uid", "dashboard.network.virtualNIC"},
-			{"host", "dashboard.network.tun"},
+			{"user", "dashboard.network.tun"},
+			{"system", "dashboard.network.tun"},
 		} {
-			o.Snapshot.Capabilities.TUNScope = tc.scope
+			o.Snapshot.Capabilities.Scope, o.Snapshot.Capabilities.TUNScope = tc.scope, "host"
 			card := NetworkCard(o, 80)
 			line := ansi.Strip(strings.Join(card.Lines, "\n"))
 			if !strings.Contains(line, o.Locale.T(tc.name)) || strings.Contains(line, " · ") {

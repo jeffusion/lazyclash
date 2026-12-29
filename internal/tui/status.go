@@ -135,8 +135,9 @@ func clearListenerObservations(s *app.Snapshot) {
 	s.TUNDiagnostic = nil
 }
 
-// A heartbeat identifies the process. Only a full read verifies the mixed
-// listener, authentication and TUN, all of which can change on hot reload.
+// A heartbeat identifies the process. A hot reload can change the mixed
+// listener, authentication and native TUN without changing the PID. Reuse
+// observations only for the process and generation that were verified.
 func reconcileRuntime(runtime *app.RuntimeSnapshot, observed *app.Snapshot) {
 	if runtime.RunningVersion == "" && sameRuntimeProcess(runtime, observed) {
 		runtime.RunningVersion = observed.RunningVersion

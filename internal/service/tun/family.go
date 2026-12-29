@@ -4,8 +4,6 @@ import (
 	"context"
 	"net"
 	"net/netip"
-
-	"github.com/nelvko/lazyclash/internal/mihomo"
 )
 
 // IPv6Available asks the kernel to select a source for an off-link IPv6
@@ -23,18 +21,13 @@ func IPv6Available(ctx context.Context) bool {
 }
 
 func usableIPv6Source(addr netip.Addr) bool {
-	return addr.Is6() && !addr.Is4In6() && addr.IsGlobalUnicast() && !subnet6.Contains(addr)
+	return addr.Is6() && !addr.Is4In6() && addr.IsGlobalUnicast() && !netip.MustParsePrefix("fdfe:dcba:9876::/126").Contains(addr)
 }
 
-// DeviceIPv4Only observes the family chosen before this device was created.
-// The worker separately verifies the ownership, addresses and routes. Never
-// probe the upstream through a running TUN or use this observation as a grant.
-func DeviceIPv4Only(service string) (only, found bool) {
-	r, err := mihomo.ManagedTUN(service)
-	if err != nil {
-		return false, false
-	}
-	link, err := net.InterfaceByName(r.Device)
+// DeviceIPv4Only observes an already verified interface by its actual name.
+// Never use an address or a name by itself as evidence of ownership.
+func DeviceIPv4Only(device string) (only, found bool) {
+	link, err := net.InterfaceByName(device)
 	if err != nil {
 		return false, false
 	}
@@ -46,8 +39,8 @@ func DeviceIPv4Only(service string) (only, found bool) {
 	for _, addr := range addrs {
 		p, err := netip.ParsePrefix(addr.String())
 		if err == nil {
-			v4 = v4 || p.Addr() == subnet4.Addr()
-			v6 = v6 || p.Addr() == subnet6.Addr()
+			v4 = v4 || p.Addr().Is4() && p.Addr().IsGlobalUnicast()
+			v6 = v6 || p.Addr().Is6() && p.Addr().IsGlobalUnicast()
 		}
 	}
 	return !v6, v4

@@ -46,7 +46,7 @@ func ConfigureCoreLauncher(cmd *exec.Cmd, scope Scope) error {
 // ExecSupervisedCore is called in the disposable launch process. Linux mount,
 // capability and parent-death settings are per thread, so this goroutine must
 // stay on its OS thread through exec. On error that thread exits with it.
-func ExecSupervisedCore(scope Scope, uid, gid int, bin, config, data string) error {
+func ExecSupervisedCore(scope Scope, uid, gid int, bin, config, data string, network bool) error {
 	parent, err := strconv.Atoi(os.Getenv("LAZYCLASH_SUPERVISOR_PID"))
 	if err != nil || parent <= 1 || os.Getppid() != parent {
 		return errors.New("core launcher lost its supervisor")
@@ -61,7 +61,11 @@ func ExecSupervisedCore(scope Scope, uid, gid int, bin, config, data string) err
 	if scope == User && (uid != os.Geteuid() || gid != os.Getegid()) {
 		return errors.New("user proxy requires the current identity")
 	}
-	if err := mihomo.SafeExecutable(bin); err != nil {
+	if scope == User && network {
+		if err := mihomo.CheckApprovedExecutable(bin, uid); err != nil {
+			return err
+		}
+	} else if err := mihomo.SafeExecutable(bin); err != nil {
 		return err
 	}
 	env, err := coreEnvironment(scope)
@@ -74,12 +78,14 @@ func ExecSupervisedCore(scope Scope, uid, gid int, bin, config, data string) err
 		if err := isolateCoreFilesystem(data); err != nil {
 			return fmt.Errorf("protect the core filesystem in a private mount namespace: %w", err)
 		}
-		if err := dropCorePrivileges(uid, gid); err != nil {
+		if err := dropCorePrivileges(uid, gid, network); err != nil {
 			return fmt.Errorf("enter the dedicated core identity: %w", err)
 		}
 	}
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return fmt.Errorf("set no_new_privs: %w", err)
+	if scope == System || !network {
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			return fmt.Errorf("set no_new_privs: %w", err)
+		}
 	}
 	// Linux clears the parent-death signal on credential changes. Reinstall it
 	// before checking for a death which occurred while it was cleared.
@@ -96,7 +102,7 @@ func ExecSupervisedCore(scope Scope, uid, gid int, bin, config, data string) err
 	return unix.Exec(bin, []string{bin, "-d", data, "-f", config}, env)
 }
 
-func dropCorePrivileges(uid, gid int) error {
+func dropCorePrivileges(uid, gid int, network bool) error {
 	// Probe the kernel's capability range rather than assuming a fixed upper
 	// bound from the headers used to build this executable.
 	for cap := uintptr(0); ; cap++ {
@@ -107,10 +113,15 @@ func dropCorePrivileges(uid, gid int) error {
 		if err != nil {
 			return err
 		}
-		if present != 0 {
+		if present != 0 && !(network && cap == unix.CAP_NET_ADMIN) {
 			if err := unix.Prctl(unix.PR_CAPBSET_DROP, cap, 0, 0, 0); err != nil {
 				return err
 			}
+		}
+	}
+	if network {
+		if err := unix.Prctl(unix.PR_SET_KEEPCAPS, 1, 0, 0, 0); err != nil {
+			return err
 		}
 	}
 	if err := unix.Setgroups(nil); err != nil {
@@ -124,8 +135,18 @@ func dropCorePrivileges(uid, gid int) error {
 	}
 	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var caps [2]unix.CapUserData
+	if network {
+		const permission = 1 << unix.CAP_NET_ADMIN
+		caps[0] = unix.CapUserData{Effective: permission, Permitted: permission, Inheritable: permission}
+	}
 	if err := unix.Capset(&header, &caps[0]); err != nil {
 		return err
+	}
+	if network {
+		if err := unix.Prctl(unix.PR_SET_KEEPCAPS, 0, 0, 0, 0); err != nil {
+			return err
+		}
+		return unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_RAISE, unix.CAP_NET_ADMIN, 0, 0)
 	}
 	return nil
 }

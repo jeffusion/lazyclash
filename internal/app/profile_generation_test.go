@@ -108,15 +108,33 @@ func TestUnchangedEffectiveProfileAdvancesRecipeWithoutContactingService(t *test
 	}
 }
 
+// The builtin manager publishes the replacement supervisor before Mihomo
+// is running. The first status after try-restart has no core PID yet.
+type startingProfileService struct {
+	*profileLifecycleService
+	starting bool
+}
+
+func (s *startingProfileService) BackendName() string { return service.BuiltinBackend }
+
+func (s *startingProfileService) Inspect(ctx context.Context) (service.Status, error) {
+	if s.starting {
+		s.starting = false
+		return service.Status{State: "activating"}, ctx.Err()
+	}
+	return s.profileLifecycleService.Inspect(ctx)
+}
+
 func TestLostProfileReloadReplyFencesOnlyTheUncertainProcess(t *testing.T) {
 	for _, tc := range []struct {
-		name                   string
-		duringRequest          func(*service.Status)
-		duringTryRestart       func(*service.Status)
-		stopIntent             bool
-		wantRestarts, wantPuts int
-		wantCode               string
+		name                     string
+		duringRequest            func(*service.Status)
+		duringTryRestart         func(*service.Status)
+		stopIntent, asyncRestart bool
+		wantRestarts, wantPuts   int
+		wantCode                 string
 	}{
+		{name: "activating-replacement", asyncRestart: true, wantRestarts: 1, wantPuts: 1, wantCode: "diagnostic.profile.reloadRestoredNewProcess"},
 		{name: "still-running", wantRestarts: 1, wantPuts: 1, wantCode: "diagnostic.profile.reloadRestoredNewProcess"},
 		{name: "new-process", duringRequest: func(s *service.Status) { s.PID++; s.StartTimestampMonotonic++ }, wantPuts: 2, wantCode: "diagnostic.profile.reloadRestoredNewProcess"},
 		{name: "process-stopped", duringRequest: func(s *service.Status) { *s = service.Status{State: "inactive"} }, wantPuts: 1, wantCode: "diagnostic.profile.reloadRestoredStopped"},
@@ -124,9 +142,15 @@ func TestLostProfileReloadReplyFencesOnlyTheUncertainProcess(t *testing.T) {
 		{name: "stop-already-requested", stopIntent: true, wantPuts: 1, wantCode: "diagnostic.profile.reloadRecovery"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, svc := installedApp(t)
-			unit := &profileLifecycleService{Services: svc, status: service.Status{State: "active", Active: true, PID: 42, StartTimestampMonotonic: 1234}}
+			a, svc := testApp(t)
+			unit := &profileLifecycleService{Services: svc, status: service.Status{State: "inactive"}}
 			a.Service = unit
+			supervisor := &startingProfileService{profileLifecycleService: unit}
+			if tc.asyncRestart {
+				a.Service = supervisor
+			}
+			testutil.NoError(t, installTestCore(t.Context(), a, ""))
+			unit.status = service.Status{State: "active", Active: true, PID: 42, StartTimestampMonotonic: 1234}
 			m, old, err := a.load()
 			testutil.NoError(t, err)
 			_, cfgPath, _ := a.paths()
@@ -137,6 +161,7 @@ func TestLostProfileReloadReplyFencesOnlyTheUncertainProcess(t *testing.T) {
 				if action != "try-restart" || string(read(t, cfgPath)) != string(original) {
 					t.Fatal("unexpected recovery control", action)
 				}
+				supervisor.starting = tc.asyncRestart
 				if tc.duringTryRestart != nil {
 					tc.duringTryRestart(&unit.status)
 				} else {

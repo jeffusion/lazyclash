@@ -26,7 +26,7 @@ type BuildOptions struct {
 	DNSOverride        DNSOverride
 	TUN                bool
 	TUNIPv4Only        bool
-	ServiceName        string
+	TUNSettings        TUNSettings
 }
 
 // Build preserves unknown Mihomo fields and delegates their final semantics to
@@ -61,6 +61,8 @@ func build(opts BuildOptions, report *ConfigEditView) ([]byte, error) {
 		dns:       dns,
 		listeners: opts.listenerFields(),
 		tun:       opts.TUN,
+		tunFields: opts.TUNSettings.Fields(),
+		ipv4Only:  opts.TUNIPv4Only || opts.General.IPv6 == "off",
 	}
 	policy.general["mode"] = mode
 	if err := applyOverrideLayers(cfg, opts.GlobalOverride, opts.Overrides, policy, report); err != nil {
@@ -100,8 +102,12 @@ func build(opts BuildOptions, report *ConfigEditView) ([]byte, error) {
 	if err := validateReferences(cfg); err != nil {
 		return nil, err
 	}
-	if err := opts.applyListeners(cfg, policy.listeners); err != nil {
+	var restore TUNRestore
+	if err := opts.applyListeners(cfg, policy.listeners, &restore); err != nil {
 		return nil, err
+	}
+	if report != nil {
+		report.TUNRestore = restore
 	}
 	return cfg.encode()
 }
@@ -129,7 +135,7 @@ func applyGeoDefaults(cfg map[string]any) error {
 }
 
 var sourceRoutingFields = []string{"proxies", "proxy-groups", "proxy-providers", "rules", "rule-providers"}
-var sourceSettingsFields = []string{"mode", "dns", "hosts", "sniffer", "profile"}
+var sourceSettingsFields = []string{"mode", "dns", "hosts", "sniffer", "profile", "tun"}
 
 // ValidateSource checks that a downloaded document contains Mihomo fields.
 // Build checks its complete routing and the application's runtime constraints.

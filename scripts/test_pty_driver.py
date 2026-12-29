@@ -32,6 +32,85 @@ class PollingTerminal(smoke.Terminal):
 
 
 class PollingTests(unittest.TestCase):
+    def test_only_service_transitions_use_the_longer_process_timeout(self):
+        from e2e_instance import UserInstance
+
+        instance = object.__new__(UserInstance)
+        instance.command = Mock(return_value=["owned-test-binary"])
+        for args, limit in (
+            (("core", "start"), 120), (("core", "stop"), 120), (("core", "restart"), 120),
+            (("core", "install"), 20), (("rules",), 20), (("logs", "--lines", "1"), 20),
+            (("stats",), 20), (("status", "--json"), 20),
+        ):
+            with self.subTest(args=args), patch("e2e_instance.subprocess.run") as run:
+                self.assertIs(instance.run_captured(*args), run.return_value)
+                run.assert_called_once_with(["owned-test-binary"], input=None, capture_output=True, timeout=limit)
+                instance.command.assert_called_with(*args)
+        with patch("e2e_instance.subprocess.run") as run:
+            instance.run_captured("profile", "edit", default_timeout=60, body=b"draft")
+            run.assert_called_once_with(["owned-test-binary"], input=b"draft", capture_output=True, timeout=60)
+
+    def test_listener_conflict_waits_for_the_reviewed_dispatch(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("ports-e2e.py")))["wait_listener_dispatch"]
+        journal, change = Mock(), Mock()
+        change.poll.return_value = None
+        transaction = {"Old": "generation-a", "listener_patch": True}
+        journal.read_bytes.side_effect = [
+            FileNotFoundError, json.dumps(transaction), json.dumps(dict(transaction, reloading={"pid": 17})),
+        ]
+        with patch("time.monotonic", side_effect=[0, 13, 17]), patch("time.sleep") as sleep:
+            wait(journal, change, 17, "generation-a")
+            self.assertEqual(sleep.call_count, 2)
+
+    def test_listener_conflict_rejects_unrelated_transactions_and_early_exit(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("ports-e2e.py")))["wait_listener_dispatch"]
+        journal, change = Mock(), Mock()
+        change.poll.return_value = None
+        pending = {"Old": "generation-a", "listener_patch": True, "reloading": {"pid": 17}}
+        for replacement, reason in [({"Old": "generation-b"}, "Unexpected transaction"),
+                                    ({"listener_patch": False}, "Unexpected transaction"),
+                                    ({"reloading": {"pid": 18}}, "different core")]:
+            journal.read_bytes.return_value = json.dumps(dict(pending, **replacement))
+            with self.subTest(reason=reason), self.assertRaisesRegex(AssertionError, reason):
+                wait(journal, change, 17, "generation-a")
+        journal.read_bytes.side_effect = FileNotFoundError
+        with patch("time.monotonic", side_effect=[0, 61]), self.assertRaisesRegex(AssertionError, "still running"):
+            wait(journal, change, 17, "generation-a")
+        change.poll.return_value = 1
+        with self.assertRaisesRegex(AssertionError, "exited before listener dispatch"):
+            wait(journal, change, 17, "generation-a")
+
+    def test_committed_install_only_retries_an_explicit_read_failure(self):
+        actions = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["wait_install_result"]
+        normal = "Import config  Start core"
+        for screen, clicks in ((normal, []), ("Could not refresh the service status.  ›[Refresh]", ["[Refresh]"])):
+            with self.subTest(screen=screen):
+                terminal = Mock()
+                terminal.screen.text.return_value = screen
+                terminal.wait_until.side_effect = lambda ready, *a, **kw: self.assertTrue(ready())
+                terminal.click_text.side_effect = lambda label: setattr(terminal.screen.text, "return_value", normal)
+                terminal.wait.side_effect = lambda label, **kw: self.assertIn(label, terminal.screen.text())
+                actions(terminal, "Import config")
+                self.assertEqual([c.args[0] for c in terminal.click_text.call_args_list], clicks)
+                terminal.key.assert_not_called()
+
+    def test_start_acknowledges_only_a_completed_running_install(self):
+        leave = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["leave_started_install"]
+        result = "Installation complete  ✓  ● Running  [Import config] ›[View overview]"
+        for screen, should_click in ((result, True), ("● Running", False),
+                                     (result.replace("● Running", "○ Stopped"), False),
+                                     (result.replace("View overview", "Start core"), False)):
+            with self.subTest(screen=screen):
+                terminal = Mock()
+                terminal.screen.text.return_value = screen
+                terminal.text.return_value = ""
+                leave(terminal, 0)
+                if should_click:
+                    terminal.click_text.assert_called_once_with("[View overview]")
+                else:
+                    terminal.click_text.assert_not_called()
+                terminal.key.assert_not_called()
+
     def test_kitty_counts_startup_icons_through_the_first_plot_only(self):
         graphics = runpy.run_path(str(Path(__file__).with_name("graphics-pty.py")))
         end = graphics["FRAME_END"]
@@ -116,14 +195,110 @@ class PollingTests(unittest.TestCase):
         self.assertEqual(terminal.intervals, [0.1])
 
     def test_proxy_save_waits_for_the_new_port_on_the_actionable_settings_row(self):
-        terminal = PollingTerminal([{}, {}, {}, {}])
+        terminal = PollingTerminal([{}, {}, {}, {}, {}])
         saved = "Proxy Ports  17897\nEnter Edit ports"
         terminal.screen.text = Mock(side_effect=[
             "Edit Proxy Ports\n" + saved, "Proxy Ports  17897\nSaving",
-            "Proxy Ports  7897\nOther row 17897\nEnter Edit ports", saved,
+            "Proxy Ports  7897\nOther row 17897\nEnter Edit ports", "Proxy Ports  178970\nEnter Edit ports", saved,
         ])
         terminal.wait_proxy_port_saved(17897)
-        self.assertEqual(len(terminal.intervals), 4)
+        self.assertEqual(len(terminal.intervals), 5)
+
+    def test_review_waits_for_a_slow_validation_once_without_submitting_it(self):
+        terminal = PollingTerminal()
+        terminal.key = Mock()
+        terminal.screen.text = lambda: "Checking changes\nChecking runtime settings\nChecking port availability"
+        terminal.wait = Mock(side_effect=[smoke.WaitTimeout("still validating"), None])
+        smoke.wait_runtime_review(terminal, "Removing the last account")
+        self.assertEqual([call.args for call in terminal.wait.call_args_list], [("Removing the last account",)] * 2)
+        self.assertEqual([call.kwargs["timeout"] for call in terminal.wait.call_args_list], [20, 100])
+        terminal.key.assert_not_called()
+
+    def test_expired_review_does_not_chain_a_previous_screen_into_the_final_error(self):
+        terminal = PollingTerminal()
+        terminal.screen.text = lambda: "Checking runtime settings"
+        terminal.wait = Mock(side_effect=[smoke.WaitTimeout("earlier screen"), smoke.WaitTimeout("last screen")])
+        with self.assertRaisesRegex(smoke.WaitTimeout, "last screen") as raised:
+            smoke.wait_runtime_review(terminal, "Apply & restart")
+        self.assertIsNone(raised.exception.__context__)
+
+    def test_review_rejects_unexpected_or_incomplete_screens_without_retry(self):
+        for message, closed, synchronized, state in (
+            ("Edit User Authentication\nCancel   Save", False, False, "text"),
+            ("Applying runtime settings", False, False, "text"),
+            ("Checking runtime settings", True, False, "text"),
+            ("Checking runtime settings", False, True, "text"),
+            ("Checking runtime settings", False, False, "csi"),
+        ):
+            with self.subTest(message=message, closed=closed, synchronized=synchronized, state=state):
+                terminal = PollingTerminal()
+                terminal.screen.text = lambda: message
+                terminal.closed, terminal.screen.synchronized, terminal.screen.state = closed, synchronized, state
+                terminal.wait = Mock(side_effect=smoke.WaitTimeout("missing review"))
+                with self.assertRaisesRegex(smoke.WaitTimeout, "missing review"):
+                    smoke.wait_runtime_review(terminal, "Apply & restart")
+                terminal.wait.assert_called_once_with("Apply & restart", timeout=20)
+
+    def test_hot_save_waits_once_more_only_for_a_visible_operation(self):
+        terminal = PollingTerminal()
+        terminal.key = Mock()
+        timeouts = []
+        saved = "Proxy Ports  17897\nEnter Edit ports"
+
+        def observe(done, problem, *, timeout):
+            timeouts.append(timeout)
+            terminal.screen.text = lambda: "Applying runtime settings\n" + saved
+            self.assertFalse(done())
+            if len(timeouts) == 1:
+                raise smoke.WaitTimeout(problem)
+            terminal.screen.text = lambda: saved
+            self.assertTrue(done())
+
+        terminal.wait_until = observe
+        terminal.wait_proxy_port_saved(17897)
+        self.assertEqual(timeouts, [30, 90])
+        terminal.key.assert_not_called()
+
+    def test_hot_save_never_extends_a_stalled_or_incomplete_screen(self):
+        for message, closed, synchronized, state in (
+            ("Edit Proxy Ports", False, False, "text"),
+            ("Applying runtime settings", True, False, "text"),
+            ("Applying runtime settings", False, True, "text"),
+            ("Applying runtime settings", False, False, "csi"),
+        ):
+            with self.subTest(message=message, closed=closed, synchronized=synchronized, state=state):
+                terminal = PollingTerminal()
+                terminal.screen.text = lambda: message
+                terminal.closed, terminal.screen.synchronized, terminal.screen.state = closed, synchronized, state
+                terminal.wait_until = Mock(side_effect=smoke.WaitTimeout("not saved"))
+                with self.assertRaisesRegex(AssertionError, "not saved"):
+                    terminal.wait_proxy_port_saved(17897)
+                terminal.wait_until.assert_called_once()
+
+    def test_runtime_rules_retries_only_an_explicit_read_timeout(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["wait_runtime_rules"]
+        deadline = "Could not load rules\ncontext deadline exceeded\nRetry"
+        for text, retry in ((deadline, True), ("All remaining traffic", False)):
+            terminal = PollingTerminal([{}])
+            terminal.key = Mock()
+            terminal.screen.text = lambda: text
+            terminal.wait = Mock()
+            wait(terminal)
+            if retry:
+                terminal.key.assert_called_once_with(b"\x12")
+                terminal.wait.assert_called_once_with("All remaining traffic")
+            else:
+                terminal.key.assert_not_called()
+                terminal.wait.assert_not_called()
+
+        for text in ("Could not load rules\nRetry", "context deadline exceeded\nRetry",
+                     "Could not load rules\ncontext deadline exceeded"):
+            terminal = PollingTerminal([{"closed": True}])
+            terminal.screen.text = lambda: text
+            terminal.key = Mock()
+            with self.assertRaises(smoke.WaitTimeout):
+                wait(terminal)
+            terminal.key.assert_not_called()
 
     def test_controller_save_waits_for_an_actionable_listener_row(self):
         action = "Enter Edit HTTP(S) Listener"
@@ -131,6 +306,132 @@ class PollingTests(unittest.TestCase):
         terminal.screen.text = Mock(side_effect=["Saving", "Edit External Control (API)\n" + action, action])
         terminal.wait_controller_saved()
         self.assertEqual(len(terminal.intervals), 3)
+
+    def test_running_controller_restart_waits_for_the_new_actionable_row(self):
+        terminal = PollingTerminal()
+        action = "Enter Edit HTTP(S) Listener"
+
+        def observe(done, problem, *, timeout):
+            self.assertEqual(timeout, 120)
+            for overlay in ("Apply & restart", "Applying runtime settings", "[Back to Settings]"):
+                terminal.screen.text = lambda: overlay + "\n" + action
+                self.assertFalse(done())
+            terminal.screen.text = lambda: action
+            self.assertTrue(done())
+
+        terminal.wait_until = observe
+        terminal.wait_controller_saved(restart=True)
+
+    def test_runtime_refresh_does_not_acknowledge_a_second_error(self):
+        terminal = PollingTerminal()
+        result = "Runtime settings applied\nCould not refresh the dashboard\n[Back to Settings]"
+        terminal.screen.setting_control = Mock(side_effect=[None, (50, 17)])
+        terminal.screen.text = lambda: result
+        terminal.key, terminal.wait_absent = Mock(), Mock()
+        calls = []
+
+        def observe(done, problem, *, timeout):
+            calls.append(timeout)
+            self.assertEqual(done(), len(calls) == 1)
+            if len(calls) == 2:
+                # The disabled listener temporarily gave focus to another setting.
+                terminal.screen.text = lambda: "Enter Choose language"
+                self.assertFalse(done())
+                self.assertTrue(done())
+                terminal.screen.setting_control.assert_called_with("HTTP(S) Listener", "⚙")
+
+        terminal.wait_until = observe
+        terminal.wait_controller_saved()
+        self.assertEqual(calls, [30, 120])
+        self.assertEqual([c.args[0] for c in terminal.key.call_args_list], [b"\r", b"\x12"])
+
+    def test_keepalive_validates_its_own_commit_and_fresh_snapshot(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["wait_keepalive_saved"]
+        terminal = PollingTerminal()
+        terminal.key, terminal.wait_absent = Mock(), Mock()
+        terminal.screen.setting_control = Mock(side_effect=[None, (45, 12), (50, 20)])
+        suffix = "Could not refresh the dashboard\n[Back to Settings]"
+        terminal.screen.text = Mock(side_effect=[
+            "Runtime settings applied\n" + suffix, "TCP Keep Alive saved\nCould not publish\n" + suffix,
+            "TCP Keep Alive saved\n" + suffix, "Enter Choose language", "Enter Choose language",
+        ])
+        calls = []
+
+        def observe(done, problem, *, timeout):
+            calls.append(timeout)
+            if len(calls) == 1:
+                self.assertFalse(done())
+            self.assertFalse(done())
+            self.assertTrue(done())
+
+        terminal.wait_until = observe
+        wait(terminal, True)
+        self.assertEqual(calls, [30, 120])
+        terminal.screen.setting_control.assert_called_with("TCP Keep Alive", "On ❯")
+        self.assertEqual([c.args[0] for c in terminal.key.call_args_list], [b"\r", b"\x12"])
+
+    def test_auth_editor_opens_from_the_saved_row_even_when_the_title_is_repeated(self):
+        open_auth = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["open_auth"]
+        for count, summary in ((0, "Not configured ❯"), (1, "1 user ❯")):
+            with self.subTest(count=count):
+                terminal = Mock()
+                terminal.screen = smoke.Screen(60, 5)
+                terminal.screen.feed(("User Authentication saved\r\n\r\n"
+                                      f"User Authentication    {summary}\r\n"
+                                      "Enter Edit User Authentication").encode())
+                terminal.wait_until.side_effect = lambda ready, *a, **kw: self.assertTrue(ready())
+                open_auth(terminal, count)
+                terminal.click.assert_called_once_with(23, 2)
+                terminal.click_text.assert_not_called()
+                terminal.wait.assert_called_once_with("Add user", timeout=30)
+
+    def test_account_save_waits_for_both_scrolled_fields_without_printing_the_value(self):
+        enter = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["enter_account"]
+        terminal = Mock()
+        value = "fixture-value-not-for-output"
+
+        def observe(ready, description, *, timeout):
+            self.assertNotIn(value[-8:], description)
+            for text in ("replacement", value, "replacement " + value[:-1]):
+                terminal.screen.text.return_value = text
+                self.assertFalse(ready())
+            terminal.screen.text.return_value = "replacement  Password  " + value[-10:]
+            self.assertTrue(ready())
+
+        terminal.wait_until.side_effect = observe
+        enter(terminal, "replacement", value)
+        terminal.wait_until.assert_called_once()
+        self.assertEqual([c.args[0] for c in terminal.paste.call_args_list], ["replacement", value])
+        terminal.key.assert_called_once_with(b"\t")
+
+    def test_connections_tab_only_dismisses_an_obscuring_dashboard_timeout(self):
+        module = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))
+        for tab, message, control, dismiss in (
+                ("", "context deadline exceeded", "⚙", True),
+                ("Connections & DNS", "context deadline exceeded", "⚙", False),
+                ("", "Could not publish", "⚙", False),
+                ("", "context deadline exceeded", "—", False)):
+            with self.subTest(tab=tab, message=message, control=control):
+                terminal = Mock()
+                terminal.screen = smoke.Screen(180, 60)
+                terminal.screen.feed(("\x1b[3;174H×" + f"\x1b[6;130H{message}"
+                                      f"\x1b[7;103HPorts & Access    {tab}"
+                                      f"\x1b[23;105HHTTP(S) Listener   {control}").encode())
+                module["open_connections_after_controller"](terminal)
+                if dismiss:
+                    terminal.click.assert_called_once_with(173, 2)
+                else:
+                    terminal.click.assert_not_called()
+                terminal.click_text.assert_called_once_with("Connections & DNS")
+
+    def test_controller_toggle_uses_the_restart_wait_only_for_a_running_core(self):
+        toggle = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["toggle_controller"]
+        for running in (False, True):
+            terminal = Mock()
+            terminal.screen.setting_control.return_value = (20, 12)
+            toggle(terminal, True, running=running)
+            terminal.wait_controller_saved.assert_called_once_with(restart=running)
+            self.assertEqual(terminal.click_text.call_count, int(running))
 
     def test_profile_card_age_tracks_fetch_and_can_cross_a_minute_during_save(self):
         module = runpy.run_path(str(Path(__file__).with_name("profiles-pty.py")))
@@ -272,9 +573,9 @@ class PollingTests(unittest.TestCase):
         terminal.screen.text = lambda: "Could not refresh the service status.  ›[Refresh]"
         terminal.click_text = Mock()
         terminal.wait = Mock()
-        module["wait_install_result"](terminal, "Import config")
-        terminal.click_text.assert_called_once_with("Refresh")
-        terminal.wait.assert_called_once_with("Import config", timeout=30)
+        module["wait_install_result"](terminal, "Running")
+        terminal.click_text.assert_called_once_with("[Refresh]")
+        terminal.wait.assert_called_once_with("Running", timeout=120)
         terminal.screen.text = lambda: "Installation complete  Running"
         module["wait_install_result"](terminal, "Running")
         terminal.click_text.assert_called_once()
@@ -286,13 +587,14 @@ class PollingTests(unittest.TestCase):
         terminal.screen.text = lambda: "Installation complete  Running\n[Import config] [View overview]"
         terminal.raw.extend(b"refresh current state: earlier operation")
         start = len(terminal.text())
-        module["dismiss_recovered_install"](terminal, start)
+        terminal.settle = Mock()
+        module["leave_started_install"](terminal, start)
         terminal.click_text.assert_not_called()
         terminal.raw.extend(b"refresh current state: context deadline exceeded")
-        module["dismiss_recovered_install"](terminal, start)
-        terminal.click_text.assert_called_once_with("View overview")
+        module["leave_started_install"](terminal, start)
+        terminal.click_text.assert_called_once_with("[View overview]")
         terminal.screen.text = lambda: "Installation complete  Unknown\n[Refresh] [View overview]"
-        module["dismiss_recovered_install"](terminal, start)
+        module["leave_started_install"](terminal, start)
         terminal.click_text.assert_called_once()
 
     def test_overview_cards_wait_for_the_outline_before_reading_a_heading(self):

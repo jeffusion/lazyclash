@@ -143,7 +143,7 @@ func TestActiveWildcardDoesNotMaskInvalidNewBindAddress(t *testing.T) {
 		ln.Close()
 		t.Skip("reserved documentation IP assigned to this machine")
 	}
-	if err := checkRuntimePorts(t.Context(), current, next, service.Status{Active: true}); err == nil || !strings.Contains(err.Error(), "cannot bind") {
+	if err := (&App{}).checkRuntimePorts(t.Context(), current, next, service.Status{Active: true}); err == nil || !strings.Contains(err.Error(), "cannot bind") {
 		t.Fatalf("invalid active wildcard-to-specific bind accepted: %v", err)
 	}
 }

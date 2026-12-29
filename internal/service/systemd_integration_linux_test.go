@@ -12,6 +12,29 @@ import (
 	"time"
 )
 
+func TestAuthorizedSystemdProcessRequiresLocalNetworkNamespace(t *testing.T) {
+	s, _ := testManager(t)
+	s.Home = t.TempDir()
+	base := filepath.Join(s.Home, "installation")
+	testutil.NoError(t, os.Mkdir(base, 0700))
+	record := []byte(`{"id":"abcdefabcdefabcdefabcdef","backend":"systemd","network_admin":true}`)
+	testutil.NoError(t, os.WriteFile(filepath.Join(base, InstanceFile), record, 0600))
+	inspect := func(pid int, state string) (Status, error) {
+		reply := fmt.Sprintf("LoadState=loaded\nActiveState=%s\nMainPID=%d\n", state, pid)
+		return s.parseProcess(t.Context(), s.Name, 252, []byte(reply))
+	}
+	if _, err := inspect(2147483647, "active"); err == nil {
+		t.Fatal("trusted a running service without a verifiable network namespace")
+	}
+	status, err := inspect(os.Getpid(), "active")
+	testutil.NoError(t, err)
+	if !status.Active || status.PID != os.Getpid() {
+		t.Fatalf("local service was not recognized: %+v", status)
+	}
+	_, err = inspect(0, "inactive")
+	testutil.NoError(t, err)
+}
+
 // Explicitly opt in on a dedicated Linux VM. These queries use the real
 // manager and logind, without installing a unit or changing linger.
 func TestSystemdManagerIntegration(t *testing.T) {

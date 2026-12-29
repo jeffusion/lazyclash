@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"time"
 
@@ -148,7 +149,16 @@ func (a *App) subscriptionProxyClient(ctx context.Context, target profileDownloa
 		return nil, errSubscriptionProxyUnavailable
 	}
 	ownsListener := func(bind string) bool {
-		return !a.hasLiveListeners() || (pid > 0 && process.SharesNetworkNamespace(pid) && process.OwnsTCP(pid, bind))
+		if !a.hasLiveListeners() {
+			return true
+		}
+		if pid <= 1 {
+			return false
+		}
+		if m.networkAdmin && os.Geteuid() != 0 {
+			return a.confirmListenerSockets(pid, m, m) == nil
+		}
+		return process.SharesNetworkNamespace(pid) && process.OwnsTCP(pid, bind)
 	}
 	for _, candidate := range [...]struct {
 		saved int

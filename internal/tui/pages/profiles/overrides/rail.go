@@ -60,7 +60,7 @@ func RailID(home bool, row int) string {
 	}
 }
 
-var PreviewTabs = [...]string{"source", "effective", "diff", "diagnostics"}
+var PreviewTabs = [...]string{"source", "effective", "diff", "diagnostics", "tun"}
 
 // Use the same concise type in the rail, a narrow detail, and the expanded
 // document. The editor's action title remains separate.

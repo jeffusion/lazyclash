@@ -53,8 +53,7 @@ func (a *App) saveCoreSettingsLocked(ctx context.Context, m manifest, base deplo
 	if base.target != edit.Generation || !edit.singleSetting() {
 		return nil, staleCoreEdit()
 	}
-	change := generationUpdate{apply: controller.Client.Reload}
-	cfg, err := a.coreEditConfig(ctx, base.raw, &m, edit, &change)
+	cfg, err := a.coreEditConfig(ctx, base.raw, &m, edit)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +69,7 @@ func (a *App) saveCoreSettingsLocked(ctx context.Context, m manifest, base deplo
 	}
 	defer candidate.Close()
 	var required *CoreRestartConfirmation
+	change := generationUpdate{apply: controller.Client.Reload}
 	change.authorize = func(status service.Status, restart bool) (bool, error) {
 		if !restart {
 			if confirmation != nil {
@@ -102,7 +102,7 @@ func (a *App) saveCoreSettingsLocked(ctx context.Context, m manifest, base deplo
 	return required, err
 }
 
-func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit CoreSettingsEdit, change *generationUpdate) ([]byte, error) {
+func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit CoreSettingsEdit) ([]byte, error) {
 	if edit.IPv6 != "" {
 		next, err := m.CoreSettings.With("ipv6", edit.IPv6)
 		if err != nil || next == m.CoreSettings {
@@ -113,13 +113,11 @@ func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit 
 		if err != nil || !m.TUN {
 			return cfg, err
 		}
-		current := a.activeTUNIPv4Only(*m)
+		// Rebuild from the pinned inputs so an explicit inet6-address survives.
+		// The native reload must use the new family, not the live device's.
 		m.tunIPv4Only = a.detectTUNIPv4Only(ctx, *m)
-		if current != m.tunIPv4Only {
-			// Changing the address family requires recreating the device and routes.
-			change.apply = nil
-		}
-		return mihomo.WithTUNFamily(cfg, m.tunIPv4Only)
+		m.changedFamily = true
+		return a.tunConfig(ctx, m, cfg)
 	}
 
 	if edit.KeepAlive != nil {
@@ -147,6 +145,6 @@ func (a *App) coreEditConfig(ctx context.Context, raw []byte, m *manifest, edit 
 	if err != nil {
 		return nil, err
 	}
-	m.EditNotices = built.notices
+	m.useBuild(built)
 	return built.config, nil
 }

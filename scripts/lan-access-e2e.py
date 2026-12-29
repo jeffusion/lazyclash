@@ -9,7 +9,7 @@ import subprocess
 
 from e2e_instance import UnixHTTPConnection, UserInstance
 from geodata_e2e import accepted, geosite, local_sources
-from pty_driver import Terminal
+from pty_driver import Terminal, wait_runtime_review, wait_runtime_saved
 
 
 DOMAIN = "lan-probe.fixture.invalid"
@@ -71,6 +71,16 @@ def check_mac_proxy(address, port, origin, reachable):
     else:
         assert result.returncode == 7, f"expected the host connection to be refused, got curl {result.returncode}"
     assert origin.requests.count("/routed") == previous + int(reachable), "unexpected host traffic at VM origin"
+
+
+def wait_lan_saved(terminal, enabled, *, restart=False):
+    face = "░░██" if enabled else "██░░"
+
+    def ready(text, _refreshed):
+        return "Binding address" not in text and terminal.screen.setting_control("Allow LAN", face)
+
+    wait_runtime_saved(terminal, ready, "LAN switch did not reflect the saved state", restart=restart)
+    terminal.settle()
 
 
 def verify(instance, origin, output):
@@ -140,25 +150,18 @@ def verify(instance, origin, output):
             terminal.settle()
             terminal.click_text("Save")
 
-        def returned(enabled):
-            terminal.wait_absent("Binding address", timeout=30)
-            face = "░░██" if enabled else "██░░"
-            terminal.wait_until(lambda: terminal.screen.setting_control("Allow LAN", face),
-                                "LAN switch did not reflect the saved state", timeout=30)
-            terminal.settle()
-
         toggle(address)
-        returned(True)
+        wait_lan_saved(terminal, True)
         assert check_state(True, address, []) == original_pid
         toggle()
-        returned(False)
+        wait_lan_saved(terminal, False)
         assert check_state(False, address, []) == original_pid
 
         # The running core keeps its rules in memory. On the next edit the real
         # validator must fetch and publish the missing GeoSite, requiring a restart.
         geo.unlink()
         toggle("*")
-        terminal.wait("Apply & restart")
+        wait_runtime_review(terminal, "Apply & restart")
         terminal.wait("active connections will be interrupted")
         terminal.wait("No account required")
         terminal.settle()
@@ -168,13 +171,14 @@ def verify(instance, origin, output):
         terminal.wait("Binding address")
         assert not geo.exists() and lifecycle_events(unit) == initial
         terminal.click_text("Save")
+        wait_runtime_review(terminal, "Apply & restart")
         terminal.click_text("Apply & restart")
-        returned(True)
+        wait_lan_saved(terminal, True, restart=True)
         assert geo.read_bytes() == origin.content["/geosite"]
         restarted_pid = check_state(True, "*", [STOPPED, STARTED])
         assert restarted_pid != original_pid, "confirmed restart kept the original process"
         toggle()
-        returned(False)
+        wait_lan_saved(terminal, False)
         assert check_state(False, "*", [STOPPED, STARTED]) == restarted_pid
         terminal.exit()
     except Exception:

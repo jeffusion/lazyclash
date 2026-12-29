@@ -93,13 +93,13 @@ func TestWizardNetworkBilingualLabelsKeepIndependentResults(t *testing.T) {
 	}
 }
 
-func TestReleaseVerificationDetailsDescribeActualChecksWithoutOfficialDigestClaim(t *testing.T) {
+func TestReleaseVerificationDescribesOfficialArchiveDigestAndSignatureLimit(t *testing.T) {
 	for _, sample := range []struct {
 		language string
 		checks   []string
 	}{
-		{"en", []string{"TLS", "gzip decompression", "archive integrity", "executable version", "No independent upstream digest or signature is verified."}},
-		{"zh-Hans", []string{"TLS", "完整解压 gzip", "压缩包完整性", "可执行文件版本", "未验证独立的上游摘要或签名。"}},
+		{"en", []string{"TLS", "gzip decompression", "archive integrity", "executable version", "SHA-256", "direct GitHub API", "no signature check"}},
+		{"zh-Hans", []string{"TLS", "完整解压 gzip", "压缩包完整性", "可执行文件版本", "SHA-256", "直连 GitHub API", "未验证签名"}},
 	} {
 		t.Run(sample.language, func(t *testing.T) {
 			assertChecks := func(name, screen string) {
@@ -110,9 +110,9 @@ func TestReleaseVerificationDetailsDescribeActualChecksWithoutOfficialDigestClai
 						t.Fatalf("%s omitted actual verification detail %q: %s", name, check, plain)
 					}
 				}
-				for _, claim := range []string{"SHA256", "GitHub API", "Release digest source", "Checksum source", "发布摘要来源", "校验值来源"} {
+				for _, claim := range []string{"No independent upstream digest", "未验证独立的上游摘要"} {
 					if strings.Contains(plain, claim) {
-						t.Fatalf("%s claimed an unavailable upstream digest: %s", name, plain)
+						t.Fatalf("%s showed obsolete verification guidance: %s", name, plain)
 					}
 				}
 			}

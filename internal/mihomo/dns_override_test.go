@@ -1,13 +1,13 @@
 package mihomo
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bytes"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestDNSOverrideInheritsUnselectedFieldsAndPreservesPolicyOrder(t *testing.T) {
@@ -20,7 +20,7 @@ func TestDNSOverrideInheritsUnselectedFieldsAndPreservesPolicyOrder(t *testing.T
 `)
 	opts.GlobalOverride = []byte("dns: {enhanced-mode: redir-host, ipv6: true}\n")
 	opts.Overrides = []byte("dns: {enable: false, nameserver: [192.0.2.7], listen: ':53'}\n")
-	opts.ServiceName = "lazyclash-test"
+
 	opts.DNSOverride = DNSOverride{Enabled: true, EnhancedMode: "fake-ip", Nameservers: " 192.0.2.8 \r\n \nhttps://resolver.example/dns-query#DIRECT"}
 	for _, tun := range []bool{false, true} {
 		opts.TUN = tun

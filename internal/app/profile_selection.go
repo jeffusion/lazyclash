@@ -76,7 +76,7 @@ func (a *App) applyProfileLocked(ctx context.Context, lib profile.Library, old [
 // Publish the validated selection even when its effective YAML matches the
 // previous one. The publisher chooses how to apply it to a running service.
 func (a *App) publishProfileSelection(ctx context.Context, old string, m manifest, built profileBuild, status service.Status, candidate *geoCandidate) error {
-	m.Applied, m.Build, m.EditNotices = built.recipe.Profile, &built.recipe, built.notices
+	m.useBuild(built)
 	return a.publishProfileGeneration(ctx, old, m, built.config, status, generationUpdate{apply: controller.Client.Reload, reloadGeo: true}, candidate)
 }
 

@@ -1,25 +1,31 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/process"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 )
 
 // Redir UDP is optional. Its owned socket can mask whether the new listener
 // will bind successfully until Mihomo releases the old one.
-func redirOwnsUDPConflict(pid int, old mihomo.ListenerOptions, target mihomo.ListenerEndpoint) bool {
+func (a *App) redirOwnsUDPConflict(ctx context.Context, pid int, m manifest, target mihomo.ListenerEndpoint) bool {
+	old := m.Listeners
 	port := old.SupportedListeners().RedirPort
 	redir := mihomo.ListenerEndpoint{Network: "udp", Address: old.ProxyListenAddress(port)}
 	if port == 0 || !target.Conflicts(redir) {
 		return false
 	}
-	sockets, err := process.Listeners(pid, map[int]bool{port: true})
+	sockets, err := a.managedSockets(ctx, pid, m, map[int]bool{port: true})
 	if err != nil {
 		return false
 	}
@@ -60,7 +66,9 @@ func (a *App) confirmListenerSockets(pid int, old, next manifest) error {
 			ports[n] = true
 		}
 	}
-	listeners, err := process.Listeners(pid, ports)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	listeners, err := a.managedSockets(ctx, pid, next, ports)
 	if err != nil {
 		return diag.New("diagnostic.settings.listenerInspect", "could not inspect the managed Mihomo process sockets: %w", err)
 	}
@@ -96,4 +104,30 @@ func appendOptionalRedirUDP(endpoints []mihomo.ListenerEndpoint, opts mihomo.Lis
 		return append(endpoints, mihomo.ListenerEndpoint{Network: "udp", Address: opts.ProxyListenAddress(opts.RedirPort)})
 	}
 	return endpoints
+}
+
+func (a *App) managedSockets(ctx context.Context, pid int, m manifest, ports map[int]bool) ([]process.Listener, error) {
+	sockets, err := process.Listeners(pid, ports)
+	uid := os.Geteuid()
+	if !errors.Is(err, os.ErrPermission) || !m.networkAdmin || uid == 0 {
+		return sockets, err
+	}
+	// A file-capability exec is not dumpable. Restrict the alternative
+	// observation to this exact approved image and require both the peer
+	// credentials and the ports reported on that authenticated Unix API.
+	if err := a.tunApproval(m).Check(uid); err != nil {
+		return nil, err
+	}
+	if err := tun.VerifyProcess(pid, uid, true); err != nil {
+		return nil, err
+	}
+	listeners := m.Listeners.SupportedListeners()
+	expected := map[string]int{
+		"mixed-port": m.Port, "port": listeners.HTTPPort, "socks-port": listeners.SOCKSPort,
+		"redir-port": listeners.RedirPort, "tproxy-port": listeners.TProxyPort,
+	}
+	if err := a.controllerClient(m, pid).ConfirmProxyPorts(ctx, expected); err != nil {
+		return nil, err
+	}
+	return process.AccountListeners(uid, ports)
 }

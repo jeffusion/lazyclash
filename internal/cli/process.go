@@ -13,12 +13,12 @@ import (
 
 // Run handles process signals for the product and the isolated CLI fixture.
 func Run(home, name string, args []string) int {
-	if len(args) > 0 && args[0] == "__tun" {
+	if len(args) > 0 && args[0] == "__core-permission" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := tun.Run(ctx, args[1:]); err != nil {
+		if err := tun.RunApproval(ctx, args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			return 1
+			return tun.ApprovalExitCode(err)
 		}
 		return 0
 	}

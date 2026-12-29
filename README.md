@@ -74,6 +74,8 @@ brew install --cask nelvko/tap/lazyclash
 2. 按向导安装 Mihomo，然后导入订阅链接或本地 YAML 配置。
 3. 回到「概览」，在「内核状态」中选择「启动」。
 
+**Linux 虚拟网卡默认关闭。** 普通代理无需 sudo。首次开启虚拟网卡会请求管理员批准，Mihomo 可接管整台主机的网络，包括其他账号和系统服务。日常开关保留内核 PID 和网络权限。要移除权限，请在虚拟网卡设置中选择「撤销授权」。[权限边界](docs/permissions.md) · [参数与优先级](docs/settings.md#虚拟网卡)
+
 ## 终端代理
 
 在 Linux 交互式 Bash、Zsh 或 Fish 中运行 `lazyclash on`，首次使用按提示激活。每次开启都会在返回提示符后写入六个代理地址。已加载集成时，**`lazyclash off` 会清除全部六个地址**，包括继承和手改的地址，并还原未被手改的绕过列表。默认保持内核运行，`lazyclash off --stop` 会同时停机。

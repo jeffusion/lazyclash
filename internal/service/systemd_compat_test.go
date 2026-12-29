@@ -15,10 +15,11 @@ import (
 
 func TestSystemdVersionSelectsStatusProperties(t *testing.T) {
 	for _, tc := range []struct {
-		version  string
-		restarts bool
+		version              string
+		invocation, restarts bool
 	}{
-		{"219", false}, {"252.39-1~deb12u1", true}, {"257 (257.3)", true},
+		{"219", false, false}, {"231", false, false}, {"232", true, false},
+		{"235", true, true}, {"252.39-1~deb12u1", true, true}, {"257 (257.3)", true, true},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			s, _ := testManager(t)
@@ -33,7 +34,8 @@ func TestSystemdVersionSelectsStatusProperties(t *testing.T) {
 					return []byte("Version=" + tc.version + "\n"), nil
 				}
 				query := strings.Join(args, " ")
-				if strings.Contains(query, "NRestarts") != tc.restarts || !strings.Contains(query, "ExecMainStartTimestampMonotonic") {
+				if strings.Contains(query, "NRestarts") != tc.restarts || strings.Contains(query, "InvocationID") != tc.invocation ||
+					!strings.Contains(query, "ExecMainStartTimestampMonotonic") {
 					t.Fatalf("unexpected properties: %s", query)
 				}
 				return []byte("LoadState=loaded\nActiveState=active\nMainPID=42\nUnitFileState=enabled\n"), nil

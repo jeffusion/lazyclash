@@ -76,6 +76,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 		expected := current
 		if original.installationID == "" {
 			expected.installationID = ""
+			expected.networkAdmin = false
 		}
 		if *original != expected {
 			return plan, nil, diag.New("diagnostic.settings.editChanged", "listener settings changed while editing; reopen the editor")
@@ -175,7 +176,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	effective, err := mihomo.EffectiveListeners(mihomo.BuildOptions{
 		Base: deployed.raw, Controller: active.HTTPControllerAddress(), Secret: secret, MixedPort: active.MixedPort,
 		Listeners: active.ListenerOptions, ProxyUsers: users, AccessRules: &active.AccessRules,
-		TUN: m.TUN, TUNIPv4Only: m.tunIPv4Only, ServiceName: a.Name,
+		TUN: m.TUN, TUNIPv4Only: m.tunIPv4Only, TUNSettings: m.TUNSettings,
 	})
 	if err != nil {
 		return plan, nil, err
@@ -213,7 +214,7 @@ func (a *App) checkRuntimeListeners(ctx context.Context, current manifest, propo
 	if err := a.checkListenerFiles(ctx, proposed); err != nil {
 		return err
 	}
-	return checkRuntimePorts(ctx, current, proposed, status)
+	return a.checkRuntimePorts(ctx, current, proposed, status)
 }
 
 // Include the exact instance, files and process in both review and commit.

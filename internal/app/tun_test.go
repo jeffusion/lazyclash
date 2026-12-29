@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nelvko/lazyclash/internal/mihomo"
+	"github.com/nelvko/lazyclash/internal/mihomo/geodata/geotest"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
@@ -34,7 +35,12 @@ func (s *tunService) ServiceScope() service.Scope { return s.scope }
 
 type testNetwork struct{ *tunService }
 
-func (n testNetwork) Authorized() bool { return !n.unauthorized }
+func (n testNetwork) VerifyAuthorization() error {
+	if n.unauthorized {
+		return errors.New("not authorized")
+	}
+	return nil
+}
 func (n testNetwork) event(event string) error {
 	n.events = append(n.events, event)
 	if n.fail == event {
@@ -47,9 +53,11 @@ func (n testNetwork) event(event string) error {
 	return nil
 }
 
-func (n testNetwork) Check(context.Context) error   { return n.event("check") }
-func (n testNetwork) Prepare(context.Context) error { return n.event("prepare") }
-func (n testNetwork) Commit(context.Context, int) error {
+func (n testNetwork) Check(context.Context) error                             { return n.event("check") }
+func (n testNetwork) Prepare(context.Context) error                           { return n.event("prepare") }
+func (testNetwork) Lock(context.Context, int, string, mihomo.TUNConfig) error { return nil }
+func (testNetwork) Unlock()                                                   {}
+func (n testNetwork) Commit(context.Context, int, mihomo.TUNConfig) error {
 	if err := n.event("commit"); err != nil {
 		return err
 	}
@@ -57,7 +65,9 @@ func (n testNetwork) Commit(context.Context, int) error {
 	return nil
 }
 
-func (n testNetwork) Active(context.Context, int) (bool, error) { return n.policy, nil }
+func (n testNetwork) Active(context.Context, int, mihomo.TUNConfig) (bool, error) {
+	return n.policy, nil
+}
 func (n testNetwork) Withdraw(context.Context) error {
 	if err := n.event("withdraw"); err != nil {
 		return err
@@ -66,8 +76,8 @@ func (n testNetwork) Withdraw(context.Context) error {
 	return nil
 }
 
-func (n testNetwork) Release(context.Context) error     { n.policy = false; return n.event("release") }
-func (n testNetwork) Cleanup(ctx context.Context) error { return n.Release(ctx) }
+func (n testNetwork) Release(context.Context) error               { n.policy = false; return n.event("release") }
+func (n testNetwork) Cleanup(ctx context.Context, _ string) error { return n.Release(ctx) }
 
 func attachTUN(t *testing.T, a *App, base *fakeService) *tunService {
 	t.Helper()
@@ -79,7 +89,7 @@ func attachTUN(t *testing.T, a *App, base *fakeService) *tunService {
 		if r.URL.Path != "/configs" {
 			return previous.RoundTrip(r)
 		}
-		if r.Method == http.MethodPut {
+		if r.Method == http.MethodPut || r.Method == http.MethodPatch {
 			if err := (testNetwork{s}).event("reload"); err != nil {
 				return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
 			}
@@ -170,6 +180,52 @@ func TestTUNHotSwitchNeverTouchesCoreManager(t *testing.T) {
 	}
 }
 
+func TestTUNSwitchChoosesAPIFromEffectiveConfigAndReadsBackBothDirections(t *testing.T) {
+	const patch, reload, readback = "PATCH /configs", "PUT /configs?force=true", "GET /configs"
+	for _, tc := range []struct {
+		name, hijack, request string
+		ipv6Route             bool
+	}{
+		{"switch-only", "[]", patch, true},
+		{"internal-dns", "[any:53]", reload, true},
+		{"without-ipv6-route", "[]", reload, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, base := installedApp(t)
+			s := attachTUN(t, a, base)
+			a.tunIPv6Available = func(context.Context) bool { return tc.ipv6Route }
+			override := []byte("dns: {enable: false}\ntun: {device: TestLink, dns-mode: disabled, dns-hijack: " + tc.hijack + "}\n")
+			testutil.NoError(t, editProfileOverrides(t, a, "", override))
+			_, path, _ := a.paths()
+			ordinary := read(t, path)
+			var calls []string
+			transport := a.HTTP.Transport
+			a.HTTP.Transport = fixtureTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/configs" {
+					calls = append(calls, r.Method+" "+r.URL.RequestURI())
+					if r.Method == http.MethodPut {
+						var body struct{ Payload string }
+						testutil.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+						if body.Payload != string(read(t, path)) {
+							t.Fatal("reload payload and published configuration differ")
+						}
+					}
+				}
+				return transport.RoundTrip(r)
+			})
+			s.active = true
+			testutil.NoError(t, a.SetTUN(t.Context(), true))
+			testutil.NoError(t, a.SetTUN(t.Context(), false))
+			if !reflect.DeepEqual(calls, []string{tc.request, readback, tc.request, readback}) {
+				t.Fatalf("controller calls %v", calls)
+			}
+			if len(s.actions) != 0 || !bytes.Equal(ordinary, read(t, path)) {
+				t.Fatal("toggle changed service state or left a modified DNS or address policy")
+			}
+		})
+	}
+}
+
 func TestTUNRecoveryRejectsReversedTransitionBeforeStop(t *testing.T) {
 	a, base := installedApp(t)
 	s := attachTUN(t, a, base)
@@ -226,7 +282,7 @@ func TestTUNTransactionRollsBackNetworkAndGeneration(t *testing.T) {
 				t.Fatalf("rollback lost old runtime: %v %v events=%v actions=%v", err, loadErr, s.events, s.actions)
 			}
 			if failure == "prepare" || failure == "cancel" {
-				if !reflect.DeepEqual(s.events, []string{"check", "prepare", "release"}) {
+				if !reflect.DeepEqual(s.events, []string{"check", "prepare"}) {
 					t.Fatalf("failed preparation touched the controller: %v", s.events)
 				}
 			}
@@ -240,7 +296,8 @@ func TestTUNInterruptedRecoveryHonorsStop(t *testing.T) {
 	s := attachTUN(t, a, base)
 	m, old, _ := a.load()
 	_, config, _ := a.paths()
-	raw, err := mihomo.WithTUN(read(t, config), a.Name, false)
+	m.TUN = true
+	raw, err := a.tunConfig(t.Context(), &m, read(t, config))
 	testutil.NoError(t, err)
 	m.TUN = true
 	next, err := a.writeGeneration(filepath.Join(a.Home, "installation"), m, raw)
@@ -261,7 +318,7 @@ func TestTUNInterruptedRecoveryHonorsStop(t *testing.T) {
 	}
 }
 
-func TestTUNReadinessWaitsForCoreStackInitialization(t *testing.T) {
+func TestBootReadinessWaitsForCoreStackInitialization(t *testing.T) {
 	for _, ready := range []bool{true, false} {
 		a, _ := runningApp(t)
 		reads := 0
@@ -271,7 +328,7 @@ func TestTUNReadinessWaitsForCoreStackInitialization(t *testing.T) {
 				reads++
 				body = `{"mode":"rule","tun":{"enable":false}}`
 				if ready && reads >= 2 {
-					body = `{"mode":"rule","tun":{"enable":true}}`
+					body = `{"mode":"rule","tun":{"enable":false,"inet4-address":["198.18.0.1/30"]}}`
 				}
 			}
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
@@ -280,7 +337,7 @@ func TestTUNReadinessWaitsForCoreStackInitialization(t *testing.T) {
 		m, _, err := a.load()
 		testutil.NoError(t, err)
 		m.TUN = true
-		err = a.waitReady(ctx, m)
+		err = a.waitBootAPI(ctx, m, 12345)
 		cancel()
 		if (err == nil) != ready || reads < 2 {
 			t.Fatalf("TUN stack was reported ready prematurely: %v reads=%d ready=%v", err, reads, ready)
@@ -392,12 +449,16 @@ func TestObservedTUNChecksReviewedIdentityBeforeActivation(t *testing.T) {
 	testutil.NoError(t, err)
 	status, err := s.Inspect(t.Context())
 	testutil.NoError(t, err)
-	review := TUNReview{Scope: "uid", Generation: generation, Running: true, Source: processIdentity(m.ID, status).config(generation)}
-	for _, change := range []string{"scope", "generation", "instance", "pid", "start"} {
+	review := TUNReview{Scope: "host", Generation: generation, Authorized: true, Running: true, Source: processIdentity(m.ID, status).config(generation)}
+	for _, change := range []string{"scope", "generation", "instance", "pid", "start", "grant", "repair"} {
 		stale := review
 		switch change {
+		case "grant":
+			stale.Authorized = false
+		case "repair":
+			stale.NeedsRepair = true
 		case "scope":
-			stale.Scope = "host"
+			stale.Scope = "uid"
 		case "generation":
 			stale.Generation += "x"
 		case "instance":
@@ -508,7 +569,7 @@ func TestTUNReloadUsesPreparedDeviceAfterNetworkChange(t *testing.T) {
 	}
 }
 
-func TestTUNGlobalIPv6ChangeRestartsAndRollsBack(t *testing.T) {
+func TestTUNGlobalIPv6ChangeReloadsAndRollsBack(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		a, base := installedApp(t)
 		s := attachTUN(t, a, base)
@@ -518,37 +579,18 @@ func TestTUNGlobalIPv6ChangeRestartsAndRollsBack(t *testing.T) {
 		s.active, s.policy = true, true
 		_, original, err := a.load()
 		testutil.NoError(t, err)
-		injected := errors.New("test restart failed")
 		if fail {
-			s.actionHook = func(ctx context.Context, action string) error {
-				if action == "restart" {
-					s.actionHook = nil
-					return injected
-				}
-				return nil
-			}
+			s.fail = "reload"
 		}
-		if err := a.SetCoreSetting(ctx, "ipv6", "off"); err == nil {
-			t.Fatal("a stale switch bypassed restart confirmation")
+		err = a.SetCoreSetting(ctx, "ipv6", "off")
+		if (err != nil) != fail {
+			t.Fatalf("reload result: %v", err)
 		}
-		edit := CoreSettingsEdit{Generation: original, IPv6: "off"}
-		review, err := a.SaveCoreSettings(ctx, edit, nil)
-		testutil.NoError(t, err)
 		m, target, err := a.load()
 		testutil.NoError(t, err)
-		if review == nil || original != target || m.CoreSettings.IPv6 != "on" || len(s.actions) != 0 || !s.active {
-			t.Fatal("an unconfirmed edit changed the generation or service")
-		}
-		assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
-		_, err = a.SaveCoreSettings(ctx, edit, review)
-		if fail && !errors.Is(err, injected) || !fail && err != nil {
-			t.Fatalf("restart result: %v", err)
-		}
-		m, target, err = a.load()
-		testutil.NoError(t, err)
 		if !m.TUN || m.tunIPv4Only == fail || (original == target) != fail || !s.active ||
-			len(s.actions) == 0 || s.actions[0] != "restart" {
-			t.Fatalf("inconsistent restart: failure=%t actions=%v", fail, s.actions)
+			len(s.actions) != 0 {
+			t.Fatalf("inconsistent reload: failure=%t actions=%v", fail, s.actions)
 		}
 		assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 	}
@@ -565,12 +607,27 @@ func TestTUNIPv6ReviewFollowsDeviceAndGeneration(t *testing.T) {
 	s.active, s.policy = true, true
 	_, original, err := a.load()
 	testutil.NoError(t, err)
+	// A native address-family change can reload in place. A simultaneous
+	// GEO replacement still requires confirmation bound to the entire edit.
+	_, _, data := a.paths()
+	live := filepath.Join(data, "GeoSite.dat")
+	before := geotest.GeoSite()
+	write(t, live, before)
+	replacement := bytes.ReplaceAll(before, []byte("example.com"), []byte("example.org"))
+	updated := replacement
+	a.Validate = func(ctx context.Context, _, _, dir string) error {
+		return os.WriteFile(filepath.Join(dir, "GeoSite.dat"), updated, 0600)
+	}
+	if err := a.SetCoreSetting(ctx, "ipv6", "on"); err == nil {
+		t.Fatal("a stale switch bypassed restart confirmation")
+	}
 	edit := CoreSettingsEdit{Generation: original, IPv6: "on"}
 	review, err := a.SaveCoreSettings(ctx, edit, nil)
 	testutil.NoError(t, err)
-	if review == nil {
-		t.Fatal("adding IPv6 to the live interface skipped restart confirmation")
+	if review == nil || !bytes.Equal(read(t, live), before) || !s.active || len(s.actions) != 0 {
+		t.Fatal("preview did not preserve the running core and GEO data")
 	}
+	assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 	for _, invalid := range []CoreSettingsEdit{
 		{Generation: original, IPv6: "on", DNS: &mihomo.DNSOverride{}},
 		{Generation: original, IPv6: "on", KeepAlive: &mihomo.KeepAliveSettings{}},
@@ -588,6 +645,10 @@ func TestTUNIPv6ReviewFollowsDeviceAndGeneration(t *testing.T) {
 	if _, target, err := a.load(); err != nil || original != target || len(s.actions) != 0 {
 		t.Fatal("an obsolete review changed the service or configuration", err)
 	}
+	updated = before
+	if _, err := a.SaveCoreSettings(ctx, edit, review); err == nil {
+		t.Fatal("accepted a restart review for a hot reload")
+	}
 	// Both the existing and the proposed interface are now IPv4-only.
 	review, err = a.SaveCoreSettings(ctx, edit, nil)
 	testutil.NoError(t, err)
@@ -596,4 +657,21 @@ func TestTUNIPv6ReviewFollowsDeviceAndGeneration(t *testing.T) {
 	if review != nil || original == target || m.CoreSettings.IPv6 != "on" || !m.tunIPv4Only || len(s.actions) != 0 {
 		t.Fatal("a safe reload was blocked or restarted the core")
 	}
+	// Confirm a new edit whose GEO candidate really requires a restart.
+	updated = replacement
+	edit = CoreSettingsEdit{Generation: target, IPv6: "off"}
+	review, err = a.SaveCoreSettings(ctx, edit, nil)
+	testutil.NoError(t, err)
+	if review == nil || !bytes.Equal(read(t, live), before) || len(s.actions) != 0 {
+		t.Fatal("GEO replacement was not held for confirmation")
+	}
+	next, err := a.SaveCoreSettings(ctx, edit, review)
+	testutil.NoError(t, err)
+	m, current, err := a.load()
+	testutil.NoError(t, err)
+	if next != nil || current == target || !m.TUN || m.CoreSettings.IPv6 != "off" || !m.tunIPv4Only ||
+		!s.active || !reflect.DeepEqual(s.actions, []string{"stop", "restart"}) || !bytes.Equal(read(t, live), replacement) {
+		t.Fatalf("confirmed restart did not publish the full edit: actions=%v", s.actions)
+	}
+	assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 }

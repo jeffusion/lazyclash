@@ -28,7 +28,8 @@ type notificationOperation struct {
 	Key, Page, Context string
 	Dialog             bool
 	Inline             bool
-	profileImport      bool // Progress belongs to the import button and saved card.
+	pendingKey         string // Optional directional state for a two-way control.
+	profileImport      bool   // Progress belongs to the import button and saved card.
 	profileID          string
 	standaloneFailure  bool
 	nodeReadback       <-chan struct{} // Closed after the authenticated write, before the dashboard recheck.
@@ -118,6 +119,12 @@ func (m *Model) syncNotification() {
 		return
 	}
 	n.source = source
+	// A network save can return to review without writing anything. The
+	// dialog owns progress, so keep a previous issue until a final result
+	// can replace it, even if the user goes back and edits several times.
+	if source.busy && m.job == "ports-apply" && m.network.Open {
+		return
+	}
 	if op.profileImport {
 		// The button and card own progress. Only publish the final result,
 		// including when another dialog is covering the subscriptions page.

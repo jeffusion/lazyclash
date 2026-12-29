@@ -72,14 +72,6 @@ type Editor struct {
 	HideScrollbars bool
 }
 
-type TUNDraft struct {
-	Original, Enabled bool
-}
-
-func (d TUNDraft) Changed() bool {
-	return d.Enabled != d.Original
-}
-
 // Changed compares pending input to the saved values, including invalid text.
 func (p *Model) Changed() bool {
 	switch p.Kind {

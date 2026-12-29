@@ -59,6 +59,10 @@ func removalDigest(raw []byte) string {
 }
 
 func (a *App) prepareRemoval(ctx context.Context, m manifest, registration service.Registration) (removalJournal, error) {
+	return a.inspectRemoval(ctx, m, registration, false)
+}
+
+func (a *App) inspectRemoval(ctx context.Context, m manifest, registration service.Registration, revoking bool) (removalJournal, error) {
 	var j removalJournal
 	if !service.ValidInstanceID(m.ID) || !utf8.ValidString(a.Home+a.Name+a.userBinding+registration.Path) {
 		return j, removalChanged()
@@ -79,7 +83,7 @@ func (a *App) prepareRemoval(ctx context.Context, m manifest, registration servi
 	if err != nil {
 		return j, diag.New("diagnostic.removal.unsafe", "installation cannot be safely removed: %w", err)
 	}
-	tree, err := a.removalTree(m, socket)
+	tree, err := a.inspectRemovalTree(m, socket, revoking)
 	if err != nil {
 		return j, diag.New("diagnostic.removal.unsafe", "installation cannot be safely removed: %w", err)
 	}

@@ -3,11 +3,14 @@ package mihomo
 import (
 	"bytes"
 	"io"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
-	"github.com/nelvko/lazyclash/internal/diag"
 	"gopkg.in/yaml.v3"
+
+	"github.com/nelvko/lazyclash/internal/diag"
 )
 
 // CheckOverride validates the document independently of its subscription.
@@ -86,12 +89,36 @@ func applyOverrideLayers(cfg map[string]any, global, profile []byte, policy inst
 // managed YAML keys. Compute ownership before validation so drafts retain it.
 type instancePolicy struct {
 	general, listeners, dns map[string]any
-	tun                     bool
+	tun, ipv4Only           bool
+	tunFields               map[string]any
+}
+
+// Compare the values Mihomo will use. An explicit empty list suppresses
+// native defaults, and must remain distinct from an absent or null field.
+func sameTUNOverride(input map[string]any, key string, effective any) bool {
+	switch key {
+	case "stack":
+		raw, ok := input[key].(string)
+		stack, pinned := effective.(string)
+		return ok && pinned && strings.EqualFold(raw, stack)
+	case "dns-hijack", "route-exclude-address":
+		if list, pinned := effective.([]string); pinned {
+			raw, ok := stringReferences(input, key)
+			if !ok || input[key] == nil {
+				return false
+			}
+			if key == "route-exclude-address" {
+				return sameTUNPrefixes(raw, list)
+			}
+			return sameTUNList(raw, list)
+		}
+	}
+	return reflect.DeepEqual(input[key], effective)
 }
 
 func (p instancePolicy) describe(cfg, global, local map[string]any, report *ConfigEditView) {
 	report.Ownership = make(map[string]FieldOwnership)
-	record := func(path string, owner EditSource) {
+	record := func(path string, owner EditSource, conflict bool) {
 		var source EditSource
 		switch {
 		case !definesField(cfg, path):
@@ -105,48 +132,67 @@ func (p instancePolicy) describe(cfg, global, local map[string]any, report *Conf
 		}
 		if owner == "" {
 			owner = source
-		} else if source == EditSourceOverlay || source == EditSourceGlobalOverlay {
+		} else if conflict && (source == EditSourceOverlay || source == EditSourceGlobalOverlay) {
 			report.Managed = append(report.Managed, path)
 		}
 		report.Ownership[path] = FieldOwnership{Input: source, Effective: owner}
 	}
 	for _, path := range []string{"rules", "proxies", "proxy-groups"} {
-		record(path, "")
+		record(path, "", false)
 	}
 	for key := range p.general {
-		record(key, EditSourceSettings)
+		record(key, EditSourceSettings, true)
 	}
 	for key := range p.listeners {
-		record(key, EditSourceSettings)
+		record(key, EditSourceSettings, true)
 	}
 	// These mappings are edited by key, not replaced wholesale.
-	record("profile."+storeFakeIPKey, EditSourceSettings)
-	record("dns."+dnsListenKey, EditSourceSettings)
+	record("profile."+storeFakeIPKey, EditSourceSettings, true)
+	record("dns."+dnsListenKey, EditSourceSettings, true)
 	for _, name := range controllerTLSFields {
-		record("tls."+name, EditSourceSettings)
+		record("tls."+name, EditSourceSettings, true)
 	}
-	for _, key := range []string{dnsEnableKey, "enhanced-mode", ipv6Key} {
+	// Record each TUN field separately. List equality must compare native
+	// values (the document represents sequences as []any).
+	input := stringMapping(cfg["tun"])
+	effective := make(map[string]any)
+	maps.Copy(effective, input)
+	maps.Copy(effective, p.tunFields)
+	effective["enable"] = p.tun
+	if p.tun && p.ipv4Only && input["inet6-address"] == nil {
+		effective["inet6-address"] = []string{}
+	}
+	report.TUNFields = effective
+	keys := maps.Clone(effective)
+	for _, key := range TUNSettingKeys() {
+		if _, ok := keys[key]; !ok {
+			keys[key] = nil
+		}
+	}
+	for key, v := range keys {
+		path := "tun." + key
 		var owner EditSource
-		if key == dnsEnableKey && p.tun {
+		switch {
+		case key == "enable":
+			owner = EditSourceTUN
+		case p.tunFields[key] != nil:
+			owner = EditSourceSettings
+		case key == "inet6-address" && p.tun && p.ipv4Only && input[key] == nil:
+			owner = EditSourceAutomatic
+		case !definesField(cfg, path):
+			owner = EditSourceNative
+		}
+		record(path, owner, !sameTUNOverride(input, key, v))
+	}
+	dns, _ := cfg["dns"].(map[string]any)
+	for _, key := range []string{dnsEnableKey, "enhanced-mode", ipv6Key, "nameserver", "default-nameserver"} {
+		var owner EditSource
+		if key == dnsEnableKey && p.tun && tunNeedsDNS(effective) {
 			owner = EditSourceTUN
 		} else if _, ok := p.dns[key]; ok {
 			owner = EditSourceSettings
 		}
-		record("dns."+key, owner)
-	}
-	dns, _ := cfg["dns"].(map[string]any)
-	for _, upstream := range tunDNSDefaults {
-		// Match deployment order: apply the instance field first, then
-		// let TUN supply only missing upstreams.
-		var owner EditSource
-		layer := dns
-		if _, ok := p.dns[upstream.key]; ok {
-			owner, layer = EditSourceSettings, p.dns
-		}
-		if p.tun && upstream.missing(layer) {
-			owner = EditSourceTUNDefault
-		}
-		record("dns."+upstream.key, owner)
+		record("dns."+key, owner, owner != EditSourceTUN || dns[key] != true)
 	}
 	slices.Sort(report.Managed)
 }

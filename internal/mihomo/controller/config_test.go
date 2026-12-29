@@ -108,3 +108,52 @@ func TestSelectionSeparatesRejectionFromLostConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestTUNPatchIsMinimalAndReadbackIsIndependent(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RequestURI() != "/configs" {
+				t.Errorf("unexpected URL: %s", r.URL)
+			}
+			switch r.Method {
+			case http.MethodPatch:
+				data, err := io.ReadAll(r.Body)
+				want, _ := json.Marshal(map[string]any{"tun": map[string]any{"enable": enabled}})
+				if err != nil || string(data) != string(want) {
+					t.Errorf("non-minimal patch %s", data)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			case http.MethodGet:
+				_, _ = io.WriteString(w, `{"mode":"rule","tun":{"enable":false,"device":"NativeB","stack":"gVisor","mtu":1400,"auto-route":true,"strict-route":true,"dns-hijack":["any:53"],"iproute2-table-index":2525,"iproute2-rule-index":9015}}`)
+			default:
+				t.Errorf("wrong method: %s", r.Method)
+			}
+		}))
+		client := Client{BaseURL: server.URL}
+		reply, err := client.PatchTUN(t.Context(), enabled)
+		testutil.NoError(t, err)
+		cfg, err := client.Configuration(t.Context())
+		server.Close()
+		testutil.NoError(t, err)
+		n := cfg.TUNConfig
+		if !reply || cfg.TUN || n.Device != "NativeB" || n.Stack != "gVisor" || n.MTU != 1400 || !n.AutoRoute || !n.StrictRoute || n.Table != 2525 || n.Rule != 9015 || !n.NeedsDNS() {
+			t.Fatalf("API did not report actual state: %+v", cfg)
+		}
+	}
+}
+
+func TestTUNProbeRequiresMihomoDNS(t *testing.T) {
+	for _, code := range []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusForbidden, http.StatusNotFound} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/dns/query" || r.URL.Query().Get("name") != "localhost" || r.URL.Query().Get("type") != "INVALID" {
+				t.Errorf("unsafe resolver probe: %s", r.URL)
+			}
+			w.WriteHeader(code)
+		}))
+		err := (Client{BaseURL: server.URL}).ConfirmDNS(t.Context())
+		server.Close()
+		if (err == nil) != (code == http.StatusBadRequest) {
+			t.Errorf("code %d: %v", code, err)
+		}
+	}
+}

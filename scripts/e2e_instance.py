@@ -131,6 +131,13 @@ class UserInstance:
             raise FileNotFoundError(f"Build the E2E fixture beside the tested product with go build -o {binary} ./scripts/fixture")
         return [str(binary), "--home", str(self.home), "--service-name", self.name, *(["--product-paths"] if self.product_paths else []), *arguments]
 
+    def run_captured(self, *arguments, default_timeout=20, body=None):
+        # A single service transition includes instance locking, lifecycle
+        # hooks and readiness checks. Do not kill or retry it on a read timeout.
+        transition = arguments in (("core", "start"), ("core", "stop"), ("core", "restart"))
+        return subprocess.run(self.command(*arguments), input=body, capture_output=True,
+                              timeout=120 if transition else default_timeout)
+
     def command(self, *arguments):
         if arguments and arguments[0] in {"connections", "generation-stats", "logs", "mode", "nodes",
                                           "profile", "rules", "select", "settings", "stats", "tun"}:

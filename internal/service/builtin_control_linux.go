@@ -57,6 +57,13 @@ func (s builtinState) sameNamespace() (bool, error) {
 		return false, nil
 	}
 	if s.PIDNamespace != pidns || s.NetNamespace != netns {
+		// A clean stop publishes this final record only after reaping the
+		// core and completing cleanup. There is no invocation left to
+		// recover, even if the original network namespace has disappeared.
+		if s.PIDNamespace == pidns && s.State == "inactive" && s.Result == "success" &&
+			s.Invocation == "" && s.Supervisor == (processIdentity{}) && s.Core == (processIdentity{}) {
+			return false, nil
+		}
 		return false, errors.New("builtin service state belongs to another PID or network namespace")
 	}
 	return true, nil
@@ -128,6 +135,7 @@ func (b *Builtin) Inspect(ctx context.Context) (Status, error) {
 	}
 	if core {
 		st.PID = s.Core.PID
+		st.Invocation = s.Invocation
 	}
 	if !watch && (s.Supervisor.PID != 0 || s.Invocation != "") {
 		st.State, st.SubState, st.Result = "failed", "failed", "supervisor-exited"
@@ -173,10 +181,19 @@ func (b *Builtin) actionCmd(action string) *exec.Cmd {
 }
 
 func (b *Builtin) runHook(ctx context.Context, action, token string) error {
+	return b.invokeHook(ctx, action, token, false)
+}
+
+func (b *Builtin) invokeHook(ctx context.Context, action, token string, exitedCleanly bool) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	cmd := b.actionCmd(action)
 	cmd.Env = append(cmd.Env, "INVOCATION_ID="+token)
+	if action == "cleanup" && exitedCleanly {
+		// Match the systemd ExecStopPost environment only after a successful
+		// wait on this launch's child. Orphan recovery has no exit receipt.
+		cmd.Env = append(cmd.Env, "SERVICE_RESULT=success", "EXIT_CODE=exited", "EXIT_STATUS=0")
+	}
 	// Parent-death signaling prevents a discarded ready/prepare hook from
 	// changing the coordination record after its supervisor dies.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -209,7 +226,7 @@ func (b *Builtin) recoverLocked(ctx context.Context, reg builtinRegistration) er
 		return err
 	}
 	if s.Core.PID != 0 {
-		if err := stopOrphan(ctx, s); err != nil {
+		if err := b.stopOrphan(ctx, s); err != nil {
 			return fmt.Errorf("stop orphaned builtin core: %w", err)
 		}
 	}

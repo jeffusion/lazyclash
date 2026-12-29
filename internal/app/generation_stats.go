@@ -112,7 +112,7 @@ type generationRefs struct {
 func (a *App) generationReferences(base string, owner service.InstanceRecord) generationRefs {
 	current, _ := os.Readlink(filepath.Join(base, "current"))
 	refs := generationRefs{current: current, pins: make(map[string]generationPin)}
-	for _, name := range []string{installJournalName, removalJournalName} {
+	for _, name := range []string{installJournalName, removalJournalName, permissionJournalName} {
 		if _, err := os.Lstat(filepath.Join(a.Home, name)); !errors.Is(err, os.ErrNotExist) {
 			refs.all = true
 			refs.uncertain = refs.uncertain || err != nil

@@ -208,8 +208,34 @@ func (a *App) locked(ctx context.Context, fn func() error) error {
 }
 
 // A repeated uninstall must recognize completion of its original request.
-// Only this entry point holds the account binding lock before the home lock.
 func (a *App) lockedAfterRecovery(ctx context.Context, fn func(removedID string) error) error {
+	return a.withInstanceLocks(ctx, func(needsBinding bool) error {
+		removedID, err := a.recoverRemovalLocked(ctx)
+		if err != nil {
+			return err
+		}
+		if err := a.cleanGeoCandidates(); err != nil {
+			return err
+		}
+		if err := a.recover(ctx); err != nil {
+			return err
+		}
+		if needsBinding {
+			// An existing installation can claim the binding only when its
+			// manifest identifies this service as its owner.
+			if _, _, err := a.load(); err == nil {
+				if err := a.bindUserInstance(); err != nil {
+					return err
+				}
+			}
+		}
+		return fn(removedID)
+	})
+}
+
+// Hold the account binding before the home lock, including for explicit
+// recovery of an interrupted foreground authorization.
+func (a *App) withInstanceLocks(ctx context.Context, fn func(needsBinding bool) error) error {
 	var needsBinding bool
 	if a.userBinding != "" {
 		unlock, err := store.Lock(ctx, a.userBinding)
@@ -228,24 +254,5 @@ func (a *App) lockedAfterRecovery(ctx context.Context, fn func(removedID string)
 		return err
 	}
 	defer unlock()
-	removedID, err := a.recoverRemovalLocked(ctx)
-	if err != nil {
-		return err
-	}
-	if err := a.cleanGeoCandidates(); err != nil {
-		return err
-	}
-	if err := a.recover(ctx); err != nil {
-		return err
-	}
-	if needsBinding {
-		// An existing installation can claim the binding only when its
-		// manifest identifies this service as its owner.
-		if _, _, err := a.load(); err == nil {
-			if err := a.bindUserInstance(); err != nil {
-				return err
-			}
-		}
-	}
-	return fn(removedID)
+	return fn(needsBinding)
 }

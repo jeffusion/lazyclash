@@ -107,9 +107,17 @@ func decodeProfileEdits(c profile.Customization) (mihomo.ConfigEdits, error) {
 }
 
 type profileBuild struct {
-	config  []byte
-	recipe  buildRecord
-	notices int
+	config     []byte
+	recipe     buildRecord
+	notices    int
+	tunRestore mihomo.TUNRestore
+}
+
+// Store the ordinary DNS and address policy for this specific generation.
+// Even identical active YAML can mask different values while TUN is on.
+func (m *manifest) useBuild(built profileBuild) {
+	m.Applied, m.Build = built.recipe.Profile, &built.recipe
+	m.EditNotices, m.TUNRestore = built.notices, built.tunRestore
 }
 
 func (a *App) buildProfile(ctx context.Context, lib profile.Library, name string, m manifest, engine bool) (profileBuild, error) {
@@ -121,13 +129,16 @@ func (a *App) buildProfile(ctx context.Context, lib profile.Library, name string
 }
 
 func (a *App) buildProfileRecipe(ctx context.Context, record buildRecord, m manifest, engine bool) (profileBuild, error) {
-	cfg, _, view, err := a.buildRecipeView(record, m, true)
+	cfg, _, view, err := a.buildRecipeView(ctx, record, m, true)
 	if err == nil && engine {
 		var candidate *geoCandidate
 		candidate, err = a.prepareProfileCandidate(ctx, record.Profile, cfg)
 		candidate.Close()
 	}
-	return profileBuild{config: cfg, recipe: record, notices: len(view.Notices) + len(view.Managed)}, err
+	return profileBuild{
+		config: cfg, recipe: record, notices: len(view.Notices) + len(view.Managed),
+		tunRestore: view.TUNRestore,
+	}, err
 }
 
 // Use the generation's immutable inputs. Library edits and downloads may be
@@ -140,17 +151,17 @@ func (a *App) buildAppliedRecipe(ctx context.Context, m manifest) (profileBuild,
 	return a.buildProfileRecipe(ctx, *m.Build, m, false)
 }
 
-func (a *App) buildRecipe(record buildRecord, m manifest) ([]byte, error) {
-	cfg, _, _, err := a.buildRecipeView(record, m, false)
+func (a *App) buildRecipe(ctx context.Context, record buildRecord, m manifest) ([]byte, error) {
+	cfg, _, _, err := a.buildRecipeView(ctx, record, m, false)
 	return cfg, err
 }
 
-func (a *App) buildRecipeView(record buildRecord, m manifest, preview bool) ([]byte, []byte, mihomo.ConfigEditView, error) {
+func (a *App) buildRecipeView(ctx context.Context, record buildRecord, m manifest, preview bool) ([]byte, []byte, mihomo.ConfigEditView, error) {
 	var view mihomo.ConfigEditView
 	opts := mihomo.BuildOptions{
 		Controller: m.Controller, Secret: m.Secret, MixedPort: m.Port, Listeners: m.Listeners,
 		ProxyUsers: m.proxyUsers, AccessRules: &m.accessRules, General: m.CoreSettings, DNSOverride: m.DNSOverride,
-		Mode: m.Mode, TUN: m.TUN, TUNIPv4Only: m.tunIPv4Only, ServiceName: a.Name, GlobalOverride: []byte(record.GlobalOverride),
+		Mode: m.Mode, TUN: m.TUN, TUNIPv4Only: a.profileTUNIPv4Only(ctx, m, record), TUNSettings: m.TUNSettings, GlobalOverride: []byte(record.GlobalOverride),
 	}
 	if record.Profile == "default" {
 		opts.Base = []byte(mihomo.DefaultProfile)

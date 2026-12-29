@@ -292,8 +292,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.acceptWorkspaceLocalDiff(v)
 	case lingerAuthorizationMsg:
 		cmd = m.finishLingerAuthorization(v)
-	case tunAuthorizationMsg:
-		cmd = m.finishTUNAuthorization(v)
 	case profileEditorOpenedMsg:
 		cmd = m.acceptProfileEditor(v)
 	case overrideEditorPreparedMsg:

@@ -272,6 +272,62 @@ class Screen:
         return "\n".join("".join(line).rstrip() for line in self.cells)
 
 
+class WaitTimeout(AssertionError):
+    """The PTY did not reach the requested state before its deadline or EOF."""
+
+
+def _wait_runtime_progress(terminal, title, timeout, wait):
+    # A change can spend time validating the whole configuration or restarting
+    # the service. Extend the wait only for an active, fully rendered operation.
+    try:
+        return wait(timeout)
+    except WaitTimeout:
+        if (timeout >= 120 or terminal.closed or terminal.screen.synchronized
+                or terminal.screen.state != "text" or title not in terminal.screen.text()):
+            raise
+    # Do not chain the previous screen into a later, redacted PTY failure.
+    wait(120 - timeout)
+
+
+def wait_runtime_review(terminal, warning):
+    """Wait for the exact warning without resubmitting the draft."""
+    _wait_runtime_progress(terminal, "Checking runtime settings", 20,
+                           lambda timeout: terminal.wait(warning, timeout=timeout))
+
+
+def wait_runtime_saved(terminal, ready, problem, *, restart=False, confirmation="Runtime settings applied"):
+    """Wait for an actionable settings row after the application task ends."""
+    refresh = False
+
+    def finished(*, allow_refresh):
+        nonlocal refresh
+        text = terminal.screen.text()
+        if "Apply & restart" in text or "Applying runtime settings" in text:
+            return False
+        if "[Back to Settings]" in text:
+            if not allow_refresh:
+                return False
+            refresh = (confirmation in text
+                       and "Could not refresh the dashboard" in text and "Could not publish" not in text)
+            return refresh
+        # A stale snapshot temporarily disables the edited row. Focus then
+        # moves to another setting and stays there after the fresh read.
+        return ready(text, refresh)
+
+    def applied():
+        return finished(allow_refresh=True)
+
+    _wait_runtime_progress(terminal, "Applying runtime settings", 120 if restart else 30,
+                           lambda timeout: terminal.wait_until(applied, problem, timeout=timeout))
+    if refresh:
+        # Follow a committed save's explicit recovery instructions exactly
+        # once. Never resubmit the draft or dismiss a publication failure.
+        terminal.key(b"\r")
+        terminal.wait_absent("[Back to Settings]")
+        terminal.key(b"\x12")  # Ctrl+R
+        terminal.wait_until(lambda: finished(allow_refresh=False), problem, timeout=120)
+
+
 class Terminal:
     def __init__(self, command, *, columns=120, rows=40, screen_type=Screen, environment=None):
         self.raw = bytearray()
@@ -360,7 +416,7 @@ class Terminal:
                 self.read(interval)
             if stop_on_close and self.closed:
                 break
-        raise AssertionError(description + "\n" + self.screen.text())
+        raise WaitTimeout(description + "\n" + self.screen.text())
 
     def wait(self, needle, timeout=20, after=0):
         self.wait_until(
@@ -464,21 +520,25 @@ class Terminal:
     def wait_proxy_port_saved(self, port):
         # Wait through validation, the listener change and the fresh snapshot.
         # A typed value in the open editor is not evidence of a completed save.
-        def ready():
-            text = self.screen.text()
-            return ("Edit Proxy Ports" not in text and "Enter Edit ports" in text
-                    and any("Proxy Ports" in row and str(port) in row for row in text.splitlines()))
+        expected = re.compile(r"(?<!\d)" + re.escape(str(port)) + r"(?!\d)")
 
-        self.wait_until(ready, "Proxy port did not return to the updated settings row", timeout=30)
+        def ready(text, refreshed):
+            return ("Edit Proxy Ports" not in text and (refreshed or "Enter Edit ports" in text)
+                    and any("Proxy Ports" in row and expected.search(row) for row in text.splitlines()))
 
-    def wait_controller_saved(self):
+        wait_runtime_saved(self, ready, "Proxy port did not return to the updated settings row")
+
+    def wait_controller_saved(self, *, restart=False):
         # The editor title can disappear while the save is still pending.
         # Wait for the listener row's action to become available again.
-        def ready():
-            text = self.screen.text()
-            return "Edit External Control (API)" not in text and "Enter Edit HTTP(S) Listener" in text
+        def ready(text, refreshed):
+            if "Edit External Control (API)" in text:
+                return False
+            if refreshed:
+                return self.screen.setting_control("HTTP(S) Listener", "⚙")
+            return "Enter Edit HTTP(S) Listener" in text
 
-        self.wait_until(ready, "Controller settings did not return to the listener row", timeout=30)
+        wait_runtime_saved(self, ready, "Controller settings did not return to the listener row", restart=restart)
 
     def enter_acceleration_url(self, address):
         self.key(b"\t")  # Move from the selected method to its empty address.
@@ -498,27 +558,26 @@ class Terminal:
         # inspecting old input frames, especially with notifications present.
         self.wait(os.fsdecode(source)[-16:])
         self.settle()
-        # The local source shortcut focuses the path input. Follow real Tab
-        # navigation so the viewport reveals the focused installation action.
-        def focus_positions():
-            return [(y, line.index("›")) for y, line in enumerate(self.screen.text().splitlines()) if "›" in line]
-
-        for _ in range(16):
-            before = focus_positions()
+        # A nonempty path adds a clear-input button before Install.
+        # Wait for the specific next control. A partial redraw or a tooltip
+        # must not queue another Tab that overshoots the install action.
+        install = re.compile(r"›\s*(?:\[\s*)?Install from file(?:\s*\])?(?=\s{2,}|$)", re.MULTILINE)
+        self.key(b"\t")
+        self.wait_until(lambda: install.search(self.screen.text()) or
+                        re.search(r"›\s*[x×]\s*\]", self.screen.text()) or
+                        "Clear input" in self.screen.text(),
+                        "Local path did not advance to the next control", timeout=20, read_first=False)
+        if not install.search(self.screen.text()):
             self.key(b"\t")
-            self.wait_until(lambda: focus_positions() != before, "Tab did not move local installation focus",
-                            read_first=False)
-            self.settle()
-            if re.search(r"›\s*(?:\[\s*)?Install from file(?:\s*\])?(?=\s{2,}|$)", self.screen.text(), re.MULTILINE):
-                return
-        raise AssertionError("Local installation action is not keyboard accessible\n" + self.screen.text())
+        self.wait_until(lambda: install.search(self.screen.text()),
+                        "Local installation action is not keyboard accessible", timeout=20, read_first=False)
 
     def exit(self, key=b"q"):
         self.send(key)
         self.wait_exit()
 
-    def wait_exit(self, expected=0):
-        end = time.monotonic() + 15
+    def wait_exit(self, expected=0, *, timeout=15):
+        end = time.monotonic() + timeout
         while time.monotonic() < end:
             self.read()
             got, status = os.waitpid(self.pid, os.WNOHANG)
@@ -528,7 +587,7 @@ class Terminal:
                 if code != expected:
                     raise AssertionError(f"TUI exited with {code}, expected {expected}")
                 return
-        raise AssertionError("TUI failed to exit and clean up within 15 seconds")
+        raise AssertionError(f"PTY command failed to exit and clean up within {timeout} seconds")
 
     def cleanup(self):
         # The PTY child created its own session. Also reap any of its children

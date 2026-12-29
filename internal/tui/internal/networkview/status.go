@@ -137,17 +137,27 @@ func (o State) TerminalStatus() widget.StatusControl {
 func (o State) TUNStatus() widget.StatusControl {
 	tr, s := o.Locale.T, o.Snapshot
 	control := o.networkStatus()
-	// The switch edits the saved policy, including when Mihomo has yet to apply it.
 	control.Toggle.On = s.TUN
+	if s.Service.Active && s.TUNActual != nil {
+		control.Toggle.On = *s.TUNActual
+	}
 	switch {
 	case o.StateUnavailable:
 		control.Toggle.Disabled, control.Message = true, tr("dashboard.status.unknown")
 	case !s.Capabilities.TUN.Supported || !s.Installed:
 		control.Toggle.Disabled, control.Message = true, tr("dashboard.status.unavailable")
+	case o.PendingOperation == "tun.enabling" || o.PendingOperation == "tun.disabling":
+		control.Toggle.Pending, control.Message = true, tr(o.PendingOperation)
 	case o.PendingOperation == "tun":
 		control.Toggle.Pending, control.Message = true, o.statusText("dashboard.network.updating", "tun.applying")
 	case o.TUNIssue() != "":
 		control.Toggle.Disabled, control.Message = true, tr("dashboard.status.unknown")
+	case s.TUNNetworkError:
+		control.Toggle.Disabled, control.Message, control.Color = true, tr("tun.network_error"), theme.Warning
+	case s.TUNOccupied:
+		control.Toggle.Disabled, control.Message, control.Color = true, tr("tun.occupied"), theme.Warning
+	case s.Capabilities.TUNNeedsRepair:
+		control.Message, control.Color = tr("tun.repair"), theme.Warning
 	case !s.Service.Active && (s.Service.State == "inactive" || s.Service.State == "failed"):
 		control.OnLabel = tr("tun.onNextStart")
 	case o.TUNRoutingUnknown():
@@ -205,21 +215,5 @@ func ActivationCommand(status shellproxy.Status) string {
 	return ""
 }
 
-func (o State) HostTUN() bool {
-	c := o.Snapshot.Capabilities
-	return c.TUNScope == "host" || c.TUNScope == "" && c.Scope == "system"
-}
-
-func (o State) TUNSettingsTitleKey() string {
-	if o.HostTUN() {
-		return "network.tunConfig.hostTitle"
-	}
-	return "network.tunConfig.title"
-}
-
-func (o State) TUNLabel() string {
-	if o.HostTUN() {
-		return o.Locale.T("dashboard.network.tun")
-	}
-	return o.Locale.T("dashboard.network.virtualNIC")
-}
+func (o State) TUNSettingsTitleKey() string { return "network.tunConfig.title" }
+func (o State) TUNLabel() string            { return o.Locale.T("dashboard.network.tun") }

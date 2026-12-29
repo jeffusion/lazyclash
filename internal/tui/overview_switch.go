@@ -18,6 +18,9 @@ func (m *Model) applyOverviewSwitch(id string, on bool) tea.Cmd {
 	case "terminal.toggle":
 		return m.terminalProxyAction(on)
 	case "tun.toggle":
+		if m.snapshot.Capabilities.TUNNeedsRepair {
+			return m.openNetwork("tun")
+		}
 		return m.tunAction(on)
 	}
 	return nil

@@ -16,8 +16,14 @@ import (
 )
 
 type manifest struct {
-	Backend            string                 `json:"backend"`
-	TUN                bool                   `json:"tun"`
+	changedFamily      bool               // Explicit runtime IPv6 preference change.
+	Backend            string             `json:"backend"`
+	TUN                bool               `json:"tun"`
+	TUNSettings        mihomo.TUNSettings `json:"tun_settings,omitzero"`
+	TUNRestore         mihomo.TUNRestore  `json:"tun_restore,omitzero"`
+	tunImpact          mihomo.TUNImpact
+	networkAdmin       bool                   // Derived from the stable service registration.
+	CoreAsset          string                 `json:"core_asset,omitempty"`
 	tunIPv4Only        bool                   // Derived from the verified config, never a preference.
 	LifecycleSHA       string                 `json:"lifecycle_sha256,omitempty"`
 	Build              *buildRecord           `json:"build,omitempty"`
@@ -217,6 +223,10 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 	if record.ID != m.ID || record.Backend != m.Backend || (a.Service != nil && record.Backend != a.backendName()) {
 		return m, deployedConfig{}, errors.New("installation identity or core manager differs from the active generation")
 	}
+	m.networkAdmin = record.Network
+	if err := m.TUNSettings.Validate(); err != nil {
+		return m, deployedConfig{}, err
+	}
 	if m.Mode != "" && !mihomo.ValidMode(m.Mode) {
 		return m, deployedConfig{}, diag.New("diagnostic.installation.persistedMode", "invalid persisted proxy mode")
 	}
@@ -236,24 +246,14 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 	m.groupOrder = applied.GroupOrder
 	m.Mode, m.CoreSettings = applied.Mode, applied.General
 	m.tunIPv4Only = applied.TUNIPv4Only
+	m.tunImpact = applied.TUNImpact
 	m.DNSOverride, err = m.DNSOverride.Normalize()
 	if err != nil {
 		return m, deployedConfig{}, err
 	}
 	bin, _, _ := a.paths()
-	info, err := os.Lstat(bin)
-	if err != nil {
-		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryUnavailable", "installation binary is unavailable: %v", err)
-	}
-	if !info.Mode().IsRegular() {
-		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
-	}
-	hash, err := fileDigestContext(ctx, bin)
-	if err != nil {
+	if err := m.verifyCoreImage(ctx, bin); err != nil {
 		return m, deployedConfig{}, err
-	}
-	if hash != m.BinarySHA {
-		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
 	}
 	m.Listeners.CoreOS = installedCoreOS(bin)
 	if err := a.verifyLifecycle(m); err != nil {
@@ -267,6 +267,34 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 		return m, deployedConfig{}, err
 	}
 	return m, deployed, nil
+}
+
+// A missing ACL can make the image unreadable before the usual grant
+// check runs. Do not offer a repair that would execute an unverified file.
+func (m manifest) verifyCoreImage(ctx context.Context, bin string) error {
+	err := m.checkCoreDigest(ctx, bin)
+	if m.networkAdmin && err != nil && ctx.Err() == nil {
+		return diag.New("diagnostic.tun.coreImage", "Cannot verify the authorized Mihomo binary. Have an administrator check the protected image and its ACL before authorizing TUN again. %w", err)
+	}
+	return err
+}
+
+func (m manifest) checkCoreDigest(ctx context.Context, bin string) error {
+	info, err := os.Lstat(bin)
+	if err != nil {
+		return diag.New("diagnostic.installation.binaryUnavailable", "installation binary is unavailable: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		return diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
+	}
+	hash, err := fileDigestContext(ctx, bin)
+	if err != nil {
+		return err
+	}
+	if hash != m.BinarySHA {
+		return diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
+	}
+	return nil
 }
 
 func (a *App) readGenerationConfig(target, sha string) ([]byte, error) {

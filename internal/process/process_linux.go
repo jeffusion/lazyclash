@@ -87,7 +87,25 @@ func NamespaceID(pid int, namespace Namespace) (string, error) {
 }
 
 func SharesNetworkNamespace(pid int) bool {
-	return sameFile(namespacePath(0, NetworkNamespace), namespacePath(pid, NetworkNamespace))
+	peer, err := os.Stat(namespacePath(pid, NetworkNamespace))
+	if errors.Is(err, os.ErrPermission) {
+		// File capabilities can hide /proc/PID/ns/net even from the same
+		// UID. Linux registers one net/dev entry per network namespace.
+		// Compare the procfs inodes, never the device names or counters.
+		return sameFile(filepath.Join(processDir(0), "net/dev"), filepath.Join(processDir(pid), "net/dev"))
+	}
+	if err != nil {
+		return false
+	}
+	self, err := os.Stat(namespacePath(0, NetworkNamespace))
+	return err == nil && os.SameFile(self, peer)
+}
+
+// ExecutableAccess distinguishes inaccessible procfs links from a
+// positively identified executable mismatch.
+func ExecutableAccess(pid int) error {
+	_, err := os.Stat(filepath.Join(processDir(pid), "exe"))
+	return err
 }
 
 func RunsExecutable(pid int, executable string) bool {

@@ -188,16 +188,18 @@ func (r *snapshotObservation) apply(a *App, out *Snapshot) {
 	out.Mode.Actual = cfg.Mode
 	if r.routingErr != nil {
 		// Active's boolean is not evidence of an inactive route when the query failed.
+		out.TUNNetworkError = true
 		out.TUNActual = nil
 		out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunRouting", "Mihomo has opened TUN, but its routes could not be verified: %w", r.routingErr)
 	} else {
+		out.TUNRuntime = cfg.TUNConfig
 		actual := cfg.TUN && r.routed
 		out.TUNActual = &actual
 		switch {
 		case cfg.TUN && !r.routed:
 			out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunMissing", "Mihomo has opened TUN but its routes are inactive.")
 		case actual != out.TUN:
-			out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunMismatch", "Running TUN differs from the saved policy; restart the service")
+			out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunMismatch", "Running TUN differs from the saved switch. Review TUN settings.")
 		}
 	}
 	if out.TUNDiagnostic != nil {

@@ -1,12 +1,12 @@
 package mihomo
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bytes"
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestBuildOwnershipFollowsTUNWithoutChangingDefaults(t *testing.T) {
@@ -25,7 +25,7 @@ func TestBuildOwnershipFollowsTUNWithoutChangingDefaults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := buildOptions(tc.base)
 			opts.GlobalOverride, opts.Overrides = []byte(tc.global), []byte(tc.local)
-			opts.ServiceName = "lazyclash-test"
+
 			opts.General = DefaultGeneralSettings()
 			opts.General.IPv6 = "off"
 			for _, tun := range []bool{false, true, false} {
@@ -49,7 +49,7 @@ func TestBuildOwnershipFollowsTUNWithoutChangingDefaults(t *testing.T) {
 					t.Fatalf("incorrect provenance with TUN=%v: %v", tun, report.Ownership)
 				}
 				var want []string
-				if tun && (tc.input == EditSourceOverlay || tc.input == EditSourceGlobalOverlay) {
+				if tun && tc.wantDNS != true && (tc.input == EditSourceOverlay || tc.input == EditSourceGlobalOverlay) {
 					want = []string{"dns.enable"}
 				}
 				if !slices.Equal(report.Managed, want) {
@@ -95,10 +95,7 @@ func TestBuildOwnershipUsesLastAuthoredLayerEvenForInvalidDrafts(t *testing.T) {
 }
 
 func TestBuildOwnershipTracksTUNResolverDefaults(t *testing.T) {
-	for key, defaults := range map[string][]any{
-		"nameserver":         {"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"},
-		"default-nameserver": {"1.1.1.1", "8.8.8.8"},
-	} {
+	for _, key := range []string{"nameserver", "default-nameserver"} {
 		path := "dns." + key
 		field := func(value string) string { return "dns: {" + key + ": " + value + "}" }
 		for _, tc := range []struct {
@@ -117,7 +114,7 @@ func TestBuildOwnershipTracksTUNResolverDefaults(t *testing.T) {
 			t.Run(key+"/"+tc.name, func(t *testing.T) {
 				opts := buildOptions(tc.base)
 				opts.GlobalOverride, opts.Overrides = []byte(tc.global), []byte(tc.local)
-				opts.ServiceName = "lazyclash-test"
+
 				for _, tun := range []bool{false, true, false} {
 					opts.TUN = tun
 					raw, report, err := BuildWithReport(opts)
@@ -129,16 +126,14 @@ func TestBuildOwnershipTracksTUNResolverDefaults(t *testing.T) {
 					testutil.NoError(t, err)
 					dns, _ := cfg["dns"].(map[string]any)
 					want, owner := tc.value, tc.input
-					if want == nil && tun {
-						want, owner = defaults, EditSourceTUNDefault
-					}
+
 					if !reflect.DeepEqual(dns[key], want) {
 						t.Fatalf("TUN=%v: upstream selection changed", tun)
 					}
 					if got, ok := report.Ownership[path]; !ok || got != (FieldOwnership{Input: tc.input, Effective: owner}) {
 						t.Fatalf("TUN=%v: incorrect ownership for %s: %+v", tun, path, got)
 					}
-					managed := owner == EditSourceTUNDefault && (tc.input == EditSourceGlobalOverlay || tc.input == EditSourceOverlay)
+					managed := false
 					if slices.Contains(report.Managed, path) != managed {
 						t.Fatalf("TUN=%v: wrong overridden fields: %v", tun, report.Managed)
 					}
@@ -152,7 +147,7 @@ func TestBuildOwnershipAppliesInstanceDNSBeforeTUNDefaults(t *testing.T) {
 	opts := buildOptions("dns: {nameserver: [192.0.2.1]}")
 	opts.GlobalOverride = []byte("dns: {default-nameserver: null}")
 	opts.Overrides = []byte("dns: {nameserver: null}")
-	opts.ServiceName, opts.TUN = "lazyclash-test", true
+	opts.TUN = true
 	opts.DNSOverride = DNSOverride{Enabled: true, Nameservers: "192.0.2.2"}
 	for _, invalid := range []bool{false, true} {
 		if invalid {
@@ -163,8 +158,8 @@ func TestBuildOwnershipAppliesInstanceDNSBeforeTUNDefaults(t *testing.T) {
 			t.Fatalf("invalid=%v: unexpected result: %v", invalid, err)
 		}
 		if report.Ownership["dns.nameserver"] != (FieldOwnership{Input: EditSourceOverlay, Effective: EditSourceSettings}) ||
-			report.Ownership["dns.default-nameserver"] != (FieldOwnership{Input: EditSourceGlobalOverlay, Effective: EditSourceTUNDefault}) ||
-			!slices.Equal(report.Managed, []string{"dns.default-nameserver", "dns.nameserver"}) ||
+			report.Ownership["dns.default-nameserver"] != (FieldOwnership{Input: EditSourceGlobalOverlay, Effective: EditSourceGlobalOverlay}) ||
+			!slices.Equal(report.Managed, []string{"dns.nameserver"}) ||
 			report.Ownership["dns.enable"].Effective != EditSourceTUN {
 			t.Fatalf("invalid=%v: wrong instance or TUN resolver ownership", invalid)
 		}
@@ -173,8 +168,8 @@ func TestBuildOwnershipAppliesInstanceDNSBeforeTUNDefaults(t *testing.T) {
 			testutil.NoError(t, err)
 			dns := cfg["dns"].(map[string]any)
 			if !reflect.DeepEqual(dns["nameserver"], []any{"192.0.2.2"}) ||
-				!reflect.DeepEqual(dns["default-nameserver"], []any{"1.1.1.1", "8.8.8.8"}) {
-				t.Fatal("TUN changed the configured upstream or missed the bootstrap default")
+				dns["default-nameserver"] != nil {
+				t.Fatal("TUN changed the configured upstream or added a bootstrap upstream")
 			}
 		}
 	}

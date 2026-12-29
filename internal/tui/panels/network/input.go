@@ -84,6 +84,11 @@ func (p *Model) moveFocus(reverse bool) {
 // A field may produce a Bubbles command. A dialog action is dispatched by
 // the root, exactly like a click on the corresponding button.
 func (p *Model) HandleKey(k tea.KeyPressMsg, locale i18n.Localizer) (string, tea.Cmd) {
+	if p.Kind == "tun" && !k.IsRepeat {
+		if id, ok := p.TUNKey(k.String()); ok {
+			return id, nil
+		}
+	}
 	var choices widget.Segmented
 	if p.Kind == DNSOverrideID && p.Step == "edit" && p.Core.Enabled {
 		for _, prefix := range []string{ModePrefix, IPv6Prefix} {

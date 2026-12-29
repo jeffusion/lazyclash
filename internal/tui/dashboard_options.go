@@ -68,7 +68,7 @@ func (m *Model) dashboardOptions() dashboardOptions {
 	// Suppress the footer without resizing the viewport and recentering the card.
 	o.suppressFooter = m.inlineInstallRunning()
 	if m.busy {
-		o.PendingOperation = m.notification.operation.Key
+		o.PendingOperation = cmp.Or(m.notification.operation.pendingKey, m.notification.operation.Key)
 	}
 	o.Now = time.Now()
 	if m.settings.Number.ID != "" {

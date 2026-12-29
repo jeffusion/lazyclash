@@ -49,7 +49,7 @@ func TestCompactOverviewFirstScreen(t *testing.T) {
 			}
 			first := ansi.Strip(strings.Join(p.Lines[:o.ViewportHeight], "\n"))
 			for _, text := range []string{tr("settings.userService"), tr("dashboard.status.running"), tr("dashboard.core.stop"),
-				profile, terminal, tr("dashboard.network.virtualNIC"), "↓ 4.0 KB/s", "↑ 2.0 KB/s"} {
+				profile, terminal, tr("dashboard.network.tun"), "↓ 4.0 KB/s", "↑ 2.0 KB/s"} {
 				if !strings.Contains(first, text) {
 					t.Fatalf("%s/%d: missing %q on first screen:\n%s", language, width, text, first)
 				}

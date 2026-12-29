@@ -2,8 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +19,7 @@ import (
 func hostTUNBackend() *fakeBackend {
 	return &fakeBackend{snapshot: app.Snapshot{Installed: true, ConfigReady: true, HasRun: true,
 		Service:      service.Status{Scope: service.System, State: "inactive"},
-		Capabilities: app.Capabilities{Scope: "system", Runtime: app.Capability{Supported: true}, TUN: app.Capability{Supported: true}},
+		Capabilities: app.Capabilities{Scope: "system", TUNScope: "host", TUNAuthorized: true, Runtime: app.Capability{Supported: true}, TUN: app.Capability{Supported: true}},
 	}}
 }
 
@@ -93,7 +93,7 @@ func TestHostTUNConfirmationOwnsMouseAndFitsBothLanguages(t *testing.T) {
 				assertScreen(t, m, size[0], size[1])
 				if language == i18n.Chinese && size[0] >= 60 {
 					plain := ansi.Strip(m.screen)
-					if !strings.Contains(plain, "为整台主机启用虚拟网卡？") || !strings.Contains(plain, "其他用户和服务") {
+					if !strings.Contains(plain, "为整台主机启用虚拟网卡？") || !strings.Contains(plain, "其他用户和系统服务") {
 						t.Fatalf("host-wide impact missing from confirmation:\n%s", plain)
 					}
 				}
@@ -285,7 +285,7 @@ func TestHostTUNMismatchOpensDetailsInsteadOfReversingPolicy(t *testing.T) {
 				m, _ = update(m, key("enter"))
 			}
 			doc, _, _ := m.networkTUNDocument(90)
-			if !m.network.Open || m.network.Kind != "tun" || m.network.TUN.Enabled != saved || m.busy || m.form != "" ||
+			if !m.network.Open || m.network.Kind != "tun" || m.snapshot.TUN != saved || m.busy || m.form != "" ||
 				!strings.Contains(ansi.Strip(strings.Join(doc.Lines, " ")), m.tr("diagnostic.snapshot.tunMismatch")) {
 				t.Fatalf("mismatch did not open TUN details for saved=%v mouse=%v:\n%s", saved, viaMouse, ansi.Strip(m.screen))
 			}
@@ -322,41 +322,59 @@ type tunPermissionBackend struct {
 	request func(bool, app.TUNReview) error
 }
 
-func (b *tunPermissionBackend) TUNAuthorization(_ context.Context, revoke bool, review app.TUNReview) (*exec.Cmd, error) {
-	return nil, b.request(revoke, review)
+func (b *tunPermissionBackend) TUNAuthorization(_ context.Context, revoke bool, review app.TUNReview) error {
+	return b.request(revoke, review)
 }
 
-func TestUserTUNGrantCannotExpandIntoInstallation(t *testing.T) {
-	base := hostTUNBackend()
-	base.snapshot.Service.Scope = service.User
-	base.snapshot.Capabilities.Scope = "user"
-	base.snapshot.Capabilities.TUNScope = "uid"
-	m := ready(base)
-	defer m.stopRuntime()
-	m.width, m.height = 80, 24
-	m.tunAction(true)
-	m.layout()
-	if !m.tunConfirm.authorize || m.tunConfirm.review.InstallHelper {
-		t.Fatal("expected the existing protected authorization entry")
-	}
-	m.snapshot.Capabilities.TUNNeedsInstall = true
-	if cmd := m.tunConfirmationAction("tun.confirm"); cmd != nil || m.busy || m.failure != m.tr("tun.changed") {
-		t.Fatal("loss of an existing entry did not require a fresh installation review")
+func TestTUNAuthorizationReviewBindsInstanceAndProcess(t *testing.T) {
+	for _, change := range []string{"generation", "process", "authorized", "repair", "scope"} {
+		t.Run(change, func(t *testing.T) {
+			base := hostTUNBackend()
+			s := &base.snapshot
+			s.Capabilities.Scope, s.Capabilities.TUNAuthorized = "user", false
+			s.Service = service.Status{Scope: service.User, State: "active", Active: true, PID: 74}
+			s.Source = app.ConfigSource{Installation: "current", Generation: "g", PID: 74, Started: 123}
+			s.Generation = "g"
+			m := ready(base)
+			defer m.stopRuntime()
+			m.width, m.height = 120, 34
+			m.tunAction(true)
+			m.layout()
+			switch change {
+			case "generation":
+				m.snapshot.Generation = "g2"
+			case "process":
+				m.snapshot.Source.Started++
+			case "authorized":
+				m.snapshot.Capabilities.TUNAuthorized = true
+			case "repair":
+				m.snapshot.Capabilities.TUNNeedsRepair = true
+			case "scope":
+				m.snapshot.Capabilities.TUNScope = ""
+			}
+			if cmd := m.tunConfirmationAction("tun.confirm"); cmd != nil || m.busy || m.failure != m.tr("tun.changed") {
+				t.Fatal("stale authorization review crossed an instance or process change")
+			}
+		})
 	}
 }
 
-func TestUserTUNGrantCancellationAndRevalidation(t *testing.T) {
-	for _, outcome := range []string{"denied", "cancelled", "missing", "generation", "process", "scope", "installed", "granted", "already authorized", "revoked"} {
+func TestTUNAuthorizationOwnsOneReviewedTransition(t *testing.T) {
+	for _, outcome := range []string{"denied", "cancelled", "granted", "already authorized", "revoked", "system"} {
 		t.Run(outcome, func(t *testing.T) {
 			base := hostTUNBackend()
 			s := &base.snapshot
 			s.Service = service.Status{Scope: service.User, State: "active", Active: true, PID: 74}
 			s.Source = app.ConfigSource{Installation: "current", Generation: "g", PID: 74, Started: 123}
 			s.Generation = "g"
-			s.Capabilities.Scope, s.Capabilities.TUNScope = "user", "uid"
+			s.Capabilities.Scope = "user"
+			if outcome == "system" {
+				s.Capabilities.Scope = "system"
+				s.Service.Scope = service.System
+			}
 			s.Capabilities.TUNAuthorized = outcome == "already authorized" || outcome == "revoked"
-			s.Capabilities.TUNNeedsInstall = outcome == "installed" || outcome == "process" || outcome == "denied"
-			s.TUNActual = new(false)
+			s.TUN = outcome == "revoked"
+			s.TUNActual = new(s.TUN)
 			calls, requests := 0, 0
 			base.tun = func(ctx context.Context, enabled bool) error {
 				calls++
@@ -365,28 +383,20 @@ func TestUserTUNGrantCancellationAndRevalidation(t *testing.T) {
 			}
 			m := ready(base)
 			defer m.stopRuntime()
-			m.width, m.height = 80, 24
+			m.width, m.height = 100, 32
 			m.backend = &tunPermissionBackend{base, func(revoke bool, review app.TUNReview) error {
 				requests++
-				if review != s.TUNReview() || revoke != (outcome == "revoked") {
+				if review != s.TUNReview() || revoke != (outcome == "revoked") || review.Scope != "host" {
 					t.Fatal("wrong authorization target")
 				}
 				switch outcome {
 				case "denied":
-					return &exec.ExitError{}
+					return errors.New("access denied")
 				case "cancelled":
 					return context.Canceled
-				case "missing":
-					return nil
-				case "generation":
-					s.Generation = "different"
-				case "process":
-					s.Source.Started++
-				case "scope":
-					s.Capabilities.TUNScope = "host"
 				}
 				s.Capabilities.TUNAuthorized = !revoke
-				s.Capabilities.TUNNeedsInstall = false
+				s.TUN, s.TUNActual = !revoke, new(!revoke)
 				return nil
 			}}
 			open := func() {
@@ -399,22 +409,16 @@ func TestUserTUNGrantCancellationAndRevalidation(t *testing.T) {
 				m.layout()
 			}
 			open()
-			if m.tunFocus != "tun.cancel" || !m.tunConfirm.user || strings.Contains(ansi.Strip(m.screen), "entire host") {
-				t.Fatal("unsafe user confirmation")
+			if m.tunFocus != "tun.cancel" || outcome != "revoked" && !strings.Contains(ansi.Strip(m.screen), "entire host") {
+				t.Fatalf("unsafe confirmation:\n%s", ansi.Strip(m.screen))
 			}
 			m, _ = update(m, key("enter"))
 			if requests != 0 || calls != 0 || m.busy || m.form != "" {
 				t.Fatal("cancel changed authorization")
 			}
 			open()
-			if !s.Capabilities.TUNAuthorized && !strings.Contains(ansi.Strip(m.screen), "sudo") {
+			if !s.Capabilities.TUNAuthorized && outcome != "system" && !strings.Contains(ansi.Strip(m.screen), "sudo") {
 				t.Fatal("missing first-use notice")
-			}
-			screen := ansi.Strip(m.screen)
-			for _, k := range []string{"tun.install_grant", "tun.trust_build"} {
-				if strings.Contains(screen, m.tr(k)) != s.Capabilities.TUNNeedsInstall {
-					t.Fatalf("wrong bootstrap disclosure for %s: %s", k, screen)
-				}
 			}
 			m, _ = update(m, key("tab"))
 			m, cmd := update(m, key("enter"))
@@ -424,44 +428,46 @@ func TestUserTUNGrantCancellationAndRevalidation(t *testing.T) {
 			progress := m.notification.Items[0]
 			m.notification.Items[0].ShowAfter = time.Time{}
 			m.layout()
-			defer func() {
-				if len(m.notification.Items) != 1 {
-					t.Fatalf("expected one TUN notification, got %+v", m.notification.Items)
-				}
-				item := noticeByID(t, m, progress.ID)
-				if item.Kind == "working" || item.Message == m.tr("tun.authorizing") || item.Operation != progress.Operation {
-					t.Fatalf("authorization outlived its job: %+v", item)
-				}
-			}()
-			if outcome != "already authorized" {
-				m, cmd = update(m, actionCmd(t, cmd)())
-				if outcome == "denied" || outcome == "cancelled" {
-					m, _ = update(m, cmd())
-					if m.busy || calls != 0 || requests != 1 || (m.failure != "") != (outcome == "denied") {
-						t.Fatal("denied grant changed the core or left the UI busy")
-					}
-					return
-				}
-				if len(m.notification.Items) != 1 || noticeByID(t, m, progress.ID).Message != m.tr("tun.applying") {
-					t.Fatal("applying TUN did not replace the authorization prompt")
-				}
-			}
 			m, _ = update(m, actionCmd(t, cmd)())
-			want := outcome == "granted" || outcome == "installed" || outcome == "already authorized"
-			if m.busy || calls > 1 || (calls == 1) != want || m.snapshot.TUN != want || (requests == 0) != (outcome == "already authorized") {
-				t.Fatalf("unexpected TUN transition: calls=%d requests=%d busy=%v failure=%q", calls, requests, m.busy, m.failure)
+			if m.busy || (m.failure != "") != (outcome == "denied") ||
+				(calls == 1) != (outcome == "already authorized") || requests+calls != 1 {
+				t.Fatalf("unexpected transition: calls=%d requests=%d busy=%v failure=%q", calls, requests, m.busy, m.failure)
 			}
-			if item := noticeByID(t, m, progress.ID); want && (item.Silent || item.Message != m.tr("tun.enabled") || item.Remaining != 3*time.Second) {
-				t.Fatalf("slow enable lost its result: %+v", item)
+			want := outcome == "granted" || outcome == "already authorized" || outcome == "system"
+			if m.snapshot.TUN != want || m.snapshot.Capabilities.TUNAuthorized != want {
+				t.Fatal("unexpected policy or grant after authorization")
 			}
-			if outcome == "revoked" {
-				if m.snapshot.Capabilities.TUNAuthorized || len(m.notification.Items) == 0 {
-					t.Fatal("revocation was not refreshed")
+			if want || outcome == "revoked" {
+				key := "tun.enabled"
+				if outcome == "revoked" {
+					key = "tun.revoked"
 				}
-				if item := m.notification.Items[len(m.notification.Items)-1]; item.Silent || item.Message != m.tr("tun.revoked") {
-					t.Fatal("revocation did not provide visible feedback after returning from sudo")
+				if item := noticeByID(t, m, progress.ID); item.Silent || item.Message != m.tr(key) || item.Kind == "working" {
+					t.Fatalf("authorization did not resolve its notification: %+v", item)
 				}
 			}
 		})
+	}
+}
+
+func TestTUNFirstConfirmationShowsReviewedDNSAndManualRouteImpact(t *testing.T) {
+	for _, language := range []string{i18n.English, i18n.Chinese} {
+		b := hostTUNBackend()
+		b.snapshot.Capabilities.Scope = "user"
+		b.snapshot.Capabilities.TUNAuthorized = false
+		b.snapshot.TUNImpact.SystemDNS = true
+		b.snapshot.TUNImpact.ManualRoutes = true
+		m := ready(b)
+		m.locale = i18n.New(language)
+		m.width, m.height = 80, 24
+		m.activate("tun.toggle")
+		m.snapshot.TUNImpact.SystemDNS = false
+		m.layout()
+		plain := ansi.Strip(m.screen)
+		if m.tunFocus != "tun.cancel" || !strings.Contains(plain, "DNS") || !strings.Contains(plain, m.tr("tun.grant")) || !strings.Contains(plain, "sudo") {
+			t.Errorf("missing focused cancellation or reviewed impact at 80x24 in %s:\n%s", language, plain)
+		}
+		assertScreen(t, m, 80, 24)
+		m.stopRuntime()
 	}
 }

@@ -1,8 +1,8 @@
-# Linux 服务 scope 与首发范围
+# Linux 用户与系统实例
 
-Linux 提供两个独立作用域。普通用户管理自己的 `user` 实例，root 管理自己的 `system` 实例。两者都能运行本机 HTTP/SOCKS 代理，也可以在各自的授权范围内开启 TUN。
+普通用户管理自己的 `user` 实例，root 管理独立的 `system` 实例。HTTP/SOCKS 代理、服务状态、订阅和内核版本分别保存。授权后，两种实例的原生 TUN 默认都覆盖整机。
 
-`sudo lazyclash` 选择 root 的独立实例，不复制、接管或切换原用户的配置与服务。普通用户在 TUN 首次授权和撤权时通过 sudo 确认，原用户实例和托管方式保持不变。内置托管后续用固定的免交互 sudo 命令唤起网络工作进程。项目尚未发行，不维护旧 unit、manifest、路径或命令的兼容层，不自动迁移旧安装。
+`sudo lazyclash` 选择 root 实例。普通用户首次授权、撤权、卸载或更换带权内核时，在自己的实例内通过交互式 sudo 确认。托管方式保持不变。旧 unit、manifest、命令和单 UID 授权不自动迁移。
 
 ## 作用域、路径与身份
 
@@ -12,8 +12,8 @@ Linux 提供两个独立作用域。普通用户管理自己的 `user` 实例，
 | 默认数据目录 | `$XDG_DATA_HOME/lazyclash`，否则 `~/.local/share/lazyclash` | `/var/lib/lazyclash/lazyclash-mihomo` |
 | systemd unit 目录 | 用户配置目录的 `systemd/user/` | `/etc/systemd/system/` |
 | Mihomo 运行身份 | 当前普通用户 | 每个服务专用的非登录、非 root 账号 |
-| 普通代理权限 | 当前用户权限，无额外 capabilities | 空的 capability bounding/ambient 集合 |
-| TUN | 首次 sudo 授权，限当前 UID 本机流量 | 明确确认整机范围，排除专用 Mihomo 账号 |
+| 未授权普通代理 | 当前用户权限，无额外能力 | 能力上界和 ambient 集合为空 |
+| 已授权内核 | 受保护的用户专属二进制，只授予 `CAP_NET_ADMIN` | 服务以专用非 root 账号获得 `CAP_NET_ADMIN` |
 | 注销后运行 | systemd 需要明确启用 linger。内置托管使用独立会话 | 独立系统实例 |
 | 开机自启 | systemd 可启用 user unit。内置托管不可用 | systemd 可启用 system unit。内置托管不可用 |
 
@@ -25,7 +25,7 @@ systemd 后端确认当前作用域的管理器可访问，并读取具名属性
 
 安装和状态查询会读取当前管理器的 `Version`。systemd 219 不提供 `NRestarts`，查询时省略重启计数，仍核对主进程 PID、启动时间和自启状态。安装后还会检查 `LoadState=loaded`，加载失败时撤回本次写入的服务文件。诊断信息包含管理器版本和服务名，不显示可能含敏感信息的命令原始输出。
 
-systemd 240 之前使用 `Type=simple`，启动限频写在 `[Service]` 中。服务路径不能包含 `$`，以防旧版管理器展开环境变量。普通用户仍需可用的 `systemctl --user` 会话。CentOS 7 默认的 3.10 内核缺少托管 TUN 所需的 `pidfd`，可使用普通 HTTP/SOCKS 代理。
+systemd 240 之前使用 `Type=simple`，启动限频写在 `[Service]` 中。服务路径不能包含 `$`，以防旧版管理器展开环境变量。普通用户仍需可用的 `systemctl --user` 会话。系统实例 TUN 至少需要 systemd 229 的 ambient 能力支持，旧系统可继续使用普通代理。
 
 排查系统实例时可以运行以下命令。检查用户实例时给 `systemctl` 加上 `--user`，并使用对应用户的服务文件路径。
 
@@ -41,7 +41,7 @@ systemd-analyze verify /etc/systemd/system/lazyclash-mihomo.service
 
 root 使用系统 manager 和 `/var/lib/lazyclash/lazyclash-mihomo`，实例定位独立于调用者的 HOME、XDG 和 sudo 环境。系统路径及其祖先须受 root 保护，安装目录须可由服务账号遍历。内核运行时会隐藏 `/tmp`、`/var/tmp`、`/home`、`/root`、`/run/user`。隔离系统测试使用 `/var/lib/lazyclash` 下单独的受保护目录。
 
-升级前，如曾使用自定义服务名或将数据放在另一处，请先用原版本和原环境停止并卸载该实例。位于当前 XDG 路径、使用固定服务名的现有安装会在新版本首次管理时建立路径绑定。
+升级旧布局前，请先在原环境中用原版本关闭 TUN、撤权并卸载内核。不会将单 UID 许可转换成整机网络管理权限。
 
 ## 日常操作
 
@@ -58,7 +58,7 @@ sudo /usr/local/bin/lazyclash status
 sudo /usr/local/bin/lazyclash core start
 ```
 
-在概览「代理设置」中切换「虚拟网卡」开关。设置页显示已保存的策略和当前运行状态，用户实例还会显示授权状态。首次申请、撤权和修改运行中策略的确认框默认取消。已停止的内核只保存下次启动策略。看到「未生效」时，打开「设置 → 代理设置」中的「虚拟网卡」检查实际状态。
+在概览「代理设置」中切换「虚拟网卡」，齿轮进入参数设置。两个作用域均显示当前归属、权限、已保存的开关、实际状态和未生效原因。首次授权和撤权默认取消。已停止的内核会在下次启动时尝试恢复保存的开关。
 
 ## 系统部署与执行权限
 
@@ -66,29 +66,31 @@ sudo /usr/local/bin/lazyclash core start
 
 发布目录由 root 拥有，服务账号只获得所需的遍历、配置读取和二进制执行权限。`installation/runtime` 单独归该服务账号所有，是运行缓存的可写边界。原始 Profile、订阅、密钥和事务日志不对其他用户开放。版本探测与配置校验也降至专用账号，清理附加组与 root 环境，不因管理命令由 root 发起就以 root 执行候选 Mihomo。setuid/setgid 和带文件 capabilities 的内核会被拒绝。
 
-system unit 使用 `NoNewPrivileges=true`、`ProtectHome=true` 和私有临时目录。systemd 240 及以上使用 `ProtectSystem=strict` 和 `ReadWritePaths=`，旧版使用 `ReadOnlyDirectories=/` 和 `ReadWriteDirectories=`，仅开放 runtime 写入。旧版通过 `PermissionsStartOnly=true` 让固定的生命周期钩子以 root 执行，主进程仍以专用非 root 账号运行。Mihomo 的 capability bounding 和 ambient 集合始终为空。
+系统 unit 使用 `NoNewPrivileges=true`、`ProtectHome=true` 和私有临时目录。systemd 240 及以上使用 `ProtectSystem=strict` 和 `ReadWritePaths=`，更早版本使用 `ReadOnlyDirectories=/` 和 `ReadWriteDirectories=`。系统服务授权后设置 `CapabilityBoundingSet=CAP_NET_ADMIN` 和 `AmbientCapabilities=CAP_NET_ADMIN`。生命周期管理和 Mihomo 执行身份分离。
+
+在 systemd 229–232 上，`PermissionsStartOnly=true` 让启动和退出钩子以 root 运行，但只读挂载也会作用于这些钩子。仅在这个版本范围的已授权系统服务中，为钩子保留两个可写挂载路径。钩子在本实例的数据目录中原子发布 `installation/boot.yaml` 和启动诊断，在 `/var/lib/lazyclash/owners/0` 中更新系统实例的归属。两个目录均归 root 所有，专用账号仍只能写入 `installation/runtime`。其余版本和未授权的系统服务只需为运行目录配置写入例外。实现差异见 [systemd 229](https://github.com/systemd/systemd/blob/v229/src/core/execute.c#L1768-L1791)、[systemd 232](https://github.com/systemd/systemd/blob/v232/src/core/execute.c#L2049-L2062) 和 [systemd 233](https://github.com/systemd/systemd/blob/v233/src/core/execute.c#L1996-L2007)。
 
 ## TUN 策略、冲突与清理
 
-默认用户安装首次开启 TUN 时，通过一次 sudo 安装网络辅助程序并授权当前实例。系统已有可信入口时直接授权。开关、升级、更换 Mihomo 均沿用原实例和服务。root 直接管理系统实例，开启时须确认整机范围。两种方式均不对 Mihomo 执行 `setcap`。[首次部署与撤权](permissions.md#普通用户首次开启)
+普通用户初始路径为数据目录中的 `installation/mihomo`。获得授权后，执行路径切换到 `/var/lib/lazyclash/cores/<uid>/mihomo`。每位用户有一份正式内核，根目录和文件由 root 保护，通过 ACL 限制执行范围。系统实例保持原安装路径。普通代理和授权内核的启动策略见[首次授权与撤权](permissions.md#普通用户首次开启)。
 
 运行中的内核热切换 TUN，服务注册和正常开关时的 PID 保持不变。已经通过 TUN 建立的连接在关闭时可能断开。停止时只保存策略。订阅、路由模式、端口和内核更新保留已确认的策略。
 
 用户和系统实例都会在创建网卡前[自动检测 IPv6](settings.md#代理设置)。仅接管 IPv4 时，IPv6 流量沿用系统路由，可能绕过代理。
 
-同一网络命名空间只有一个 TUN 所有者。另一实例、已存在的 TUN 设备、保留地址和路由资源冲突都会阻止接管。转移前关闭原实例的 TUN，或停稳原实例并确认网络资源释放。仅停机仍会保留原策略，下次启动将再次申请。
+同一网络命名空间只允许一个受管 TUN。归属绑定 UID、安装 ID、服务、内核 PID 和启动时间。所有实例都必须先关闭原 TUN 并确认资源释放，才能由另一实例接管。只停止服务会保留原策略，下一次启动仍会尝试恢复。冲突时保留普通代理并显示占用者。
 
-按需网络工作进程持有资源记录并监视内核生命周期。退出时只移除已核验的 IPv4/IPv6 规则、接口和过滤表。外部改动会留下诊断与待核对的记录。[切换和异常恢复](runtime-lifecycle.md#tun-的启动与退出)
+Mihomo 根据生效配置创建网卡、路由和 DNS 劫持。lazyclash 核对操作阶段、实际网卡及路由。无法确认资源已释放时将阻止新的接管，保留记录供检查。[切换和异常恢复](runtime-lifecycle.md#tun-的启动与退出)
 
 ## 内核托管与管理事务
 
-systemd 的 user 和 system unit 直接启动各自的内核，负责 cgroup、异常重启、停止超时和自启动。两者通过安装时留存的 lazyclash 调用 `ExecStartPre`、`ExecStartPost` 和 `ExecStopPost` 钩子。普通代理不启动网络工作进程。TUN 的工作进程由独立的系统套接字按需激活。
+systemd 的 user 和 system unit 直接运行各自的内核，负责 cgroup、异常重启、停止超时和自启动。`ExecStartPre`、`ExecStartPost`、`ExecStopPost` 调用实例的生命周期入口，在普通代理就绪后协调原生 TUN。两种作用域都不需要另一套网络服务。
 
-无 systemd 的新安装使用内置托管。监护进程 `lazyclash-watch` 只在运行实例时出现，使用 Linux pidfd 核验进程身份，通过同一组生命周期操作协调网络工作进程。内核异常退出后先完成清理，再限频重试。监护进程意外终止时，内核设置的父进程死亡信号会终止内核。下一次管理操作核对启动标识、进程及命名空间，确认旧内核已退出后恢复清理。身份核验或清理失败时保留记录并报告故障。
+无 systemd 的新安装使用内置托管。`lazyclash-watch` 仅在运行实例期间存在，核验进程身份并在异常退出后限频重试。带文件能力的 exec 可能清除父进程死亡信号。下次管理时，监护进程如已消失，会独立核对启动标识、会话、命令行、UID、能力、控制套接字对端和 pidfd。归属不明的进程会保留并报告。
 
-首次安装通过 systemd 的启动标志选择后端，之后读取安装记录。systemd 服务短暂失联会显示该后端的错误。内置托管要求宿主允许 `pidfd_open` 与 `pidfd_send_signal`（Linux 5.3 起）。内置托管的系统实例还需要专用非登录账号，以及 Linux 5.12 起提供的递归只读 `mount_setattr` 和建立私有挂载命名空间的权限。两种 TUN 均需要 `/dev/net/tun`、pidfd、IPv4、iproute2 和 nftables。仅当全局 IPv6 开启且系统具有可用的 IPv6 路由和源地址时才启用双栈。
+首次安装通过 systemd 启动标志选择后端，后续读取安装记录。管理器短暂失联会报告错误。内置托管要求 `pidfd_open` 与 `pidfd_send_signal`。内置系统实例还需要专用非登录账号，以及 Linux 5.12 起提供的递归只读 `mount_setattr` 和私有挂载命名空间。TUN 需要可用的 `/dev/net/tun` 和服务能力上界。自动重定向还需要 Mihomo 对应的防火墙功能。IPv6 依据配置和实际出口检测启用。
 
-CLI/TUI 直接调用共享应用用例，安装、更新、配置和 TUN 变更在应用锁及持久 journal 下进行。可处理的失败立即回滚；应用被强制终止后，遗留 journal 在下一次应用调用时核对并恢复。管理事务由客户端恢复。两种后端都能独立于 TUI 处理已启动内核的退出。显式 Stop 的持久意图优先于事务恢复。
+CLI 和 TUI 共用 `internal/app` 用例。普通错误由当前调用回滚，中断后的事务由后续管理调用恢复。管理员进程如被强制终止，按[权限故障与恢复](permissions.md#权限故障与恢复)核对暂存区。两种托管后端均能独立处理内核退出。显式停止优先于恢复。
 
 ## 打包与验证
 

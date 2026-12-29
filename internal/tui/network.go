@@ -42,11 +42,10 @@ func (m *Model) openNetwork(kind string) tea.Cmd {
 		return nil
 	case "tun":
 		p.Step, p.Focus = "edit", "ports.cancel"
-		p.TUN = network.TUNDraft{Original: m.snapshot.TUN, Enabled: m.snapshot.TUN}
-		if m.canConfigureTUN() && m.snapshot.Capabilities.TUNScope == "uid" && m.snapshot.Capabilities.TUNAuthorized && !m.snapshot.TUN {
-			p.Focus = "tun.revoke"
-		}
 		m.network = p
+		if _, ok := m.backend.(tunSettingsBackend); ok && m.canConfigureTUN() {
+			return m.loadNetwork()
+		}
 		return nil
 	}
 	m.network = p
@@ -103,7 +102,13 @@ func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 			return nil
 		}
 		p.Step, p.Focus = "edit", p.FirstField()
-		if msg.err == nil && p.Kind == "auth" {
+		if msg.err == nil && p.Kind == "tun" {
+			if msg.tun.Generation != m.snapshot.Generation {
+				p.Step, p.Focus, p.Problem = "load-error", "ports.retry", m.tr("diagnostic.settings.editChanged")
+				return nil
+			}
+			p.InitTUN(msg.tun)
+		} else if msg.err == nil && p.Kind == "auth" {
 			m.network.InitAuth(msg.auth, msg.passwords)
 			p.Access.Generation = msg.generation
 		} else if msg.err == nil {
@@ -250,7 +255,7 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 	if p.Kind == "copyProxy" && strings.HasPrefix(id, network.CopyAccountPrefix) {
 		return m.chooseProxyCopyAccount(id)
 	}
-	if p.Kind == "tun" && strings.HasPrefix(id, "tun.") {
+	if p.Kind == "tun" && (strings.HasPrefix(id, "tun.") || id == "ports.save" || id == "ports.apply" || id == "ports.back" || id == "ports.cancel" && p.TUN.Editing != "") {
 		return m.networkTUNActivate(id)
 	}
 	if p.Core != nil && p.Step == "edit" {

@@ -222,12 +222,12 @@ report = json.loads(Path(sys.argv[1]).read_text())
 previous = Path(sys.argv[2])
 count = report["github"] + report["release_cdn"]
 before = int(previous.read_text()) if previous.exists() else 0
-assert report["rejected_api"] == 0, "product attempted the prohibited GitHub API"
+assert report["rejected_api"] == 0, "release trust metadata used the selected download proxy"
 assert report["upstream_failures"] == 0, "explicit environment upstream failed"
 assert report["other"] == 0, "download used an unexpected destination category"
 assert count > before, "remote phase did not traverse the selected environment route"
 previous.write_text(str(count))
-print("Download audit %s: official CONNECTs=%d; API attempts=0" % (sys.argv[3], count - before))
+print("Download audit %s: official CONNECTs=%d; proxied API requests=0" % (sys.argv[3], count - before))
 PY
 }
 python3 "$work/pty-smoke.py" --binary "$app" --home "$e2e_home" --service-name "$service_name" --mode empty --output "$work/pty-empty.txt"

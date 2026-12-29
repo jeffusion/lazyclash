@@ -84,6 +84,11 @@ func (p *Model) HasPendingDraft() bool {
 }
 
 func (p *Model) InvalidateStaleDraft(installed bool, generation string, locale i18n.Localizer) bool {
+	if p.Kind == "tun" && p.TUN.Generation != "" && (!installed || p.TUN.Generation != generation) {
+		p.TUN = TUNDraft{}
+		p.Step, p.Focus, p.Problem = "load-error", "ports.retry", locale.T("diagnostic.settings.editChanged")
+		return true
+	}
 	if p.Core != nil && (!installed || p.Core.generation != generation) {
 		// Drop private upstream addresses and any approval tied to the old generation.
 		p.Core, p.Access = &CoreDraft{}, accessDraft{}
@@ -130,7 +135,7 @@ func (p *Model) AcceptsAction(id string) bool {
 		}
 		return id == "ports.done" || id == "ports.retry" && !p.Applied
 	case "load-error":
-		return id == "ports.retry"
+		return id == "ports.retry" || p.Kind == "tun" && (id == "tun.reauthorize" || id == "tun.revoke" || id == "tun.clear")
 	case "stale":
 		return id == "ports.done"
 	}

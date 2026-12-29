@@ -69,7 +69,7 @@ func (p *Model) DialogInset(width int) int {
 // The body is the entire document for keyboard traversal. Pointer regions
 // are clipped separately after scrolling, keeping nested controls first.
 func (p *Model) collectControls(doc modal.Document, buttons []modal.Action) {
-	if len(buttons) == 1 && p.Kind == "tun" {
+	if len(buttons) == 1 && p.Kind == "tun" && len(doc.Targets) == 0 {
 		p.Focus = buttons[0].ID
 	}
 	p.Controls = nil

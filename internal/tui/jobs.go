@@ -178,7 +178,7 @@ func (m *Model) beginAction(label string, work func(context.Context) resultMsg, 
 		timeout = m.verifiedRefreshTimeout()
 	}
 	m.message = label
-	return tea.Batch(func() tea.Msg {
+	action := func(ctx context.Context) tea.Msg {
 		defer stop()
 		result := work(ctx)
 		result.id, result.previousProfile = id, previousProfile
@@ -203,7 +203,13 @@ func (m *Model) beginAction(label string, work func(context.Context) resultMsg, 
 			result.err = errors.Join(result.err, diag.New("diagnostic.refresh_state", "refresh current state: %w", result.snapshotErr))
 		}
 		return result
-	}, m.spinner.Tick)
+	}
+	run := func() tea.Msg { return action(ctx) }
+	switch operations[0].Key {
+	case "tun", "tun-auth", "core.remove":
+		run = withPermissionTerminal(ctx, action)
+	}
+	return tea.Batch(run, m.spinner.Tick)
 }
 
 func (m *Model) cancelTask(quit bool) {

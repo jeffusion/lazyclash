@@ -177,7 +177,11 @@ func (o State) TerminalAction() string {
 }
 
 func (o State) CanEditTUN() bool {
-	return !o.Busy && o.PendingOperation != "tun" && o.TUNIssue() == ""
+	switch o.PendingOperation {
+	case "tun", "tun.enabling", "tun.disabling":
+		return false
+	}
+	return !o.Busy && o.TUNIssue() == ""
 }
 
 // A route check failed after Mihomo reported an open listener. A missing
@@ -191,7 +195,7 @@ func (o State) TUNRoutingUnknown() bool {
 func (o State) CanReviewTUN() bool {
 	s := o.Snapshot
 	mismatch := s.Service.Active && s.TUNActual != nil && *s.TUNActual != s.TUN
-	return (o.TUNRoutingUnknown() || mismatch) && o.CanEditTUN()
+	return (s.Capabilities.TUNNeedsRepair || s.TUNOccupied || s.TUNNetworkError || o.TUNRoutingUnknown() || mismatch) && o.CanEditTUN()
 }
 
 // TUNIssue guards editing and the final host confirmation, not read-only help.

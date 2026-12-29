@@ -12,11 +12,12 @@ import (
 	"path/filepath"
 
 	"github.com/nelvko/lazyclash/internal/diag"
+	"github.com/nelvko/lazyclash/internal/service"
 )
 
 func (a *App) paths() (string, string, string) {
 	base := filepath.Join(a.Home, "installation")
-	return filepath.Join(base, "mihomo"), filepath.Join(base, "current", "config.yaml"), filepath.Join(base, "runtime")
+	return service.CorePath(base), filepath.Join(base, "current", "config.yaml"), filepath.Join(base, "runtime")
 }
 
 func randomID() string {
