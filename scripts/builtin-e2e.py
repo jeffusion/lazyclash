@@ -27,6 +27,7 @@ import threading
 import time
 import uuid
 
+from geodata_e2e import geosite, local_sources
 from pty_driver import Terminal
 
 
@@ -341,8 +342,8 @@ def resources_released(instance):
     if (Path("/var/lib/lazyclash/owners") / str(uid) / f"net-{namespace}.json").exists():
         return False
     for family in ("-4", "-6"):
-        rules = json.loads(run(["ip", "-j", family, "rule", "show"]).stdout)
-        routes = json.loads(run(["ip", "-j", family, "route", "show", "table", "all"]).stdout)
+        rules = json.loads(run([scopes.ip_command(), "-j", family, "rule", "show"]).stdout)
+        routes = json.loads(run([scopes.ip_command(), "-j", family, "route", "show", "table", "all"]).stdout)
         if any(9000 <= int(rule.get("priority", -1)) <= 9010 for rule in rules):
             return False
         if any(str(route.get("table", "")) == "2022" for route in routes + rules):
@@ -415,7 +416,20 @@ def password_action(user, *args, cli=False, expected_error=None, after_approval=
         tty.cleanup()
 
 
-def authorize_user_tun(user, cancel):
+def check_private_geosite(user, expected):
+    # A verified cache entry is also a valid source. Check the private
+    # validation directory directly instead of counting HTTP downloads.
+    def databases(paths):
+        return [p for p in paths if p.name.lower() == "geosite.dat"]
+
+    staged, = databases(user.home.glob(".validate-geo-*/data/*"))
+    assert staged.read_bytes() == expected
+    assert not databases((user.data / "runtime").iterdir())
+    for name in ("permission-pending.json", "apply-pending.json"):
+        assert not (user.home / name).exists()
+
+
+def authorize_user_tun(user, database, *, cancel):
     prompt = "[test sudo] "
     command = user.ssh.command(["env", "NO_COLOR=1", "SUDO_PROMPT=" + prompt, user.product, "--lang", "en"], tty=True)
     terminal = Terminal(command)
@@ -425,6 +439,7 @@ def authorize_user_tun(user, cancel):
         scopes.open_tun_confirmation(terminal, user=True)
         terminal.key(b"\t\r")
         terminal.wait(prompt.strip(), timeout=240)
+        check_private_geosite(user, database)
         terminal.send(b"\x03" if cancel else user.ssh.password + b"\r")
         # Do not retain the password prompt or terminal transcript.
         if cancel:
@@ -498,7 +513,7 @@ def check_failed_authorization(user):
     # Fail in the native activation hook, after the image and service
     # registration have changed. The original proxy must be restored.
     name = "lc" + uuid.uuid4().hex[:10]
-    run(["ip", "tuntap", "add", "dev", name, "mode", "tun"])
+    run([scopes.ip_command(), "tuntap", "add", "dev", name, "mode", "tun"])
     index = socket.if_nametoindex(name)
     try:
         edit_tun_device(user, name)
@@ -515,7 +530,7 @@ def check_failed_authorization(user):
         user.assert_identity()
     finally:
         assert socket.if_nametoindex(name) == index
-        run(["ip", "tuntap", "del", "dev", name, "mode", "tun"])
+        run([scopes.ip_command(), "tuntap", "del", "dev", name, "mode", "tun"])
     edit_tun_device(user, None)
     report("SSH settings pinned and released one field while preserving the PID and saved switch")
     report("A conflicting device rolled the first grant back to the original unprivileged proxy")
@@ -602,14 +617,26 @@ def check_live_grant_loss(user, current):
     return renewed
 
 
-def check_user_tun(user, root, upgrade):
+def check_user_tun(user, root, upgrade, database):
     check_failed_authorization(user)
     before = user.assert_identity()
     scopes.enable_tun(user, success=False)
-    authorize_user_tun(user, cancel=True)
+    # The running core already loaded this synthetic database. Validation
+    # must restore a copy, but a declined prompt cannot publish the repair.
+    geo, = (p for p in (user.data / "runtime").iterdir() if p.name.lower() == "geosite.dat")
+    assert geo.read_bytes() == database
+    geo.unlink()
+    generation = os.readlink(user.data / "current")
+    authorize_user_tun(user, database, cancel=True)
+    assert not geo.exists()
+    assert os.readlink(user.data / "current") == generation
+    assert not (user.home / "permission-pending.json").exists()
+    assert not (user.home / "apply-pending.json").exists()
     assert user.assert_identity() == before
-    authorize_user_tun(user, cancel=False)
+    authorize_user_tun(user, database, cancel=False)
+    assert geo.read_bytes() == database
     assert user.status()["Capabilities"]["tun_authorized"]
+    report("Cancelling sudo preserved both PIDs and the configuration generation. Only approval restored GeoSite.")
     current = user.assert_identity(tun=True)
     assert current != before
     current = check_live_grant_loss(user, current)
@@ -824,16 +851,22 @@ def exercise(args, temp, stack):
         return check_native_handoff(temp, stack, binpath, user, root, fixture)
     addr = "127.0.0.1"
     profile = temp / "fixture.yaml"
-    profile.write_text(f"tun:\n  dns-hijack: [any:53, tcp://any:53]\ndns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://{addr}:{dns.server_address[1]}]\n"
-                       f"proxies:\n  - name: fixture\n    type: http\n    server: {addr}\n    port: {fixture.server_address[1]}\n"
-                       'proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture, DIRECT]\nrules: ["MATCH,PROXY"]\n')
-    # Like the handoff profiles, this synthetic file is shared with the SSH
-    # test account even when root runs the acceptance suite with umask 077.
-    profile.chmod(0o644)
+    source = stack.enter_context(local_sources())
+    source.content["/geosite"] = geosite("unused.fixture.invalid")
+    shared = (f"tun:\n  dns-hijack: [any:53, tcp://any:53]\ndns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://{addr}:{dns.server_address[1]}]\n"
+              f"proxies:\n  - name: fixture\n    type: http\n    server: {addr}\n    port: {fixture.server_address[1]}\n"
+              'proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture, DIRECT]\n')
+    profile.write_text(shared + 'rules: ["MATCH,PROXY"]\n')
+    user_profile = temp / "user.yaml"
+    user_profile.write_text(shared + f'geox-url: {{geosite: "http://{addr}:{source.server_port}/geosite"}}\n'
+                            'rules: ["GEOSITE,cn,REJECT", "MATCH,PROXY"]\n')
+    # Keep both synthetic profiles readable under a private root umask.
+    for path in (profile, user_profile):
+        path.chmod(0o644)
     old = binpath / "mihomo-old"
     user_port = install(user, binpath, old if old.exists() else None)
     root_port = install(root, binpath)
-    apply_profile(user, profile)
+    apply_profile(user, user_profile)
     apply_profile(root, profile)
     scopes.assert_subscription_generations(user)
     scopes.assert_subscription_generations(root)
@@ -902,15 +935,15 @@ def exercise(args, temp, stack):
     check_rejected_candidate(user, binpath, user_port, f"http://{addr}:{fixture.server_address[1]}/unpublished")
     if old.exists():
         check_failed_upgrade(user, binpath, user_port, f"http://{addr}:{fixture.server_address[1]}/rollback")
-    check_user_tun(user, root, binpath / "mihomo" if old.exists() else None)
+    check_user_tun(user, root, binpath / "mihomo" if old.exists() else None, source.content["/geosite"])
     # This rule is outside the service's reserved priorities. Verify that each
     # fault path preserves it and delete only the exact rule installed here.
     priority = 48000 + int(token[:4], 16) % 1000
     args_rule = ["priority", str(priority), "from", "192.0.2.127/32", "lookup", "49000"]
-    rules = lambda: json.loads(run(["ip", "-j", "-4", "rule", "show"]).stdout)
+    rules = lambda: json.loads(run([scopes.ip_command(), "-j", "-4", "rule", "show"]).stdout)
     assert all(row["priority"] != priority for row in rules())
-    run(["ip", "-4", "rule", "add", *args_rule])
-    stack.callback(run, ["ip", "-4", "rule", "del", *args_rule])
+    run([scopes.ip_command(), "-4", "rule", "add", *args_rule])
+    stack.callback(run, [scopes.ip_command(), "-4", "rule", "del", *args_rule])
     witness = next(row for row in rules() if row["priority"] == priority)
     before_tun = root.assert_identity()
     root.use_case("tun", "grant")
@@ -966,7 +999,7 @@ def main():
         raise SystemExit("Run as root in a dedicated non-systemd Linux test VM")
     if args.evidence:
         args.evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
-    initial_links = json.loads(run(["ip", "-j", "-d", "link", "show"]).stdout)
+    initial_links = json.loads(run([scopes.ip_command(), "-j", "-d", "link", "show"]).stdout)
     assert not any(link.get("linkinfo", {}).get("info_kind") == "tun" for link in initial_links), "Existing TUN interface"
     for family in ("-4", "-6"):
         scopes.assert_policy_released(family)

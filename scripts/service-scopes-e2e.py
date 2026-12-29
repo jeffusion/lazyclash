@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import socketserver
@@ -28,6 +29,15 @@ import uuid
 # redir-host can turn an address back into the queried name across reloads.
 TUN_HTTP_V4 = "203.0.113.78"
 TUN_HTTP_V6 = "2001:db8::78"
+
+
+def ip_command():
+    # Alpine keeps iproute2 in /sbin. Some callers use sudo, so ignore
+    # the invoking user's search path on every distribution.
+    binary = shutil.which("ip", path="/usr/sbin:/sbin:/usr/bin:/bin")
+    if not binary:
+        raise FileNotFoundError("Install iproute2 in the dedicated Linux test VM")
+    return binary
 
 
 def run(command, success=True, timeout=480, env=None):
@@ -269,8 +279,8 @@ def enable_tun(instance, success=True):
 def check_foreign_rule(instance):
     # Reserve a priority in this fixture's native rule range. Never delete a
     # rule that was already present at preflight.
-    ip = ["sudo", "-n", "/usr/sbin/ip", "-4", "rule"]
-    existing = json.loads(run(["/usr/sbin/ip", "-j", "-N", "-4", "rule", "show"]).stdout)
+    ip = ["sudo", "-n", ip_command(), "-4", "rule"]
+    existing = json.loads(run([ip_command(), "-j", "-N", "-4", "rule", "show"]).stdout)
     assert not any(rule.get("priority") == 9000 for rule in existing)
     selector = ["priority", "9000", "to", "192.0.2.72/32", "lookup", "2022"]
     before = instance.process()
@@ -311,7 +321,7 @@ def check_live_tun_observation(instance):
     assert before["TUNActual"]
     owner = before["TUNOwner"]
     device, index = owner["device"], owner["index"]
-    ip = ["sudo", "-n", "/usr/sbin/ip"]
+    ip = ["sudo", "-n", ip_command()]
 
     def verify_fault():
         status = instance.status()
@@ -348,10 +358,10 @@ def check_live_tun_observation(instance):
 
 
 def assert_policy_released(family):
-    rules = json.loads(run(["/usr/sbin/ip", "-j", family, "rule", "show"]).stdout)
+    rules = json.loads(run([ip_command(), "-j", family, "rule", "show"]).stdout)
     assert not any(9000 <= rule.get("priority", -1) <= 9010 or
                    str(rule.get("table", "")) == "2022" for rule in rules), "TUN rule survived stop"
-    routes = json.loads(run(["/usr/sbin/ip", "-j", family, "route", "show", "table", "all"]).stdout)
+    routes = json.loads(run([ip_command(), "-j", family, "route", "show", "table", "all"]).stdout)
     assert not any(str(route.get("table", "")) == "2022" for route in routes), "TUN route survived stop"
 
 
@@ -513,7 +523,7 @@ def check_tun_family(instance, fixture, dns, has_ipv6):
     assert owner["pid_namespace"] == os.readlink("/proc/self/ns/pid")
     assert owner["index"] == socket.if_nametoindex(device)
     assert instance.process()[2] == 1 << 12
-    addresses = json.loads(run(["/usr/sbin/ip", "-j", "addr", "show", "dev", device]).stdout)[0]["addr_info"]
+    addresses = json.loads(run([ip_command(), "-j", "addr", "show", "dev", device]).stdout)[0]["addr_info"]
     assert any(a["family"] == "inet" for a in addresses)
     assert any(a["family"] == "inet6" and a["scope"] == "global" for a in addresses) == has_ipv6
     if not has_ipv6:
@@ -522,7 +532,7 @@ def check_tun_family(instance, fixture, dns, has_ipv6):
     # documentation prefixes. Only the local HTTP proxy fixture can answer.
     for uid, prefix in ((os.getuid(), []), (0, ["sudo", "-n"]), (65534, ["sudo", "-n", "-u", "nobody"])):
         for addr in (TUN_HTTP_V4, TUN_HTTP_V6):
-            route = run(["/usr/sbin/ip", "-j", "route", "get", addr, "uid", uid], success=None)
+            route = run([ip_command(), "-j", "route", "get", addr, "uid", uid], success=None)
             selected = route.returncode == 0 and json.loads(route.stdout)[0]["dev"] == device
             if ":" in addr and not has_ipv6:
                 assert not selected
@@ -791,7 +801,7 @@ def run_scopes(args, work, binary):
             # This scenario never needs a host TUN or the default system instance.
             verify_geodata((user, other), work, run, wait)
             return
-        links = json.loads(run(["/usr/sbin/ip", "-j", "-d", "link", "show"]).stdout)
+        links = json.loads(run([ip_command(), "-j", "-d", "link", "show"]).stdout)
         assert not any(link.get("linkinfo", {}).get("info_kind") == "tun" for link in links), "Dedicated VM already has a TUN owner; no existing service was stopped"
         for family in ("-4", "-6"):
             assert_policy_released(family)
@@ -906,11 +916,11 @@ def run_scopes(args, work, binary):
         check_handoff(user, root, other)
         check_foreign_rule(root)
         root.use_case("tun", "set", "device=" + foreign_tun)
-        run(["sudo", "-n", "/usr/sbin/ip", "tuntap", "add", "dev", foreign_tun, "mode", "tun"])
+        run(["sudo", "-n", ip_command(), "tuntap", "add", "dev", foreign_tun, "mode", "tun"])
         foreign_owned = True
         conflict = enable_tun(root, success=False)
         assert foreign_tun.encode() in conflict.stderr
-        run(["sudo", "-n", "/usr/sbin/ip", "link", "delete", "dev", foreign_tun])
+        run(["sudo", "-n", ip_command(), "link", "delete", "dev", foreign_tun])
         foreign_owned = False
         enable_tun(root)
         assert root.status()["TUNOwner"]["device"] == foreign_tun
@@ -930,7 +940,7 @@ def run_scopes(args, work, binary):
         failures = []
         if foreign_owned:
             try:
-                run(["sudo", "-n", "/usr/sbin/ip", "link", "delete", "dev", foreign_tun])
+                run(["sudo", "-n", ip_command(), "link", "delete", "dev", foreign_tun])
             except BaseException as error:
                 failures.append("dedicated foreign TUN fixture: %s" % error)
         for instance in (other, root, user):

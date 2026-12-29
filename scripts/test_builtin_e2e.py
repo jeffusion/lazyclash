@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,45 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("builtin_e2e", Path(__file__).with_name("builtin-e2e.py"))
 builtin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builtin)
+
+
+class NetworkToolTests(unittest.TestCase):
+    def test_policy_inspection_uses_the_system_iproute2(self):
+        for binary in ("/usr/sbin/ip", "/sbin/ip"):
+            with self.subTest(binary=binary), patch.object(builtin.scopes.shutil, "which", return_value=binary) as find:
+                with patch.object(builtin.scopes, "run", return_value=SimpleNamespace(stdout=b"[]")) as run:
+                    builtin.scopes.assert_policy_released("-6")
+                find.assert_called_with("ip", path="/usr/sbin:/sbin:/usr/bin:/bin")
+                self.assertEqual([invocation.args[0] for invocation in run.call_args_list], [
+                    [binary, "-j", "-6", "rule", "show"],
+                    [binary, "-j", "-6", "route", "show", "table", "all"],
+                ])
+
+    def test_missing_system_iproute2_does_not_fall_back_to_path(self):
+        with patch.object(builtin.scopes.shutil, "which", return_value=None), patch.object(builtin.scopes, "run") as run:
+            with self.assertRaisesRegex(FileNotFoundError, "iproute2"):
+                builtin.scopes.assert_policy_released("-4")
+            run.assert_not_called()
+
+
+class PrivateValidationTests(unittest.TestCase):
+    def test_geo_repair_is_private_until_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            user = SimpleNamespace(home=home, data=home / "installation")
+            live = user.data / "runtime" / "geosite.dat"
+            live.parent.mkdir(parents=True)
+            candidate = home / ".validate-geo-test" / "data" / "GeoSite.dat"
+            candidate.parent.mkdir(parents=True)
+            candidate.write_bytes(b"test")
+            builtin.check_private_geosite(user, b"test")
+            with self.assertRaises(AssertionError):
+                builtin.check_private_geosite(user, b"changed")
+            for path in (live, home / "permission-pending.json", home / "apply-pending.json"):
+                path.write_bytes(b"test")
+                with self.assertRaises(AssertionError):
+                    builtin.check_private_geosite(user, b"test")
+                path.unlink()
 
 
 class TrafficTests(unittest.TestCase):
