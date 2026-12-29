@@ -827,6 +827,9 @@ def exercise(args, temp, stack):
     profile.write_text(f"tun:\n  dns-hijack: [any:53, tcp://any:53]\ndns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://{addr}:{dns.server_address[1]}]\n"
                        f"proxies:\n  - name: fixture\n    type: http\n    server: {addr}\n    port: {fixture.server_address[1]}\n"
                        'proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture, DIRECT]\nrules: ["MATCH,PROXY"]\n')
+    # Like the handoff profiles, this synthetic file is shared with the SSH
+    # test account even when root runs the acceptance suite with umask 077.
+    profile.chmod(0o644)
     old = binpath / "mihomo-old"
     user_port = install(user, binpath, old if old.exists() else None)
     root_port = install(root, binpath)
