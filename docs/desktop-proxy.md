@@ -114,6 +114,8 @@ KIO 在 QEMU 软件模拟的 Plasma Wayland 中有一次换端口超出 6 秒。
 
 上述各组关闭后均无接管记录，已有的绕过域名在每一步都保持直连。应用启动前就有明确关闭值的三组中，Qt 的首个请求就走到新路径。KIO 开启或关闭后的首个请求可能仍走原路径，换端口后的首个请求可能失败，随后一次重试生效。配置读回无法保证应用已切换。
 
+另在同一登录中对照了两批同时运行的客户端。先打开 Qt 和 KIO、发出直连请求，再初始化并开启代理。保持端口、配置文件和接管记录不变，新启动的两个进程首个请求都经过端口 A，原进程仍直连。新进程随后也跟随换端口、关闭和复开。因此遇到首次切换无效，可以先重开受影响的应用。
+
 [libproxy 0.5.9 的 KDE 插件](https://github.com/libproxy/libproxy/blob/0.5.9/src/backend/plugins/config-kde/config-kde.c#L93-L159)在成功打开文件后才安装监视器，重读时只有看到 `ProxyType` 才更新缓存中的模式。先开启代理再启动应用也能让它看到文件。此前实测 Qt 和 KIO 此时能跟随 A、B 并在文件删除后恢复直连，Chromium 有保留旧路径的记录。不同客户端和版本可能有差异。
 
 ### 核对流量路径
@@ -168,6 +170,7 @@ LAZYCLASH_TEST_DESKTOP_TRAFFIC=1 LAZYCLASH_TEST_DESKTOP_CLIENT="$out/gio_client"
 
 - 要验收可选初始化，仅在可丢弃的 Plasma 账号下为 `TestLiveDesktopProxyTraffic` 增设 `LAZYCLASH_TEST_INITIALIZE_PLASMA=1`，客户端选 `qt_client` 或 `kio_client`。测试会在启动客户端前持久写入关闭值。分别从无文件、只有例外且缺少 `ProxyType`、已有 `ProxyType=0` 开始，再用不设该变量的账号作对照。两次关闭后独立核对文件、权限、例外、继承和记录。未初始化时，持续沿用旧值的客户端会触发流量断言失败。
 - 验证既有的 Plasma 绕过项时，让 `lc-desktop-bypass.test` 只解析到客机的非回环 IPv4 地址，先在桌面例外中加入该域名，再设置 `LAZYCLASH_TEST_PLASMA_BYPASS=lc-desktop-bypass.test`。首次建文件的场景可用 `LAZYCLASH_TEST_CLIENT_START_ENABLED=1` 验证已开启后启动的应用。
+- 另用真实 Mihomo 核对域名绕过时，先确认客机和内核能将测试域名解析到同一源站。在断网的测试机上可以同时配置客机的 `/etc/hosts` 和测试订阅的 `hosts`。先验证未加例外时请求确实出现在 `/connections`，再加入例外，核对请求到达源站且不再经过混合端口。
 - 设置 `LAZYCLASH_TEST_DESKTOP_SESSION=kde` 或 `gnome` 后运行 `TestLiveDesktopSession`。在同账号 SSH 和 sudo Shell 下分别设置为 `none` 验证拒绝。Xfce 或 LXQt 可另设 `LAZYCLASH_TEST_UNSUPPORTED_DESKTOP=1` 配合 GIO 客户端运行 `TestUnsupportedDesktopGSettingsIntegration`。
 - Deepin 可用 `LAZYCLASH_TEST_DESKTOP_PROXY=deepin-session` 运行 `TestDeepinSessionIntegration`，缺少服务时用 `deepin-no-service` 验证不开放开关。测试会用到 `dconf`、`gsettings` 和 `gdbus`。
 - 可选浏览器用例使用测试机的 Python 3 标准库。Chromium 另需匹配版本的 ChromeDriver，入口为 `LAZYCLASH_TEST_BROWSER_PROXY=kde` 与 `TestChromiumClientIntegration`。Firefox 入口为 `LAZYCLASH_TEST_DESKTOP_FIREFOX=/usr/bin/firefox-esr`（按实际路径设置） 与 `TestDesktopFirefoxIntegration`，要求客机将 `lc-desktop-origin.test` 和 `lc-desktop-bypass.test` 分别解析到 `127.0.0.2` 和 `127.0.0.3`。
