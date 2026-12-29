@@ -65,39 +65,66 @@ func (a *App) terminalProxyStatus() shellproxy.Status {
 
 // SetTerminalProxy saves intent without changing the core's lifecycle.
 func (a *App) SetTerminalProxy(ctx context.Context, enabled bool) error {
-	return a.setTerminalProxy(ctx, enabled, false)
+	if enabled {
+		return a.enableTerminalProxy(ctx, false)
+	}
+	_, err := a.disableTerminalProxy(ctx, false)
+	return err
+}
+
+// DisableTerminalProxy handles an explicit CLI off, even for a loaded shell
+// that is already off. The result tells the caller whether a hook can act.
+func (a *App) DisableTerminalProxy(ctx context.Context) (bool, error) {
+	return a.disableTerminalProxy(ctx, true)
+}
+
+func (a *App) disableTerminalProxy(ctx context.Context, explicit bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	m, err := shellproxy.New()
+	if err != nil {
+		return false, err
+	}
+	s, err := m.Current()
+	if err != nil {
+		return false, err
+	}
+	if s.State == "unsupported" {
+		return false, diag.New("diagnostic.shell.interactive", "Terminal proxy requires an interactive Bash, Zsh or Fish session on Linux")
+	}
+	// Turning a pending TUI switch back off revokes the request. Only an
+	// acknowledged takeover permits the TUI to clear customized addresses.
+	if !explicit && !s.Managed {
+		return s.Loaded, m.CancelEnable(a.terminalEndpoint(0))
+	}
+	return s.Loaded, m.Set(false, a.terminalEndpoint(0))
 }
 
 // EnsureTerminalProxy starts a stopped core if necessary. Only the calling
 // shell's hook can apply the request when the prompt returns.
 func (a *App) EnsureTerminalProxy(ctx context.Context) (shellproxy.Status, error) {
-	if err := a.setTerminalProxy(ctx, true, true); err != nil {
+	if err := a.enableTerminalProxy(ctx, true); err != nil {
 		return shellproxy.Status{}, err
 	}
 	return a.terminalProxyStatus(), nil
 }
 
-func (a *App) setTerminalProxy(ctx context.Context, enabled, startIfStopped bool) error {
+func (a *App) enableTerminalProxy(ctx context.Context, startIfStopped bool) error {
 	m, err := shellproxy.New()
 	if err != nil {
 		return err
 	}
 	s, err := m.Current()
 	// An interrupted startup-file transaction can be resumed by the next enable.
-	if err != nil && !(enabled && errors.Is(err, shellproxy.ErrInstallPending)) {
+	if err != nil && !errors.Is(err, shellproxy.ErrInstallPending) {
 		return err
 	}
 	if s.State == "unsupported" {
-		if enabled && s.CanStartBash {
+		if s.CanStartBash {
 			return diag.New("diagnostic.shell.temporary", "This shell cannot switch the proxy automatically. Run lazyclash, turn on Terminal Proxy and choose Enable now to open Bash with the proxy enabled.")
 		}
 		return diag.New("diagnostic.shell.interactive", "Terminal proxy requires an interactive Bash, Zsh or Fish session on Linux")
-	}
-	if !enabled {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return m.Set(false, a.terminalEndpoint(0))
 	}
 	if startIfStopped && !s.Loaded && s.Diagnostic != nil {
 		return s.Diagnostic

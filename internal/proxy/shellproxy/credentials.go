@@ -42,7 +42,7 @@ func (m *Manager) HookUserinfo(port int, authHash string) (string, error) {
 		return "", err
 	}
 	stale := errors.New("terminal proxy credential source changed")
-	if !request.Enabled || request.Port == 0 || request.Detach || !validAuthHash(authHash) {
+	if !request.enabled() || request.Port == 0 || !validAuthHash(authHash) {
 		return "", stale
 	}
 	raw, err := privateRead(filepath.Join(m.sessionDir(id), "endpoint"))

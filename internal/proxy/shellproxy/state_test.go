@@ -56,7 +56,7 @@ func ackState(t *testing.T, m *Manager, id string, request Request, failed bool)
 	if failed {
 		code = 1
 	}
-	data := fmt.Appendf(nil, "2 %d %d %d %d %d - %d\n", request.Revision, bit(request.Enabled), request.Port, bit(request.Detach), code, endpointRevision(t, m, id))
+	data := fmt.Appendf(nil, "2 %d %d %d %d %d - %d\n", request.Revision, bit(request.enabled()), request.Port, bit(request.Action == requestDetach), code, endpointRevision(t, m, id))
 	testutil.NoError(t, atomicFile(filepath.Join(m.sessionDir(id), "ack"), data))
 }
 
@@ -71,6 +71,7 @@ func loadedState(t *testing.T, m *Manager, id string, port int) {
 	for _, name := range []string{"all_proxy", "ALL_PROXY"} {
 		t.Setenv(name, fmt.Sprintf("socks5h://127.0.0.1:%d", port))
 	}
+	t.Setenv("LAZYCLASH_SHELL_BYPASS_BASE", id+"|original,")
 	t.Setenv("no_proxy", "original,localhost,127.0.0.1,::1")
 	t.Setenv("NO_PROXY", "original,localhost,127.0.0.1,::1")
 }
@@ -104,7 +105,7 @@ func TestPendingFirstSourceUsesLatestIntentAndRequiresApplicationACK(t *testing.
 	testutil.NoError(t, err)
 	request, err := m.readRequest(attachment.SessionID)
 	testutil.NoError(t, err)
-	if request.Port != 8899 || !request.Enabled || request.Revision != 3 {
+	if request.Port != 8899 || !request.enabled() || request.Revision != 3 {
 		t.Fatalf("first source lost latest intent: %+v", request)
 	}
 	loadedState(t, m, attachment.SessionID, 8899)
@@ -175,7 +176,7 @@ func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T
 	ack()
 	set(true)
 	check("enabling", false)
-	set(false)
+	testutil.NoError(t, m.CancelEnable(ep))
 	check("disabling", true)
 	ack()
 	check("off", false)
@@ -193,6 +194,40 @@ func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T
 	t.Setenv("http_proxy", "custom")
 	set(true)
 	check("enabling", false)
+}
+
+func TestInheritedProxyIsVisibleWithoutClaimingIt(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	t.Setenv("http_proxy", "http://user:secret@example.invalid:8080")
+	t.Setenv(SessionVariable, "200:"+strings.Repeat("a", 48))
+	s, err := m.Current()
+	if err != nil || !s.External || s.Managed || s.Desired || s.Applied || s.Loaded {
+		t.Fatalf("inherited proxy claimed: %+v %v", s, err)
+	}
+	a, err := m.Attach("bash", owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	r, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	if r.Action != requestRelease {
+		t.Fatalf("initial load would change an unmanaged address: %+v", r)
+	}
+	ackState(t, m, a.SessionID, r, false)
+	s, err = m.Current()
+	raw, marshalErr := json.Marshal(s)
+	if err != nil || marshalErr != nil || !s.External || !s.Loaded || s.Managed || s.Desired || s.Applied || strings.Contains(string(raw), "secret") {
+		t.Fatalf("unmanaged proxy status: %+v %v %v", s, err, marshalErr)
+	}
+	for range 2 {
+		testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
+		next, err := m.readRequest(a.SessionID)
+		if err != nil || next.Action != requestOff || next.Revision != r.Revision+1 {
+			t.Fatalf("explicit off was coalesced: %+v, %v", next, err)
+		}
+		r = next
+	}
 }
 
 func TestSessionsAndPendingAreIsolatedEvenWithInheritedMarker(t *testing.T) {
@@ -227,7 +262,7 @@ func TestSessionsAndPendingAreIsolatedEvenWithInheritedMarker(t *testing.T) {
 		t.Fatal("sessions share identifier")
 	}
 	secondRequest, err := n.readRequest(second.SessionID)
-	if err != nil || secondRequest.Enabled {
+	if err != nil || secondRequest.enabled() {
 		t.Fatalf("second terminal enabled %+v %v", secondRequest, err)
 	}
 	if err = m.Set(false, endpoint); err != nil {
@@ -250,7 +285,7 @@ func TestSessionsAndPendingAreIsolatedEvenWithInheritedMarker(t *testing.T) {
 		}
 	}
 	unchanged, err = n.readRequest(second.SessionID)
-	if err != nil || unchanged.Enabled {
+	if err != nil || unchanged.enabled() {
 		t.Fatalf("port update enabled terminal two: %+v %v", unchanged, err)
 	}
 }
@@ -284,7 +319,7 @@ func TestPortPublicationRequiresNewACKAndDetectsExternalEnvironmentChanges(t *te
 	}
 	t.Setenv("HTTP_PROXY", "user-changed")
 	s, err = m.Current()
-	if err != nil || s.State != "customized" || s.Applied || !s.Desired {
+	if err != nil || s.State != "customized" || s.Applied || !s.Desired || !s.Managed || s.External {
 		t.Fatalf("external change after successful acknowledgment: %+v %v", s, err)
 	}
 	ackState(t, m, attachment.SessionID, r, true)
@@ -387,7 +422,7 @@ func TestMissingEndpointAllowsDisableOnlyWithVerifiedRequest(t *testing.T) {
 	}
 	testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
 	r, err := m.readRequest(a.SessionID)
-	if err != nil || r.Enabled || r.Revision != s.Revision+1 {
+	if err != nil || r.enabled() || r.Revision != s.Revision+1 {
 		t.Fatalf("disable request: %+v %v", r, err)
 	}
 	testutil.NoError(t, os.Remove(a.EndpointFile))
@@ -592,7 +627,7 @@ func TestStateRejectsSymlinkAndWorldReadableFilesWithoutWriting(t *testing.T) {
 }
 
 func TestProtocolRejectsMalformedRecords(t *testing.T) {
-	for _, value := range []string{"", "1 0 1 127.0.0.1 7890 0", "1 1 1 evil 7890 0", "1 1 2 127.0.0.1 7890 0", "1 1 1 127.0.0.1 7890 0 extra", "1 1 1 127.0.0.1 65536 0"} {
+	for _, value := range []string{"", "2 0 on 127.0.0.1 7890\n", "2 1 on evil 7890\n", "2 1 other 127.0.0.1 7890\n", "2 1 off 127.0.0.1 0 extra\n", "2 1 on 127.0.0.1 65536\n", "2 1 on 127.0.0.1 0\n", "2 1 off 127.0.0.1 7890\n", "2 1 off 127.0.0.1 0\nextra", "1 1 1 127.0.0.1 7890 0\n"} {
 		if _, err := parseRequest([]byte(value)); err == nil {
 			t.Fatalf("accepted %q", value)
 		}
@@ -602,7 +637,7 @@ func TestProtocolRejectsMalformedRecords(t *testing.T) {
 			t.Fatalf("accepted %q", value)
 		}
 	}
-	if _, err := parseRequest(requestBytes(Request{Revision: 1, Host: "127.0.0.1"})); err != nil {
+	if _, err := parseRequest(requestBytes(Request{Revision: 1, Action: requestOff, Host: "127.0.0.1"})); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -691,7 +726,7 @@ func TestDisablingMixedListenerRestoresOnlyItsTerminalSessions(t *testing.T) {
 	id, err := m.Attach("bash", owner.PID, "")
 	testutil.NoError(t, err)
 	request, err := m.readRequest(id.SessionID)
-	if err != nil || !request.Enabled {
+	if err != nil || !request.enabled() {
 		t.Fatal("session was not enabled", err)
 	}
 	testutil.NoError(t, m.PublishEndpoint(t.Context(), Endpoint{Namespace: "other", Host: endpoint.Host}))
@@ -702,7 +737,7 @@ func TestDisablingMixedListenerRestoresOnlyItsTerminalSessions(t *testing.T) {
 	endpoint.Port = 0
 	testutil.NoError(t, m.PublishEndpoint(t.Context(), endpoint))
 	current, err = m.readRequest(id.SessionID)
-	if err != nil || current.Enabled || current.Port != 0 || current.Revision <= request.Revision {
+	if err != nil || current.Action != requestRelease || current.Port != 0 || current.Revision <= request.Revision {
 		t.Fatal("disabling the listener did not request shell restoration", err)
 	}
 }
@@ -722,7 +757,7 @@ func TestNewTerminalDefaultWaitsForItsInstanceAndHonorsExplicitOff(t *testing.T)
 		check := func(want bool, port int) {
 			t.Helper()
 			r, err := m.readRequest(session.SessionID)
-			if err != nil || r.Enabled != want || r.Port != port {
+			if err != nil || r.enabled() != want || r.Port != port {
 				t.Fatalf("request %+v, %v", r, err)
 			}
 		}
@@ -798,12 +833,21 @@ func TestBypassPublicationWaitsForEndpointReceipt(t *testing.T) {
 		testutil.NoError(t, m.PublishBypass(ep.Namespace, list))
 		check("syncing")
 		for _, k := range []string{"NO_PROXY", "no_proxy"} {
-			t.Setenv(k, strings.TrimSuffix("localhost,127.0.0.1,::1,"+list, ","))
+			t.Setenv(k, strings.TrimSuffix("original,localhost,127.0.0.1,::1,"+list, ","))
 		}
 		check("syncing")
 		ackState(t, m, a.SessionID, r, false)
 		check("on")
 	}
 	t.Setenv("NO_PROXY", "edited")
+	check("customized")
+	for _, list := range []string{"original,localhost,127.0.0.1,::1,extra", "localhost,127.0.0.1,::1", "*"} {
+		t.Setenv("no_proxy", list)
+		t.Setenv("NO_PROXY", list)
+		check("customized")
+	}
+	t.Setenv("LAZYCLASH_SHELL_BYPASS_BASE", a.SessionID+"|*,original")
+	check("on")
+	t.Setenv("LAZYCLASH_SHELL_BYPASS_BASE", "another-session|*")
 	check("customized")
 }

@@ -111,6 +111,19 @@ func validEndpoint(endpoint Endpoint, enabled bool) error {
 }
 
 func (m *Manager) Current() (Status, error) {
+	s, err := m.current()
+	if !s.Managed {
+		for _, key := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+			if os.Getenv(key) != "" {
+				s.External = true
+				break
+			}
+		}
+	}
+	return s, err
+}
+
+func (m *Manager) current() (Status, error) {
 	owner, err := m.currentOwner()
 	if err != nil {
 		s := Status{Shell: owner.Shell, State: "unsupported", Detail: err.Error()}
@@ -157,9 +170,13 @@ func (m *Manager) Current() (Status, error) {
 		if err != nil {
 			return status, err
 		}
-		status.Desired = request.Enabled
+		status.Desired = request.enabled()
 		status.Revision = request.Revision
 		status.MixedPort = request.Port
+		ack, ackErr := m.readAcknowledgment(record.SessionID)
+		// Ownership survives user edits and a lost endpoint. It is distinct
+		// from both the next request and what the process actually inherited.
+		status.Managed = ackErr == nil && ack.Enabled
 		endpointData, err := privateRead(filepath.Join(m.sessionDir(record.SessionID), "endpoint"))
 		if errors.Is(err, os.ErrNotExist) {
 			// The owner and request have already been verified. Report the
@@ -176,38 +193,37 @@ func (m *Manager) Current() (Status, error) {
 		if err != nil {
 			return status, err
 		}
-		if request.Enabled && request.Port == 0 {
+		if request.enabled() && request.Port == 0 {
 			status.State = "waiting"
 			return status, nil
 		}
-		if request.Enabled {
+		if request.enabled() {
 			if endpoint.Port == 0 {
 				return status, fmt.Errorf("enabled terminal proxy has no mixed port")
 			}
 			status.MixedPort = endpoint.Port
 		}
-		ack, err := m.readAcknowledgment(record.SessionID)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if ackErr != nil && !errors.Is(ackErr, os.ErrNotExist) {
 			status.State = "error"
-			status.Detail, status.Diagnostic = err.Error(), err
+			status.Detail, status.Diagnostic = ackErr.Error(), ackErr
 			return status, nil
 		}
-		if err == nil {
+		if ackErr == nil {
 			status.HookConfirmed = true
-			status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(ack.Port, ack.AuthHash, endpoint.Bypass)
+			status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(record.SessionID, ack.Port, ack.AuthHash, endpoint.Bypass)
 			if ack.Error != 0 {
 				status.State = "error"
 				status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
 				status.Detail = status.Diagnostic.Error()
 				return status, nil
 			}
-			if request.Detach && ack.Detached {
+			if request.Action == requestDetach && ack.Detached {
 				status.State = "off"
 				return status, nil
 			}
-			matches := ack.Enabled == request.Enabled && (!request.Enabled || ack.Port == status.MixedPort && ack.AuthHash == endpoint.AuthHash)
+			matches := ack.Enabled == request.enabled() && (!request.enabled() || ack.Port == status.MixedPort && ack.AuthHash == endpoint.AuthHash)
 			if ack.Revision == request.Revision && matches {
-				if !request.Enabled {
+				if !request.enabled() {
 					status.State = "off"
 					return status, nil
 				}
@@ -221,17 +237,17 @@ func (m *Manager) Current() (Status, error) {
 					status.State = "on"
 					return status, nil
 				}
-				// The hook applied this request successfully. A later edit belongs
-				// to the caller and will be preserved when the proxy is turned off.
+				// A successful receipt does not imply that the caller still
+				// exports the same values.
 				status.State = "customized"
 				return status, nil
 			}
 			// Preserve the pending protocol state until the hook acknowledges
 			// this revision. A matching older receipt can still prove that
 			// returning to the prompt will not switch the proxy.
-			status.RevisionOnly = !request.Detach && !ack.Detached && ack.Revision < request.Revision && matches && (!request.Enabled || status.Applied)
+			status.RevisionOnly = request.Action != requestOff && request.Action != requestDetach && !ack.Detached && ack.Revision < request.Revision && matches && (!request.enabled() || status.Applied)
 		}
-		if request.Enabled {
+		if request.enabled() {
 			status.State = "enabling"
 		} else {
 			status.State = "disabling"
@@ -261,7 +277,7 @@ func (m *Manager) Current() (Status, error) {
 	return status, nil
 }
 
-func appliedEnvironment(port int, authHash, custom string) bool {
+func appliedEnvironment(sessionID string, port int, authHash, custom string) bool {
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	if authHash != "" {
 		u, err := url.Parse(os.Getenv("http_proxy"))
@@ -281,23 +297,12 @@ func appliedEnvironment(port int, authHash, custom string) bool {
 			return false
 		}
 	}
-	bypass := os.Getenv("no_proxy")
-	if bypass != os.Getenv("NO_PROXY") {
+	base, ok := strings.CutPrefix(os.Getenv("LAZYCLASH_SHELL_BYPASS_BASE"), sessionID+"|")
+	if !ok {
 		return false
 	}
-	if bypass == "*" {
-		return true
-	}
-	seen := map[string]bool{}
-	for _, item := range strings.Split(bypass, ",") {
-		seen[strings.TrimSpace(item)] = true
-	}
-	for _, item := range strings.Split(proxy.MergeBypass(proxy.Bypass, custom), ",") {
-		if !seen[item] {
-			return false
-		}
-	}
-	return true
+	want := proxy.EffectiveTerminalBypass(base, custom)
+	return os.Getenv("no_proxy") == want && os.Getenv("NO_PROXY") == want
 }
 
 func (m *Manager) readRequest(id string) (Request, error) {
@@ -324,6 +329,20 @@ func (m *Manager) readAcknowledgment(id string) (Acknowledgment, error) {
 }
 
 func (m *Manager) Set(enabled bool, endpoint Endpoint) error {
+	if enabled {
+		return m.set(requestOn, endpoint)
+	}
+	return m.set(requestOff, endpoint)
+}
+
+// CancelEnable revokes an unacknowledged activation. A shell that has not
+// taken control must leave even inherited addresses alone.
+func (m *Manager) CancelEnable(endpoint Endpoint) error {
+	return m.set(requestRelease, endpoint)
+}
+
+func (m *Manager) set(action requestAction, endpoint Endpoint) error {
+	enabled := action == requestOn
 	owner, err := m.currentOwner()
 	if err != nil {
 		return err
@@ -361,10 +380,12 @@ func (m *Manager) Set(enabled bool, endpoint Endpoint) error {
 			return err
 		}
 		request.Revision++
-		request.Enabled = enabled
-		request.Detach = false
+		request.Action = action
 		request.Host = endpoint.Host
-		request.Port = endpoint.Port
+		request.Port = 0
+		if enabled {
+			request.Port = endpoint.Port
+		}
 		record.Namespace = endpoint.Namespace
 		record.UpdatedAt = time.Now().UTC()
 		if err = jsonFile(filepath.Join(m.sessionDir(record.SessionID), "owner.json"), record); err != nil {
@@ -435,7 +456,15 @@ func (m *Manager) Attach(shell string, pid int, namespace string) (Attachment, e
 	if err = atomicFile(filepath.Join(dir, "endpoint"), endpointRecord(endpoint)); err != nil {
 		return Attachment{}, err
 	}
-	if err = atomicFile(filepath.Join(dir, "request"), requestBytes(Request{Revision: revision, Enabled: pending.Enabled || waiting, Host: endpoint.Host, Port: endpoint.Port})); err != nil {
+	// Nothing was managed before the first source. In particular, loading
+	// after canceling an activation must not clear the parent's addresses.
+	request := Request{Revision: revision, Action: requestRelease, Host: endpoint.Host}
+	if pending.Enabled {
+		request.Action, request.Port = requestOn, endpoint.Port
+	} else if waiting {
+		request.Action = requestSync
+	}
+	if err = atomicFile(filepath.Join(dir, "request"), requestBytes(request)); err != nil {
 		return Attachment{}, err
 	}
 	// The durable intent is retained until the hook ACKs successful synchronization.
@@ -483,7 +512,7 @@ func (m *Manager) FinalizeAttach(id string) error {
 	if err != nil {
 		return err
 	}
-	if ack.Error != 0 || ack.Revision != request.Revision || ack.Enabled != request.Enabled {
+	if ack.Error != 0 || ack.Revision != request.Revision || ack.Enabled != request.enabled() {
 		return fmt.Errorf("shell has not acknowledged successful initialization")
 	}
 	pending, err := m.readPending(record.Owner)
@@ -587,8 +616,8 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 				return err
 			}
 			// A new shell waiting for its first live endpoint keeps its intent.
-			if req.Enabled && req.Port != 0 {
-				req.Enabled, req.Port = false, 0
+			if req.enabled() && req.Port != 0 {
+				req.Action, req.Port = requestRelease, 0
 				req.Revision++
 				if err := atomicFile(filepath.Join(m.sessionDir(entry.Name()), "request"), requestBytes(req)); err != nil {
 					return err
@@ -727,7 +756,7 @@ func (m *Manager) ResolveDefault(ctx context.Context, endpoint Endpoint) error {
 	if err != nil {
 		return err
 	}
-	if !request.Enabled || request.Port != 0 || request.Detach {
+	if request.Action != requestSync || request.Port != 0 {
 		return nil
 	}
 	dir := m.sessionDir(record.SessionID)

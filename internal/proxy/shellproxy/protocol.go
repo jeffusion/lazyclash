@@ -26,37 +26,40 @@ func parseBit(value string) (bool, error) {
 }
 
 func parseRequest(data []byte) (Request, error) {
-	var result Request
 	f := strings.Fields(string(data))
-	if len(f) != 6 || f[0] != "1" {
-		return result, fmt.Errorf("invalid terminal proxy request")
+	if len(f) != 5 || f[0] != "2" || f[3] != "127.0.0.1" {
+		return Request{}, fmt.Errorf("invalid terminal proxy request")
 	}
-	var err error
-	result.Revision, err = strconv.ParseUint(f[1], 10, 64)
-	if err != nil || result.Revision == 0 {
+	revision, err := strconv.ParseUint(f[1], 10, 64)
+	if err != nil || revision == 0 {
 		return Request{}, fmt.Errorf("invalid request revision")
 	}
-	result.Enabled, err = parseBit(f[2])
-	if err != nil {
-		return Request{}, err
-	}
-	result.Host = f[3]
-	if result.Host != "127.0.0.1" {
-		return Request{}, fmt.Errorf("invalid proxy host")
-	}
-	result.Port, err = strconv.Atoi(f[4])
-	if err != nil || result.Port < 0 || result.Port > 65535 {
+	port, err := strconv.Atoi(f[4])
+	if err != nil || port < 0 || port > 65535 {
 		return Request{}, fmt.Errorf("invalid proxy port")
 	}
-	result.Detach, err = parseBit(f[5])
-	if err != nil {
-		return Request{}, err
+	r := Request{Revision: revision, Action: requestAction(f[2]), Host: f[3], Port: port}
+	switch r.Action {
+	case requestSync: // Port zero waits for the first usable endpoint.
+	case requestOn:
+		if port == 0 {
+			return Request{}, fmt.Errorf("missing terminal proxy port")
+		}
+	case requestOff, requestRelease, requestDetach:
+		if port != 0 {
+			return Request{}, fmt.Errorf("unexpected terminal proxy port")
+		}
+	default:
+		return Request{}, fmt.Errorf("invalid terminal proxy action")
 	}
-	return result, nil
+	if string(data) != string(requestBytes(r)) {
+		return Request{}, fmt.Errorf("invalid terminal proxy request encoding")
+	}
+	return r, nil
 }
 
 func requestBytes(r Request) []byte {
-	return fmt.Appendf(nil, "1 %d %d %s %d %d\n", r.Revision, bit(r.Enabled), r.Host, r.Port, bit(r.Detach))
+	return fmt.Appendf(nil, "2 %d %s %s %d\n", r.Revision, r.Action, r.Host, r.Port)
 }
 
 func parseACK(data []byte) (Acknowledgment, error) {

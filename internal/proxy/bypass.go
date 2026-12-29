@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -152,6 +153,15 @@ func MergeBypass(lists ...string) string {
 		}
 	}
 	return strings.Join(entries, ",")
+}
+
+// EffectiveTerminalBypass matches the hooks, including the all-hosts wildcard.
+func EffectiveTerminalBypass(original, custom string) string {
+	list := MergeBypass(original, Bypass, custom)
+	if slices.Contains(strings.Split(list, ","), "*") {
+		return "*"
+	}
+	return list
 }
 
 func displayableBypass(entry string) bool {

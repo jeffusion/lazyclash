@@ -55,6 +55,10 @@ func TestShellPTYDriver(t *testing.T) {
 		err = m.StartTemporaryBash(t.Context(), endpoint)
 	case "disable":
 		err = m.Set(false, endpoint)
+	case "cancel":
+		if err = m.Set(true, endpoint); err == nil {
+			err = m.CancelEnable(Endpoint{Namespace: endpoint.Namespace, Host: endpoint.Host})
+		}
 	case "bypass":
 		err = m.PublishBypass(endpoint.Namespace, "corp.test,10.0.0.0/8")
 	case "port":

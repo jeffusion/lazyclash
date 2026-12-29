@@ -352,6 +352,11 @@ func (a *App) publishSnapshotLocked(ctx context.Context, out *Snapshot, m manife
 	}
 	terminalPort, desktopPort, portIssue := out.RuntimeSettings.observedLoopbackPorts(observed)
 	out.TerminalPortIssue = portIssue
+	if terminalPort == 0 && portIssue == 0 {
+		// A saved fallback alone is not evidence that the running core
+		// disabled local access. Do not withdraw a working shell endpoint.
+		terminalPort = -1
+	}
 	var endpoint shellproxy.Endpoint
 	var probeErr error
 	if terminalPort >= 0 {

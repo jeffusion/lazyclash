@@ -79,13 +79,13 @@ class Terminal(HOOKS.Shell):
         # Let the parent shell confirm exit before sending another command.
         self.wait_command(command, marker)
 
-    def toggle(self, command, label, initial_state=None):
+    def toggle(self, command, label, initial_state=None, inactive='Off'):
         def click(point):
             x, y = point
             os.write(self.fd, f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m'.encode())
 
         with self.tui(command):
-            state = initial_state or ('On' if label == 'Disable' else 'Off')
+            state = initial_state or ('On' if label == 'Disable' else inactive)
             action = '░░██' if label == 'Disable' else '██░░'
             requested = '██░░' if label == 'Disable' else '░░██'
             point = self.wait_terminal_state(state, action)
@@ -96,7 +96,7 @@ class Terminal(HOOKS.Shell):
                 os.write(self.fd, b'\t\r')
                 self.wait('Enable now')
                 os.write(self.fd, b'\x1b')
-                click(self.wait_terminal_state('Off', action))
+                click(self.wait_terminal_state(inactive, action))
                 self.wait('Enable now')
                 return
             saved = '◌ Off after exit' if label == 'Disable' else '◌ On after exit'
@@ -245,7 +245,8 @@ def check_terminal_cli(env, run, argv, port, instance):
             assert pid > 1
             shell.command('test "$HTTPS_PROXY" = original')
             assert "source '" + str(script) + "'" in shell.command(command + ' on')
-            quiet_toggle(shell, 'off')  # Cancel a pending request before loading.
+            # An unclaimed request can be canceled without clearing inherited variables.
+            assert 'Proxy variables in this shell are unchanged.' in shell.command(command + ' off')
             shell.command('source ' + shlex.quote(str(script)))
             shell.command('test "$HTTPS_PROXY" = original')
             quiet_toggle(shell, 'on')
@@ -264,10 +265,16 @@ def check_terminal_cli(env, run, argv, port, instance):
             other.command(f'test "$HTTPS_PROXY" = http://127.0.0.1:{port}')
             shell.command('set -gx NO_PROXY edited; set -gx HTTP_PROXY manual' if name == 'fish'
                           else 'export NO_PROXY=edited HTTP_PROXY=manual')
+            quiet_toggle(shell, 'on')
+            shell.command(f'test "$HTTP_PROXY" = http://127.0.0.1:{port}')
+            shell.command('set -gx HTTP_PROXY edited' if name == 'fish' else 'export HTTP_PROXY=edited')
             quiet_toggle(shell, 'off')
+            shell.command('not set -q HTTP_PROXY' if name == 'fish' else 'test "${HTTP_PROXY+x}" != x')
+            shell.command('set -gx HTTP_PROXY external' if name == 'fish' else 'export HTTP_PROXY=external')
+            shell.command('test "$HTTP_PROXY" = external')
             quiet_toggle(shell, 'off')
             shell.command('not set -q HTTPS_PROXY' if name == 'fish' else 'test "${HTTPS_PROXY+x}" != x')
-            shell.command('test "$HTTP_PROXY" = manual')
+            shell.command('not set -q HTTP_PROXY' if name == 'fish' else 'test "${HTTP_PROXY+x}" != x')
             shell.command('test "$NO_PROXY" = edited')
             shell.command('not set -q http_proxy' if name == 'fish' else 'test "${http_proxy+x}" != x')
             other.command(f'test "$HTTPS_PROXY" = http://127.0.0.1:{port}')
@@ -282,6 +289,7 @@ def check_terminal_cli(env, run, argv, port, instance):
                     assert upstream.recv(1) == b'G'
                     assert 'Stopping Mihomo' in shell.command(command + ' off --stop')
             assert not status()['Active']
+            other.command(f'test "$HTTPS_PROXY" = http://127.0.0.1:{port}')
             other.command(command + ' off')
             other.command('not set -q HTTPS_PROXY' if name == 'fish' else 'test "${HTTPS_PROXY+x}" != x')
             other.command('test "$NO_PROXY" = example.invalid')
@@ -398,9 +406,9 @@ def check_new_terminal_default(shell, env, command, run, argv, port, instance):
             disabled.command('test "$HTTPS_PROXY" = corporate')
         finally:
             disabled.close()
-        waiting.command('export NO_PROXY=edited; unset all_proxy')
+        waiting.command('export HTTP_PROXY=manual NO_PROXY=edited; unset all_proxy')
         off(waiting, 'Vars changed')
-        waiting.command('test "${HTTPS_PROXY+x}" != x && test "$NO_PROXY" = edited && test "${all_proxy+x}" != x')
+        waiting.command('test -z "${HTTPS_PROXY+x}${HTTP_PROXY+x}${all_proxy+x}" && test "$NO_PROXY" = edited')
     finally:
         waiting.close()
         cancelled.close()
@@ -516,7 +524,7 @@ def run_suite(args, parser):
                 profile_before = profile.read_bytes()
                 rc.write_text('# user replaced bashrc\n')
             start = len(shell.transcript)
-            shell.toggle(command, 'Enable', 'Needs repair' if args.missing_reference else 'Not set up')
+            shell.toggle(command, 'Enable', 'Needs repair' if args.missing_reference else 'External', inactive='External')
             if args.missing_reference:
                 assert rc.read_text().startswith('# user replaced bashrc\n') and rc.read_text().count('# >>> lazyclash') == 1
                 assert profile.read_bytes() == profile_before
@@ -541,10 +549,10 @@ def run_suite(args, parser):
             shell.toggle(command, 'Disable')
             shell.command('test -z "${http_proxy+x}${HTTP_PROXY+x}${https_proxy+x}${HTTPS_PROXY+x}${all_proxy+x}${ALL_PROXY+x}"')
             result['tui_disable_clears_addresses'] = True
-            # Uninstall still restores the environment from the next activation.
+            # The next activation replaces old addresses without saving them for uninstall.
             shell.command('export http_proxy=original-lower HTTP_PROXY=original-upper')
             # A SIGKILL during a later TUI leaves the already applied shell state intact.
-            shell.toggle(command, 'Enable')
+            shell.toggle(command, 'Enable', inactive='External')
             child_text = shell.command('printf "LC_OWNER:%s\\n" "$$"')
             shell.start_tui(command)
             shell.wait('Terminal Proxy')
@@ -556,15 +564,16 @@ def run_suite(args, parser):
             shell.command(f'test "$http_proxy" = http://127.0.0.1:{newer}')
             result['tui_sigkill_retains_applied_proxy'] = True
             assert activation_notice not in bytes(shell.transcript[start:]), 'first activation notice repeated'
-            # Uninstall must return, allowing the shell prompt to restore before cleanup.
+            # Uninstall detaches only the managed addresses after returning to the prompt.
+            shell.command('export all_proxy=edited')
             shell.command(shlex.quote(binary)+' __shell uninstall')
             shell.read_for(.7)
-            shell.command('test "$http_proxy" = original-lower && test "$HTTP_PROXY" = original-upper')
+            shell.command('test -z "${http_proxy+x}${HTTP_PROXY+x}" && test "$all_proxy" = edited')
             deadline=time.monotonic()+5
             while script.exists() and time.monotonic()<deadline:
                 time.sleep(.1)
             assert not script.exists(), 'uninstall worker did not complete'
-            result['uninstall_restores_before_cleanup'] = True
+            result['uninstall_preserves_only_edits'] = True
         (output/'result.json').write_text(json.dumps(result,indent=2)+'\n')
         print(json.dumps(result))
 

@@ -245,8 +245,10 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	} else {
 		desktopErr = a.syncRunningDesktopLocked(ctx)
 	}
-	if !fresh.Active {
-		port = 0
+	if !fresh.Active && port != 0 {
+		// Saving unrelated settings while stopped cannot confirm a new
+		// endpoint. Keep the current session until the next live observation.
+		return desktopErr
 	}
 	endpoint, err := a.configuredTerminalEndpointLocked(ctx, port, m.proxyUsers)
 	if errors.Is(err, errTerminalAuthRequired) {

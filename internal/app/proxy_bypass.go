@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -22,11 +21,10 @@ type BypassPreview struct {
 }
 
 func (p BypassPreview) Effective(scope proxy.BypassScope, custom string) string {
-	list := proxy.MergeBypass(p.Inherited, proxy.Bypass, custom)
-	if scope == proxy.TerminalBypass && slices.Contains(strings.Split(list, ","), "*") {
-		return "*"
+	if scope == proxy.TerminalBypass {
+		return proxy.EffectiveTerminalBypass(p.Inherited, custom)
 	}
-	return list
+	return proxy.MergeBypass(p.Inherited, proxy.Bypass, custom)
 }
 
 // BypassApplied requires a matching desktop readback. The proxy can be on

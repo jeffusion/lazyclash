@@ -13,7 +13,7 @@ import (
 
 type terminalBackend interface {
 	EnsureTerminalProxy(context.Context) (shellproxy.Status, error)
-	SetTerminalProxy(context.Context, bool) error
+	DisableTerminalProxy(context.Context) (bool, error)
 	StopWouldDisconnect(context.Context) bool
 	Control(context.Context, string) error
 }
@@ -40,8 +40,12 @@ func offCommand(backend func() terminalBackend) *cobra.Command {
 		Use: "off [--stop]", Short: "Disable the proxy in this terminal without stopping Mihomo", Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a := backend()
-			if err := a.SetTerminalProxy(cmd.Context(), false); err != nil {
+			loaded, err := a.DisableTerminalProxy(cmd.Context())
+			if err != nil {
 				return err
+			}
+			if !loaded {
+				fmt.Fprintln(cmd.ErrOrStderr(), commandLocale(cmd).T("cli.terminal.notLoaded"))
 			}
 			if stop {
 				if a.StopWouldDisconnect(cmd.Context()) {
@@ -69,6 +73,12 @@ func terminalStatus(locale i18n.Localizer, s app.Snapshot) (string, string) {
 		}
 	}
 	label, hint := "", ""
+	if t.External {
+		switch state {
+		case "off", "uninstalled", "unsupported":
+			return tr("terminal.state.external"), settings
+		}
+	}
 	switch state {
 	case "":
 		return "", ""

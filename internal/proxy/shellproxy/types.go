@@ -32,6 +32,8 @@ type Status struct {
 	Installed         bool   `json:"installed"`
 	Loaded            bool   `json:"loaded"`
 	HookConfirmed     bool   `json:"hook_confirmed"`
+	Managed           bool   `json:"managed,omitempty"`
+	External          bool   `json:"external,omitempty"`
 	Desired           bool   `json:"desired"`
 	Applied           bool   `json:"applied"`
 	Pending           bool   `json:"pending"`
@@ -88,13 +90,26 @@ type pendingRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// Only a new on/off revision can override user edits to address variables.
+// Endpoint publications never repeat that operation. Detach also removes the hook.
+type requestAction string
+
+const (
+	requestOn      requestAction = "on"
+	requestOff     requestAction = "off"
+	requestSync    requestAction = "sync"
+	requestRelease requestAction = "release"
+	requestDetach  requestAction = "detach"
+)
+
 type Request struct {
 	Revision uint64
-	Enabled  bool
+	Action   requestAction
 	Host     string
 	Port     int
-	Detach   bool
 }
+
+func (r Request) enabled() bool { return r.Action == requestOn || r.Action == requestSync }
 
 type Acknowledgment struct {
 	EndpointRevision uint64

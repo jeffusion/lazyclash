@@ -173,7 +173,11 @@ def redirected_session(first, second, root, script, binary, action):
                 raise AssertionError("A did not enter the redirected loop")
             time.sleep(.05)
         second.command("source "+shlex.quote(str(script)))
+        second.command('test "$HTTP_PROXY" = inherited')
+        status = second.command(shlex.quote(str(binary))+" __shell status --json")
+        assert '"external":true' in status and '"desired":false' in status, status
         second.command(shlex.quote(str(binary))+" off")
+        second.command("not set -q HTTP_PROXY" if first.name == "fish" else 'test "${HTTP_PROXY+x}" != x')
         action(second, "port", 17893)
     finally:
         (root/"done").touch()
@@ -182,6 +186,40 @@ def redirected_session(first, second, root, script, binary, action):
     status = first.command(shlex.quote(str(binary))+" __shell status --json")
     assert '"state":"on"' in status and '"loaded":true' in status, status
     action(first, "port")
+
+
+def explicit_requests(shell, binary, action):
+    fish = shell.name == "fish"
+    cli = shlex.quote(str(binary))
+    def edit():
+        shell.command("set -gx http_proxy edited; set -eg all_proxy; set -gu HTTPS_PROXY local; test $HTTPS_PROXY = local" if fish else
+                      "export http_proxy=edited; unset all_proxy; unset HTTPS_PROXY; HTTPS_PROXY=local")
+    def cleared():
+        for key in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            shell.command("not set -q "+key if fish else 'test "${'+key+'+x}" != x')
+    edit()
+    action(shell, "port", 17895)
+    shell.command('test "$http_proxy" = edited')
+    shell.command('test "$HTTPS_PROXY" = local')
+    shell.command("not set -q all_proxy" if fish else 'test "${all_proxy+x}" != x')
+    action(shell, "enable", 17895)
+    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        scheme = "socks5h" if key.lower() == "all_proxy" else "http"
+        shell.command(f'test "${key}" = {scheme}://127.0.0.1:17895')
+    shell.command("set -gx no_proxy '*'; set -gx NO_PROXY '*'" if fish else "export no_proxy='*' NO_PROXY='*'")
+    status = shell.command(cli+" __shell status --json")
+    assert '"state":"customized"' in status, status
+    for _ in range(2):
+        edit()
+        shell.command('test "$http_proxy" = edited')
+        shell.command(cli+" off")
+        cleared()
+        shell.command('test "$no_proxy" = "*"')
+        shell.command('test "$NO_PROXY" = "*"')
+    # Undo before the first prompt must not take over or clear the environment.
+    edit()
+    action(shell, "cancel")
+    shell.command('test "$http_proxy" = edited')
 
 
 def run_suite(args, parser):
@@ -263,7 +301,7 @@ def run_suite(args, parser):
                 assert '"state":"on"' in status and '"loaded":true' in status, status
                 # A second independent terminal shares installation and cache,
                 # but must neither inherit nor claim terminal A's enabled intent.
-                second = Shell(name, env)
+                second = Shell(name, dict(env, HTTP_PROXY="inherited"))
                 redirected_session(first, second, root, script, binary, action)
                 if name == "fish":
                     second.command("not set -q http_proxy")
@@ -298,6 +336,8 @@ def run_suite(args, parser):
                 second.command(q(str(binary))+" off")
                 if name == "fish": second.command("not set -q http_proxy")
                 else: second.command('[ "${http_proxy+x}" != x ]')
+                action(second, "enable")
+                explicit_requests(second, binary, action)
                 if args.go_run:
                     first.command("go run . __shell uninstall")
                     deadline = time.monotonic()+5
@@ -306,7 +346,8 @@ def run_suite(args, parser):
                     assert not entry.exists(), entry
                 results.append({"shell": name, "first_source_immediate": True, "addresses_cleared": True, "bypass_preserved": True,
                                 "isolated_terminals": True, "port_update": True, "repeat_source": True,
-                                "redirected_stdin": True, "missing_endpoint_off": True})
+                                "redirected_stdin": True, "missing_endpoint_off": True,
+                                "explicit_on_off": True, "inherited_environment": True})
             finally:
                 if args.output:
                     args.output.mkdir(parents=True, exist_ok=True)

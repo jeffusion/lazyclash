@@ -90,6 +90,7 @@
   "diagnostic.cli.accelerationPrefixRequired": "请用 --acceleration-prefix 指定可信的镜像地址",
   "cli.terminal.enabling": "返回提示符后，当前终端将应用代理。",
   "cli.terminal.disabling": "返回提示符后，当前终端将清除由 lazyclash 设置的代理地址。",
+  "cli.terminal.notLoaded": "当前 Shell 未加载集成。如有待生效的开启请求，已撤销。当前 Shell 的代理变量未清除。",
   "cli.terminal.stopping": "正在停止 Mihomo，现有代理连接将断开。",
   "cli.shell.status": "Shell：%s\n已安装：%t\n已加载：%t\nHook 已确认：%t\n代理状态：%s\n存在待激活请求：%t",
   "cli.shell.uninstallPending": "卸载待完成。命令返回后，Shell 会恢复原始环境变量，随后移除集成引用。",

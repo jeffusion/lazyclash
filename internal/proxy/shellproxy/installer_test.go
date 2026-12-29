@@ -603,7 +603,7 @@ func TestUninstallWaitsForForeignPendingSourceThenRetries(t *testing.T) {
 		t.Fatal("retry after foreign activation failed:", err)
 	}
 	requestAfter, err := m.readRequest(attachment.SessionID)
-	if err != nil || requestAfter != request || !requestAfter.Enabled {
+	if err != nil || requestAfter != request || !requestAfter.enabled() {
 		t.Fatalf("cleanup changed other terminal's active request: %+v %v", requestAfter, err)
 	}
 }

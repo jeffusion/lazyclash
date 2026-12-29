@@ -78,10 +78,9 @@ func (m *Manager) requestDetach() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !r.Detach || r.Revision != ticket.Revision {
+		if r.Action != requestDetach || r.Revision != ticket.Revision {
 			r.Revision = ticket.Revision
-			r.Enabled = false
-			r.Detach = true
+			r.Action, r.Port = requestDetach, 0
 			if err := atomicFile(filepath.Join(m.sessionDir(ticket.SessionID), "request"), requestBytes(r)); err != nil {
 				return "", err
 			}
@@ -98,8 +97,7 @@ func (m *Manager) requestDetach() (string, error) {
 			return "", err
 		}
 		r.Revision++
-		r.Enabled = false
-		r.Detach = true
+		r.Action, r.Port = requestDetach, 0
 		ticket := uninstallTicket{SessionID: record.SessionID, Owner: owner, Revision: r.Revision, RequestedAt: time.Now().UTC()}
 		if err = jsonFile(m.uninstallTicketPath(record.SessionID), ticket); err != nil {
 			return "", err
@@ -143,7 +141,7 @@ func (m *Manager) uninstallReady(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return r.Detach && r.Revision == ticket.Revision && ack.Revision == r.Revision && !ack.Enabled && ack.Detached && ack.Error == 0, nil
+	return r.Action == requestDetach && r.Revision == ticket.Revision && ack.Revision == r.Revision && !ack.Enabled && ack.Detached && ack.Error == 0, nil
 }
 
 // noteUninstallFailure keeps a bounded diagnostic for a later status/retry.

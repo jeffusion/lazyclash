@@ -90,6 +90,7 @@
   "diagnostic.cli.accelerationPrefixRequired": "provide a trusted mirror URL with --acceleration-prefix",
   "cli.terminal.enabling": "The proxy will apply in this terminal at the next prompt.",
   "cli.terminal.disabling": "This terminal will clear proxy addresses set by lazyclash at the next prompt.",
+  "cli.terminal.notLoaded": "Shell integration is not loaded. Any pending activation was canceled. Proxy variables in this shell are unchanged.",
   "cli.terminal.stopping": "Stopping Mihomo will disconnect active proxy connections.",
   "cli.shell.status": "Shell: %s\nInstalled: %t\nLoaded: %t\nHook acknowledged: %t\nProxy state: %s\nPending activation: %t",
   "cli.shell.uninstallPending": "Uninstall pending. After this command returns, the shell restores its original environment; owned integration references are then removed.",
