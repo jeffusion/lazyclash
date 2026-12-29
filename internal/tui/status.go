@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nelvko/lazyclash/internal/app"
+	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/tui/internal/profileview"
 	"github.com/nelvko/lazyclash/internal/tui/pages/rules"
 	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
@@ -133,6 +134,13 @@ func clearListenerObservations(s *app.Snapshot) {
 	clearTerminalListener(s)
 	s.TUNActual, s.TUNError = nil, ""
 	s.TUNDiagnostic = nil
+	s.TUNRuntime, s.TUNIPv4Only = mihomo.TUNConfig{}, false
+	// A stopped instance can still report a foreign owner from the registry.
+	// Only discard owner and route checks tied to a running core.
+	if s.Service.Active {
+		s.TUNOwner = nil
+		s.TUNOccupied, s.TUNNetworkError = false, false
+	}
 }
 
 // A heartbeat identifies the process. A hot reload can change the mixed
