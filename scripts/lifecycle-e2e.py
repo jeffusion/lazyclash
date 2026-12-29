@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import signal
-import subprocess
 import time
 
 from e2e_instance import UserInstance
@@ -18,7 +17,7 @@ instance = UserInstance(args.binary, args.home, args.service_name)
 
 
 def lp(*words, success=True):
-    result = subprocess.run(instance.command(*words), capture_output=True, timeout=30)
+    result = instance.run_captured(*words, default_timeout=30)
     if success and result.returncode:
         raise AssertionError('lifecycle command failed: ' + ' '.join(words))
     if not success:

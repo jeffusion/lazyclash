@@ -101,7 +101,7 @@ def main():
 
 def check_configuration(instance):
     def cli(*words, success=True, body=None):
-        result = subprocess.run(instance.command(*words), input=body, capture_output=True, timeout=60)
+        result = instance.run_captured(*words, default_timeout=60, body=body)
         if (result.returncode == 0) != success:
             raise AssertionError('Configuration command returned unexpected status: ' + ' '.join(words[:2]))
         return result.stdout

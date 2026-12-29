@@ -32,6 +32,24 @@ class PollingTerminal(smoke.Terminal):
 
 
 class PollingTests(unittest.TestCase):
+    def test_only_service_transitions_use_the_longer_process_timeout(self):
+        from e2e_instance import UserInstance
+
+        instance = object.__new__(UserInstance)
+        instance.command = Mock(return_value=["owned-test-binary"])
+        for args, limit in (
+            (("core", "start"), 120), (("core", "stop"), 120), (("core", "restart"), 120),
+            (("core", "install"), 20), (("rules",), 20), (("logs", "--lines", "1"), 20),
+            (("stats",), 20), (("status", "--json"), 20),
+        ):
+            with self.subTest(args=args), patch("e2e_instance.subprocess.run") as run:
+                self.assertIs(instance.run_captured(*args), run.return_value)
+                run.assert_called_once_with(["owned-test-binary"], input=None, capture_output=True, timeout=limit)
+                instance.command.assert_called_with(*args)
+        with patch("e2e_instance.subprocess.run") as run:
+            instance.run_captured("profile", "edit", default_timeout=60, body=b"draft")
+            run.assert_called_once_with(["owned-test-binary"], input=b"draft", capture_output=True, timeout=60)
+
     def test_committed_install_only_retries_an_explicit_read_failure(self):
         actions = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["wait_install_actions"]
         normal = "Import config  Start core"

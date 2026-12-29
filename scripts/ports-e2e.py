@@ -49,8 +49,7 @@ def main():
     instance = UserInstance(args.binary, args.home, args.service_name)
 
     def cli(*arguments, success=True, body=None):
-        result = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, input=body, timeout=60)
+        result = instance.run_captured(*arguments, default_timeout=60, body=body)
         if (result.returncode == 0) != success:
             raise AssertionError("Dedicated port-test command returned unexpected status: " + " ".join(arguments[:2]))
         return result.stdout

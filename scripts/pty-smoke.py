@@ -303,8 +303,7 @@ def main():
                 parser.error("runtime-settings requires explicit unprivileged test/fixture ports")
 
             def cli(*arguments):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=60)
+                completed = instance.run_captured(*arguments, default_timeout=60)
                 if completed.returncode:
                     raise AssertionError("Dedicated settings test invocation failed: " + " ".join(arguments[:2]))
                 return completed.stdout
@@ -465,8 +464,7 @@ def main():
             terminal.exit()
         elif args.mode == "rules":
             def cli(*arguments, success=True):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=20)
+                completed = instance.run_captured(*arguments)
                 if (completed.returncode == 0) != success:
                     raise AssertionError("Dedicated rule test invocation returned unexpected status: " + " ".join(arguments[:2]))
                 return completed.stdout
@@ -514,8 +512,7 @@ def main():
                 parser.error("--fixture-port must be the dedicated loopback fixture's unprivileged port")
 
             def cli(*arguments, failure=None):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=20)
+                completed = instance.run_captured(*arguments)
                 if ((completed.returncode == 0) != (failure is None)
                         or failure is not None and failure not in completed.stderr):
                     raise AssertionError("Dedicated log test invocation returned unexpected status: " + " ".join(arguments[:2]))
@@ -606,8 +603,7 @@ def main():
                 parser.error("--connection-id is required for runtime mode")
 
             def cli(*arguments):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=20)
+                completed = instance.run_captured(*arguments)
                 if completed.returncode:
                     raise AssertionError("Dedicated test invocation failed: " + " ".join(arguments[:2]))
                 return completed.stdout
