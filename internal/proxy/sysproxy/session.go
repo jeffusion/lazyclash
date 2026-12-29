@@ -96,7 +96,11 @@ func detect(ctx context.Context) (session, error) {
 	if err != nil {
 		return session{}, errBus
 	}
-	s.family, err = selectDesktop(uid, os.Getenv, l, names)
+	s.family, err = selectDesktop(uid, os.Getenv, l, names, func(name string) (uint32, error) {
+		var pid uint32
+		err := bus.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetConnectionUnixProcessID", 0, name).Store(&pid)
+		return pid, err
+	})
 	if err != nil {
 		return s, err
 	}
@@ -255,7 +259,7 @@ func displaySocket(dir, wayland, x11 string) string {
 	return "/tmp/.X11-unix/X" + display
 }
 
-func selectDesktop(uid int, env func(string) string, l login, names []string) (string, error) {
+func selectDesktop(uid int, env func(string) string, l login, names []string, processID func(string) (uint32, error)) (string, error) {
 	if l.id != "" {
 		if l.kind == "x11" && displaySocket("", "", env("DISPLAY")) == "" {
 			return "", errDisplay
@@ -283,7 +287,7 @@ func selectDesktop(uid int, env func(string) string, l login, names []string) (s
 		return "", errLogin
 	}
 	var family string
-	for _, hint := range []string{env("XDG_CURRENT_DESKTOP"), l.desktop, env("XDG_SESSION_DESKTOP"), env("DESKTOP_SESSION"), shell} {
+	for _, hint := range []string{env("XDG_CURRENT_DESKTOP"), l.desktop, env("XDG_SESSION_DESKTOP"), env("DESKTOP_SESSION")} {
 		next := desktopFamily(hint)
 		switch {
 		case next == "":
@@ -297,9 +301,47 @@ func selectDesktop(uid int, env func(string) string, l login, names []string) (s
 		}
 	}
 	if family == "" {
+		family = shell
+	}
+	if family == "" {
 		return "", errDesktop
 	}
+	if shell != "" && shell != family {
+		if shell != "gnome" {
+			return "", errAmbiguous
+		}
+		if err := verifyShellAlias(family, names, processID); err != nil {
+			return "", err
+		}
+	}
 	return family, nil
+}
+
+// Budgie WM, Compiz and Gala can also own org.gnome.Shell. Only verify
+// this exception for an independently identified desktop. A launcher
+// interface such as com.canonical.Unity can also belong to a GNOME dock.
+func verifyShellAlias(family string, names []string, processID func(string) (uint32, error)) error {
+	peer := map[string]string{
+		"budgie":   "org.buddiesofbudgie.BudgieScreenshot",
+		"unity":    "com.canonical.Unity",
+		"pantheon": "io.elementary.gala",
+	}[family]
+	if peer == "" || !slices.Contains(names, peer) {
+		return errAmbiguous
+	}
+	// A single process may use distinct D-Bus connections.
+	owner, err := processID("org.gnome.Shell")
+	if err != nil || owner == 0 {
+		return errBus
+	}
+	pid, err := processID(peer)
+	if err != nil || pid == 0 {
+		return errBus
+	}
+	if pid != owner {
+		return errAmbiguous
+	}
+	return nil
 }
 
 // XDG_CURRENT_DESKTOP is an ordered, colon-separated list. A desktop can
@@ -318,7 +360,9 @@ func desktopFamily(value string) string {
 			return "budgie"
 		case "unity7", "unity":
 			return "unity"
-		case "gnome", "mate", "pantheon", "ukui":
+		case "pantheon", "pantheon-wayland":
+			return "pantheon"
+		case "gnome", "mate", "ukui":
 			return name
 		case "xfce", "xfce4", "lxde", "lxqt", "cosmic":
 			return "-"

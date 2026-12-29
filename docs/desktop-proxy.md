@@ -15,6 +15,7 @@ lazyclash 仍是一个 `CGO_ENABLED=0` 的 Go 可执行文件。日常使用无�
 
 - 当前账号的活动本地图形登录可以使用 Wayland 或 X11，Wayland 下也可以使用本地 Xwayland 终端。同一账号的多个登录若共用配置库，会看到相同的设置。
 - lazyclash 结合 `XDG_CURRENT_DESKTOP` 的有序标识、登录信息、会话环境和桌面服务判断后端。不会按发行版名称分支，也不会同时写入两套桌面配置。
+- Budgie 的 `budgie-wm`、Unity 的 Compiz 和 Pantheon 的 Gala 也会注册 `org.gnome.Shell`。仅当登录或会话标识已指向相应桌面，且用户总线确认该名称和对应桌面服务由同一进程持有时，才把它视作兼容接口。单独的 `com.canonical.Unity` 不能证明正在使用 Unity，[Ubuntu Dock](https://github.com/micheleg/dash-to-dock/blob/ubuntu-dock/launcherAPI.js#L54-L65) 也会注册此名称。
 - 使用 logind 时，优先核对进程所属登录。若终端由 `systemd --user` 启动且没有直接所属的登录，普通用户仅在有唯一合格的本地图形登录时可以继续。没有登录管理器时还需确认桌面 Shell 服务。桌面声明互相冲突时停止操作。
 - 不借用 SSH、sudo、pkexec、tmux 或 screen 连接到的其他会话。root 只有直接登录自己的本地图形桌面才可管理自己的设置。系统实例不会代替普通用户切换桌面代理。
 
@@ -32,6 +33,8 @@ HTTP、HTTPS 和 SOCKS 共用混合端口。GSettings 留空 FTP 专用地址，
 | 未生效 | 桌面已回到原有设置。可在详情中清理接管记录 |
 | 端点不可用 | 检查内核运行状态、混合端口、本机访问和认证策略。已接管时仍可恢复原设置 |
 | 无法确认登录、显示服务或会话总线 | 退出远程连接、提权 Shell 或复用器，在当前图形桌面重新打开终端。检查用户 D-Bus 服务和 `HOME`、`XDG_RUNTIME_DIR`，不要复制其他会话的环境 |
+| 桌面会话冲突 | 先核对登录桌面和终端中的桌面标识。如果有 `busctl`，可用 `busctl --user list` 查看 `org.gnome.Shell` 的 PID。Budgie 对照 `org.buddiesofbudgie.BudgieScreenshot`，Unity 对照 `com.canonical.Unity`，Pantheon 对照 `io.elementary.gala`。若名称分属不同进程，退出冲突的桌面登录后再试 |
+| 桌面配置目录不安全 | 检查 `XDG_CONFIG_HOME`（默认 `~/.config`）的归属和写权限。即使会话识别正确，组可写的 `0775` 目录也会被拒绝。先核对共享需求，避免递归修改配置树的权限 |
 | GSettings 或 dconf 不可用 | 检查桌面的代理 schema、写入服务和管理员策略。支持标准 `user-db:user` 叠加只读 `system-db`。可以使用绝对路径的 `XDG_CONFIG_HOME`，但桌面写入服务和终端必须指向同一目录。检查 `DCONF_PROFILE`，在桌面中重新登录。自定义数据库、内存后端、NFS 配置目录及未知格式会停止写入 |
 | 无法核实 dconf 写入服务 | 检查用户 D-Bus、dconf 服务和当前账号访问该服务 `/proc` 信息的权限。若环境隔离策略不允许核实，使用终端代理 |
 | 无法安全保留访问权限 | 检查 `kioslaverc` 或 `dconf/user` 的扩展访问控制列表（ACL）以及所在目录的默认 ACL。保留已有访问策略，可改用终端代理 |
@@ -75,6 +78,33 @@ HTTP、HTTPS 和 SOCKS 共用混合端口。GSettings 留空 FTP 专用地址，
 KIO 在 QEMU 软件模拟的 Plasma Wayland 中有一次换端口超出 6 秒。单独复测时，真实 Mihomo 的连接记录确认了直连、两个代理端口和恢复直连，启用、换端口和关闭后各重试了一次，均在原时限内完成。Plasma 面板在本轮测试中没有重启。另两次使用 KWin 虚拟输出的 Wayland 登录也通过了相同的流量检查。结果仅适用于相应的客户端版本和测试环境。
 
 软件模拟的桌面在启动或高负载时曾触发 2 秒会话探测超时。GNOME X11 测试机还出现过桌面进程重启。降低显示负载并等待登录服务就绪后，按原时限复测通过。若出现会话总线不可用的提示，先检查桌面是否已正常响应，再重试。
+
+### GNOME 兼容桌面与 GIO
+
+在隔离的 x86_64 图形登录中，用同一 GIO 客户端发起新连接，依次检查直连、两个代理端口、恢复直连及绕过项。下表最后一列只替换该客户端加载的 libproxy 和配套后端，保留原桌面标识。除 DDE 使用 Deepin 25 外，客机均为 Ubuntu 24.04。
+
+| 桌面与会话 | 默认 GIO | 客户端加载 libproxy 0.5.12 |
+| --- | --- | --- |
+| Budgie X11，`Budgie:GNOME` | 跟随两次切换并恢复 | 未替换，默认使用 GNOME 解析器 |
+| Cinnamon X11，`X-Cinnamon` | 始终直连 | 跟随切换并恢复，FTP 仍直连 |
+| Pantheon X11 和 Wayland，`Pantheon` | 始终直连 | 跟随切换并恢复，FTP 仍直连 |
+| Unity X11，`Unity:Unity7:ubuntu` | 始终直连 | 始终直连 |
+| UKUI X11，`UKUI` | 始终直连 | 始终直连 |
+| Deepin DDE X11，`DDE` | 始终直连 | 始终直连 |
+
+在这些构建中，[glib-networking 2.80.0](https://github.com/GNOME/glib-networking/blob/2.80.0/proxy/gnome/gproxyresolvergnome.c#L322-L335) 和 [2.80.1](https://github.com/GNOME/glib-networking/blob/2.80.1/proxy/gnome/gproxyresolvergnome.c#L322-L335) 的 GNOME 解析器会检查 `XDG_CURRENT_DESKTOP` 是否包含 `GNOME`。表中仅 Budgie 满足此条件。其余五个桌面默认选中 `GLibproxyResolver`。Ubuntu 的 [libproxy 0.5.4](https://github.com/libproxy/libproxy/blob/0.5.4/src/backend/plugins/config-gnome/config-gnome.c#L61-L67) 和 Deepin 的 [0.5.9](https://github.com/libproxy/libproxy/blob/0.5.9/src/backend/plugins/config-gnome/config-gnome.c#L61-L67) 也有同样的条件，因此即使 GSettings 已写入代理，它们仍返回 `direct://`。[libproxy 0.5.12](https://github.com/libproxy/libproxy/blob/0.5.12/src/backend/plugins/config-gnome/config-gnome.c#L61-L70) 的对应模块还识别 Cinnamon、Pantheon 和 MATE。
+
+独立写入同一组 GSettings 后，只给测试客户端的桌面标识追加 `:GNOME`，上述五个桌面的客户端均选用 `GProxyResolverGnome` 并读到代理。从 Budgie 的测试客户端移除 `:GNOME` 后则恢复直连。单设 `GIO_USE_PROXY_RESOLVER=gnome` 无法让这些版本跳过桌面检查。请勿全局修改桌面标识。若应用仍直连，检查该应用实际加载的解析器和库版本，或在支持手动代理的应用中填写 `127.0.0.1` 和当前混合端口。
+
+Deepin 25 客机中的 DDE Shell、核心会话和 Network1 在运行，锁屏服务仍在启动。一次 Network1 读回失败后确认原配置已恢复，按原时限复测通过。另通过 Network1 修改 HTTPS 端点并在 dconf 中打开认证开关，两项外部修改在解除接管后都保留了。
+
+### Budgie、Unity 和 Pantheon 的实际流量
+
+在 Budgie 10.9.1 X11、Unity 7.7.0 X11 和 Pantheon（Gala 8.6.2、Wingpanel 8.0.4）的 X11 与 Wayland 会话中，均复现过 `org.gnome.Shell` 导致的会话冲突。修复后四组均通过识别、代理切换、绕过项、外部修改保留和配置还原测试。
+
+通过 Mihomo v1.19.36 的 `/connections` 核对了直连、两个混合入站端口和恢复直连。Budgie 使用默认 GIO 客户端，Unity 和 Pantheon 使用 Firefox ESR 153.5.1 的同一标签页。Wayland 测试使用虚拟输出、foot 和独立启动的 Gala 与面板，未覆盖完整 elementary OS 登录。
+
+浏览器在断网客机内使用临时配置，测试时禁用了内容沙箱。软件模拟下 Firefox 首次启动曾超时，复测延长了浏览器初始化和首个直连响应的等待时间。Wayland 流量测试先等浏览器就绪再接入同一标签页。后续流量切换均使用原时限。
 
 ### 其他桌面的兼容性参考
 
@@ -128,6 +158,13 @@ LAZYCLASH_TEST_DESKTOP_PROXY=isolated LAZYCLASH_TEST_DESKTOP_CLIENT="$out/gio_cl
   go test ./internal/proxy/sysproxy -run '^Test(GnomeSessionIntegration|DconfWriterUsesTheObservedDatabase)$' -count=1 -v
 ```
 
+在桌面终端中可只读检查测试客户端的解析器和首选代理。第二条命令仅解析路由，不会访问目标站点。输出可能包含代理凭据，分享前请脱敏。
+
+```sh
+"$out/gio_client" --resolver
+"$out/gio_client" http://desktop-test.invalid
+```
+
 以下测试会修改当前账号的桌面设置。仅在一次性的本地图形登录中运行，选择对应桌面的命令。测试结束核对控制中心的原设置和临时服务清理情况。
 
 ```sh
@@ -147,7 +184,7 @@ LAZYCLASH_TEST_DESKTOP_TRAFFIC=1 LAZYCLASH_TEST_DESKTOP_CLIENT="$out/gio_client"
 ```
 
 - 验证既有的 Plasma 绕过项时，让 `lc-desktop-bypass.test` 只解析到客机的非回环 IPv4 地址，先在桌面例外中加入该域名，再设置 `LAZYCLASH_TEST_PLASMA_BYPASS=lc-desktop-bypass.test`。首次建文件的场景可用 `LAZYCLASH_TEST_CLIENT_START_ENABLED=1` 验证已开启后启动的应用。
-- 设置 `LAZYCLASH_TEST_DESKTOP_SESSION=kde` 或 `gnome` 后运行 `TestLiveDesktopSession`。在同账号 SSH 和 sudo Shell 下分别设置为 `none` 验证拒绝。Xfce 或 LXQt 可另设 `LAZYCLASH_TEST_UNSUPPORTED_DESKTOP=1` 配合 GIO 客户端运行 `TestUnsupportedDesktopGSettingsIntegration`。
+- 设置 `LAZYCLASH_TEST_DESKTOP_SESSION` 后运行 `TestLiveDesktopSession`。按实际桌面填入 `kde`、`gnome`、`cinnamon`、`mate`、`budgie`、`unity`、`deepin`、`pantheon` 或 `ukui`。同账号 SSH 和 sudo Shell 下分别设为 `none` 验证拒绝。Xfce 或 LXQt 可另设 `LAZYCLASH_TEST_UNSUPPORTED_DESKTOP=1` 配合 GIO 客户端运行 `TestUnsupportedDesktopGSettingsIntegration`。
 - Deepin 可用 `LAZYCLASH_TEST_DESKTOP_PROXY=deepin-session` 运行 `TestDeepinSessionIntegration`，缺少服务时用 `deepin-no-service` 验证不开放开关。测试会用到 `dconf`、`gsettings` 和 `gdbus`。
 - 可选浏览器用例使用测试机的 Python 3 标准库。Chromium 另需匹配版本的 ChromeDriver，入口为 `LAZYCLASH_TEST_BROWSER_PROXY=kde` 与 `TestChromiumClientIntegration`。Firefox 入口为 `LAZYCLASH_TEST_DESKTOP_FIREFOX=/usr/bin/firefox-esr`（按实际路径设置） 与 `TestDesktopFirefoxIntegration`，要求客机将 `lc-desktop-origin.test` 和 `lc-desktop-bypass.test` 分别解析到 `127.0.0.2` 和 `127.0.0.3`。
 - 仅在已确认默认 GIO 解析器始终直连的环境使用 `LAZYCLASH_TEST_GIO_STAYS_DIRECT=1` 断言此行为。只有 FTP 直连时使用 `LAZYCLASH_TEST_GIO_FTP_DIRECT=1`。
