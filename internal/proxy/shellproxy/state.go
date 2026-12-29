@@ -62,11 +62,8 @@ func (m *Manager) checkedLoadedSession(owner Identity) (ownerRecord, bool, error
 	if err := readJSON(filepath.Join(m.sessionDir(id), "owner.json"), &record); err != nil {
 		return ownerRecord{}, false, fmt.Errorf("loaded Shell Integration state is unavailable; preserving the current environment: %w", err)
 	}
-	if record.SessionID != id {
+	if record.SessionID != id || record.Owner != owner {
 		return ownerRecord{}, false, fmt.Errorf("invalid loaded Shell Integration owner record")
-	}
-	if record.Owner != owner {
-		return ownerRecord{}, false, nil
 	}
 	return record, true, nil
 }
@@ -147,7 +144,8 @@ func (m *Manager) current() (Status, error) {
 	// in the user's normal Bash startup files has no bearing on this session.
 	if !loaded || !record.Temporary {
 		installation, err := m.installationState(owner.Shell)
-		if err != nil && installation != "conflict" {
+		// Startup file failures must not hide a verified running hook.
+		if err != nil && installation != "conflict" && !loaded {
 			return status, err
 		}
 		status.Installed = installation == "installed"
@@ -218,29 +216,30 @@ func (m *Manager) loadedStatus(status Status) (Status, error) {
 	// from both the next request and what the process actually inherited.
 	status.Managed = ackErr == nil && ack.Enabled
 	endpointData, err := privateRead(filepath.Join(m.sessionDir(status.SessionID), "endpoint"))
-	if errors.Is(err, os.ErrNotExist) {
-		// The owner and request have already been verified. Report the
-		// outage, but let Set replace the missing endpoint under the lock.
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return status, err
+	}
+	var endpoint Endpoint
+	var endpointRevision uint64
+	if err == nil {
+		endpoint, endpointRevision, err = parseEndpoint(endpointData)
+		if err == nil && request.Port != 0 && endpoint.Port == 0 {
+			err = fmt.Errorf("enabled terminal proxy has no mixed port")
+		}
+	}
+	if err != nil {
+		// Only the owner and request authorize off. A missing or damaged
+		// private endpoint can be replaced under the lock by Set.
 		status.State = "error"
 		status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", err)
 		status.Detail = status.Diagnostic.Error()
 		return status, nil
-	}
-	if err != nil {
-		return status, err
-	}
-	endpoint, endpointRevision, err := parseEndpoint(endpointData)
-	if err != nil {
-		return status, err
 	}
 	if request.enabled() && request.Port == 0 {
 		status.State = "waiting"
 		return status, nil
 	}
 	if request.enabled() {
-		if endpoint.Port == 0 {
-			return status, fmt.Errorf("enabled terminal proxy has no mixed port")
-		}
 		status.MixedPort = endpoint.Port
 	}
 	if ackErr != nil && !errors.Is(ackErr, os.ErrNotExist) {

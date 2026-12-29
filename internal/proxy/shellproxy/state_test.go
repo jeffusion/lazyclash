@@ -555,6 +555,52 @@ func TestMissingEndpointAllowsDisableOnlyWithVerifiedRequest(t *testing.T) {
 	}
 }
 
+func TestVerifiedHookCanDisableDuringInstallRecoveryOrAfterEndpointDamage(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	req, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	ackState(t, m, a.SessionID, req, false)
+	loadedState(t, m, a.SessionID, ep.Port)
+	journal := m.installJournalPath(owner.Shell)
+	testutil.NoError(t, atomicFile(journal, []byte("interrupted")))
+	s, err := m.Current()
+	if err != nil || !s.Loaded || !s.Managed || !s.Applied || !errors.Is(s.Diagnostic, ErrInstallPending) {
+		t.Fatalf("an unrelated install journal hid the working hook: %+v, %v", s, err)
+	}
+	testutil.NoError(t, atomicFile(a.EndpointFile, []byte("1 1 127.0.0.1 private-data\n")))
+	s, err = m.Current()
+	if err != nil || !s.Loaded || !s.Managed || !s.Desired || s.State != "error" || strings.Contains(s.Detail, "private-data") {
+		t.Fatalf("endpoint damage prevented safe cleanup or disclosed its contents: %+v, %v", s, err)
+	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: ep.Host}))
+	r, err := m.readRequest(a.SessionID)
+	if err != nil || r.Action != requestOff || startupValue(t, journal) != "interrupted" {
+		t.Fatalf("unexpected recovery on disable: %+v, %v", r, err)
+	}
+}
+
+func TestMatchingMarkerPIDRequiresFullOwnerIdentity(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	owner.Start = "changed"
+	m.caller = func() (Identity, error) { return owner, nil }
+	if err := m.Set(false, Endpoint{Host: "127.0.0.1"}); err == nil {
+		t.Fatal("accepted a new request despite a mismatched owner")
+	}
+	if _, err := m.readPending(owner); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an identity failure created a pending request: %v", err)
+	}
+}
+
 func TestPublicationFailureIsLocalToOneSession(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)

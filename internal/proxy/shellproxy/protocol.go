@@ -134,7 +134,7 @@ func parseEndpoint(data []byte) (Endpoint, uint64, error) {
 	}
 	port, err := strconv.Atoi(f[3])
 	if err != nil {
-		return Endpoint{}, 0, err
+		return Endpoint{}, 0, fmt.Errorf("invalid endpoint port")
 	}
 	endpoint := Endpoint{Host: f[2], Port: port, Bypass: bypass}
 	if len(f) == 5 {

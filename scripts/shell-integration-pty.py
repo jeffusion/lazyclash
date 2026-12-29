@@ -351,11 +351,27 @@ def run_suite(args, parser):
                 status = second.command(q(str(binary))+" __shell status --json")
                 session = re.search(r'"session_id":"([a-f0-9]+)"', status)
                 assert session, status
-                (root/"cache"/"lazyclash"/"shell"/"sessions"/session[1]/"endpoint").unlink()
-                second.command(q(str(binary))+" off")
-                if name == "fish": second.command("not set -q http_proxy")
-                else: second.command('[ "${http_proxy+x}" != x ]')
-                action(second, "enable")
+                endpoint = root/"cache"/"lazyclash"/"shell"/"sessions"/session[1]/"endpoint"
+                journal = script.parent/"metadata"/("pending-"+name+".json")
+                for damaged in (None, endpoint, journal):
+                    if damaged is None:
+                        endpoint.unlink()
+                    else:
+                        damaged.write_text("interrupted\n")
+                    second.command(q(str(binary))+" off")
+                    if name == "fish": second.command("not set -q http_proxy")
+                    else: second.command('[ "${http_proxy+x}" != x ]')
+                    if damaged == journal:
+                        assert journal.read_text() == "interrupted\n"
+                        journal.unlink()
+                    action(second, "enable")
+                request = endpoint.with_name("request")
+                original = request.read_bytes()
+                request.write_text("interrupted\n")
+                second.command(q(str(binary))+" off", expected=1)
+                assert request.read_text() == "interrupted\n"
+                second.command('test "$http_proxy" = http://127.0.0.1:17891')
+                request.write_bytes(original)
                 explicit_requests(second, binary, action)
                 paste_environment(second, binary, action)
                 if args.go_run:
@@ -367,6 +383,7 @@ def run_suite(args, parser):
                 results.append({"shell": name, "first_source_immediate": True, "addresses_cleared": True, "bypass_preserved": True,
                                 "isolated_terminals": True, "port_update": True, "repeat_source": True,
                                 "redirected_stdin": True, "missing_endpoint_off": True,
+                                "damaged_endpoint_off": True, "interrupted_install_off": True,
                                 "explicit_on_off": True, "inherited_environment": True, "manual_paste": True})
             finally:
                 if args.output:

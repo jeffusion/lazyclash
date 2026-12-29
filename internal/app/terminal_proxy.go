@@ -125,7 +125,7 @@ func (a *App) enableTerminalProxy(ctx context.Context, startIfStopped bool) erro
 	if startIfStopped && !s.Loaded && s.Diagnostic != nil {
 		return s.Diagnostic
 	}
-	if s.State == "outdated" || !s.Installed && !s.Loaded {
+	if s.State == "outdated" || errors.Is(s.Diagnostic, shellproxy.ErrInstallPending) || !s.Installed && !s.Loaded {
 		// Check the endpoint before editing startup files. A concurrent stop
 		// during installation must win, so only the first check may start it.
 		if err := a.locked(ctx, func() error {
