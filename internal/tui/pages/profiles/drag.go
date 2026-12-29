@@ -51,7 +51,8 @@ func (m View) paintProfileDropArrow(out *layout.Block, l Grid, start int) {
 		card.Y = card.Anchor().Y
 	}
 	visible := layout.Block{Lines: out.Lines}
-	widget.PaintGridDropArrowIcons(&visible, l.width, card, DropPrefix+strconv.Itoa(d.To), direction, theme.Background, false, m.Icons)
+	controls := widget.ControlState{Icons: m.Icons, Surface: theme.Background, Decorations: m.Decorations}
+	controls.PaintGridDropArrow(&visible, l.width, card, DropPrefix+strconv.Itoa(d.To), direction)
 	for _, target := range visible.Targets {
 		target.Y += start
 		out.Targets = append(out.Targets, target)

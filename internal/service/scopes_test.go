@@ -1,13 +1,13 @@
 package service
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestSystemScopeUsesSystemManagerWithoutLinger(t *testing.T) {
@@ -64,6 +64,91 @@ func TestBothManagersRunUnprivilegedAndKeepFixedLifecycleHooks(t *testing.T) {
 		testutil.NoError(t, os.WriteFile(path, append(raw, []byte("AmbientCapabilities=CAP_NET_ADMIN\n")...), 0600))
 		if err := s.Verify(t.Context(), bin, config, data); err == nil {
 			t.Fatal("accepted privileged unit")
+		}
+	}
+}
+
+func TestAuthorizedSystemdUnitsKeepManagerAndUseOrdinaryBootFile(t *testing.T) {
+	for _, scope := range []Scope{User, System} {
+		s, _ := testManager(t)
+		s.Scope = scope
+		s.Home = "/var/lib/lazyclash/test"
+		s.Lifecycle = filepath.Join(s.Home, "installation", "lazyclash")
+		bin := "/var/lib/lazyclash/cores/1000/mihomo"
+		if scope == System {
+			bin = filepath.Join(s.Home, "installation", "mihomo")
+		}
+		raw, err := s.definition(t.Context(), bin, "/managed/current/config.yaml", "/managed/runtime", true)
+		testutil.NoError(t, err)
+		for _, want := range []string{bin, BootPath(filepath.Join(s.Home, "installation")), "ExecStartPre=", "ExecStartPost=", "ExecStopPost="} {
+			if !strings.Contains(raw, want) {
+				t.Errorf("missing %s in %s unit", want, scope)
+			}
+		}
+		if strings.Contains(raw, "CAP_NET_RAW") || strings.Contains(raw, "CAP_SYS_ADMIN") || strings.Contains(raw, "current/config.yaml") {
+			t.Fatal("excessive privileges or direct TUN boot enabled")
+		}
+		if scope == System {
+			if !strings.Contains(raw, "CapabilityBoundingSet=CAP_NET_ADMIN\nAmbientCapabilities=CAP_NET_ADMIN\n") || !strings.Contains(raw, "NoNewPrivileges=true\n") ||
+				!strings.Contains(raw, "User="+s.Account()+"\n") || !strings.Contains(raw, "WantedBy=multi-user.target") {
+				t.Fatal("system core must use only the dedicated account and NET_ADMIN")
+			}
+		} else if strings.Contains(raw, "CAP_NET_") || !strings.Contains(raw, "NoNewPrivileges=false\n") || !strings.Contains(raw, "WantedBy=default.target") {
+			t.Fatal("user scope must keep the original manager and use only file capabilities")
+		}
+	}
+}
+
+func TestTUNLegacySystemdWritablePaths(t *testing.T) {
+	const (
+		home        = "/var/lib/lazyclash/fixture 50%"
+		runtimePath = home + "/installation/runtime"
+		runtimeOnly = `"/var/lib/lazyclash/fixture 50%%/installation/runtime"`
+		withHooks   = `"/var/lib/lazyclash/fixture 50%%" "/var/lib/lazyclash/owners/0"`
+	)
+	for _, tc := range []struct {
+		version int64
+		scope   Scope
+		grant   bool
+		paths   string
+	}{
+		{219, System, false, runtimeOnly},
+		{229, System, false, runtimeOnly},
+		{229, System, true, withHooks},
+		{232, System, true, withHooks},
+		{233, System, true, runtimeOnly},
+		{239, System, true, runtimeOnly},
+		{229, User, true, ""},
+		{232, User, true, ""},
+	} {
+		s, _ := testManager(t)
+		s.Scope, s.Home, s.Lifecycle = tc.scope, home, home+"/installation/lazyclash"
+		s.version.Store(tc.version)
+		unit, err := s.definition(t.Context(), home+"/installation/mihomo", home+"/installation/current/config.yaml", runtimePath, tc.grant)
+		testutil.NoError(t, err)
+		if tc.scope == User {
+			if strings.Contains(unit, "ReadWrite") || strings.Contains(unit, "PermissionsStartOnly") {
+				t.Errorf("system sandbox in user unit for systemd %d", tc.version)
+			}
+			continue
+		}
+		if strings.Count(unit, "ReadWriteDirectories=") != 1 || !strings.Contains(unit, "\nReadWriteDirectories="+tc.paths+"\n") ||
+			!strings.Contains(unit, "\nPermissionsStartOnly=true\nReadOnlyDirectories=/\n") ||
+			!strings.Contains(unit, "\nUser="+s.Account()+"\n") || !strings.Contains(unit, "\nNoNewPrivileges=true\n") {
+			t.Errorf("systemd %d grant=%t did not confine the core and allow the lifecycle hooks\n%s", tc.version, tc.grant, unit)
+		}
+	}
+	s, _ := testManager(t)
+	s.Scope, s.Home, s.Lifecycle = System, home, home+"/installation/lazyclash"
+	s.version.Store(228)
+	if _, err := s.definition(t.Context(), "/core", "/config", runtimePath, true); err == nil {
+		t.Fatal("systemd without ambient capabilities accepted a grant")
+	}
+	s.version.Store(229)
+	for _, dir := range []string{"/", "/var/lib/lazyclash/other"} {
+		s.Home = dir
+		if _, err := s.definition(t.Context(), "/core", "/config", runtimePath, true); err == nil {
+			t.Errorf("legacy sandbox accepted unrelated home %q", dir)
 		}
 	}
 }

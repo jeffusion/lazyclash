@@ -90,7 +90,7 @@ func TestActionButtonGroupsKeepOneCellBeforeFocusAndNoneAfter(t *testing.T) {
 					m.locale, m.noColor = i18n.New(language), mode == "plain"
 					if mode == "capsule" {
 						m.colorProfile = colorprofile.TrueColor
-						m.switchGlyphs = switchGlyphs{left: true, right: true}
+						m.capabilities = textCapabilities(true)
 					}
 					m.width, m.height = 160, 45
 					screen, hits := sample.render(&m)
@@ -125,7 +125,7 @@ func TestLatestLogsButtonReservesStatusAndCompactIcon(t *testing.T) {
 	m := redesignedLogsModel(120, 32, 60)
 	defer m.stopRuntime()
 	m.colorProfile, m.noColor = colorprofile.TrueColor, false
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	m.applyLogs(m.logs.Scroll(-10, m.logViewport()))
 	m.layout()
 	for _, tc := range []struct {
@@ -151,7 +151,7 @@ func TestLatestLogsButtonReservesStatusAndCompactIcon(t *testing.T) {
 func TestProfileToolbarDimsWithoutMovingButtons(t *testing.T) {
 	m := profilesPreview(false)
 	m.colorProfile, m.noColor = colorprofile.TrueColor, false
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	v := m.profileView()
 	before := v.Toolbar(120)
 	v.Dim = true
@@ -169,7 +169,7 @@ func TestSettingsButtonHoverHighlightsRowWithoutMovingFocus(t *testing.T) {
 	m.snapshot.Service.State, m.snapshot.Service.Active = "active", true
 	directionCleanup(t, &m)
 	m.locale, m.noColor, m.colorProfile = i18n.New(i18n.Chinese), false, colorprofile.TrueColor
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	m.page, m.focus, m.width, m.height = "settings", "network", 120, 32
 	m.settings.Tab = settings.Resources
 	m.layout()
@@ -201,7 +201,7 @@ func TestSettingsButtonHoverHighlightsRowWithoutMovingFocus(t *testing.T) {
 		check(theme.SettingsRowHover, theme.ButtonSecondaryBackground)
 	}
 	m, _ = update(m, tea.MouseMotionMsg{})
-	m.switchGlyphs = switchGlyphs{}
+	m.capabilities = textCapabilities(false)
 	m.layout()
 	check(theme.Panel, theme.ButtonSecondaryBackground)
 }

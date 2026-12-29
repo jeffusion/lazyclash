@@ -209,7 +209,7 @@ func TestSettingsPointerFocus(t *testing.T) {
 			t.Fatal("switch did not hide the footer")
 		}
 		checkRow(t, m, id, false)
-		m, _ = update(m, special(tea.KeyF1))
+		m, _ = update(m, key("?"))
 		if m.tooltip.bounds.W == 0 {
 			t.Fatal("mouse-focused switch lost its keyboard tooltip")
 		}

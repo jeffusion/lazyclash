@@ -25,6 +25,8 @@ import (
 )
 
 type dashboardOptions struct {
+	marks                *widget.Decorations
+	decorations          *widget.Decorations
 	coreNumber           *settings.NumberEditor
 	settingsTab          settings.Tab
 	switchMotion         *switchMotion
@@ -34,6 +36,7 @@ type dashboardOptions struct {
 	Locale                 i18n.Localizer
 	LanguagePreference     string
 	Icons                  widget.Icons
+	IconStyle              string
 	Theme, EffectiveTheme  string
 	StartPage              string
 	EditorCommand          string
@@ -89,7 +92,7 @@ type dashboardOptions struct {
 	BodyTopRows                     int
 	BodyRange                       bool
 	installOnly, InlineInstall      bool
-	installClock                    core.Clock
+	installCard                     *core.InstallCard
 }
 
 func dashboardGeometry(o dashboardOptions) frame.Geometry {
@@ -184,6 +187,69 @@ func drawDashboardHeader(o dashboardOptions, g frame.Geometry, pageText string, 
 	return headerTargets
 }
 
+// Most rows consist of three independent columns. Assemble them once,
+// avoiding ANSI cuts through the body. Headers, pinned lines and other
+// overlaps still go through the cell-aware compositor.
+func drawDashboardColumns(o *dashboardOptions, g frame.Geometry, total int, focus string,
+	rows []string, blank string, add func(layout.Region)) (sidebar, rail []layout.Region) {
+	var side []string
+	inset := g.X
+	if g.Sidebar {
+		side, sidebar = sidebarLines(*o, false)
+		if side != nil {
+			inset -= frame.SidebarWidth
+		}
+	}
+	gutter := o.Width - g.X - g.Width
+	type columns struct{ body, track string }
+	content := make([]columns, len(rows))
+	if !o.HideScrollbars && total > g.Height && g.Height > 0 {
+		rail = drawContentScroll(o, g, total, nil, func(_, y int, cell string) {
+			content[y].track = cell
+		})
+	}
+	o.tooltips.offscreen = o.Body.Paint(g, o.Scroll, focus, func(_, y int, line string) {
+		if y >= 0 && y < len(rows) {
+			content[y].body = line
+		}
+	}, add)
+	spaces := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		return theme.Render(strings.Repeat(" ", n), theme.Foreground, theme.Background, o.Dim)
+	}
+	left, right, tail := spaces(inset), spaces(gutter), spaces(gutter-1)
+	for y, col := range content {
+		var menu string
+		if side != nil {
+			menu = side[y]
+		}
+		// Body.Paint pads the toolbar and scrolling rows to g.Width.
+		// Pinned rows can be shorter, with existing cells on either side.
+		pinned := y >= g.Y && y < g.Y+len(o.Body.Pinned.Lines)
+		if col.body != "" && !pinned && rows[y] == blank && gutter > 0 &&
+			(side == nil || menu != "") && (col.track == "" || ansi.StringWidth(col.track) == 1) {
+			suffix := right
+			if col.track != "" {
+				suffix = col.track + tail
+			}
+			rows[y] = menu + left + col.body + suffix
+			continue
+		}
+		if menu != "" {
+			layout.PutRows(rows, 0, y, menu, o.Width)
+		}
+		if col.body != "" {
+			layout.PutRows(rows, g.X, y, col.body, o.Width)
+		}
+		if col.track != "" {
+			layout.PutRows(rows, min(o.Width-1, g.X+g.Width), y, col.track, o.Width)
+		}
+	}
+	return sidebar, rail
+}
+
 func drawDashboardFrame(o dashboardOptions, cache *dashboardFrame) (string, []layout.Region, int, []notice.Overlay) {
 	tr := o.Locale.T
 	if o.switchMotion != nil {
@@ -230,8 +296,8 @@ func drawDashboardFrame(o dashboardOptions, cache *dashboardFrame) (string, []la
 	}
 	pageText := theme.Render(pageTitlePrefix, theme.PageTitleMarker, theme.Background, o.Dim)
 	if g.Sidebar {
-		if icon := o.Icons.Page(o.Page, true); icon != "" {
-			pageText += theme.Render(icon+o.Icons.LeadingGap(), theme.PageTitleMarker, theme.Background, o.Dim)
+		if prefix := o.Icons.PagePrefix(o.decorations, o.Page, true, theme.PageTitleMarker); prefix != "" {
+			pageText += theme.Render(prefix, theme.PageTitleMarker, theme.Background, o.Dim)
 		}
 	}
 	pageText += theme.Render(lipgloss.NewStyle().Bold(true).Render(pageTitle(o.Page, o.Locale)), theme.PageTitleForeground, theme.Background, o.Dim)
@@ -252,23 +318,22 @@ func drawDashboardFrame(o dashboardOptions, cache *dashboardFrame) (string, []la
 		o.Body.Block = cache.cardBody(o, g)
 		if !o.OverlayOwnsKeys {
 			o.Body.Targets = append(o.Body.Targets, cache.settings.Sliding...)
-			o.Body.Targets = append(o.Body.Targets, cache.overview.DisabledSwitches...)
 		}
 	}
 	scroll, total := o.Body.Viewport(o.Scroll, g.Height)
 	o.Scroll = scroll
 	// Pin the clock when its action row or result heading scrolls out of view.
-	if c := o.installClock; c.Label != "" && (c.Y < scroll || c.Y >= scroll+g.Height) {
-		put(g.X+c.X, g.Y-1, theme.Render(c.Label, theme.Muted, theme.Background, o.Dim))
+	if o.installCard != nil {
+		if c := o.installCard.Clock; c.Label != "" && (c.Y < scroll || c.Y >= scroll+g.Height) {
+			put(g.X+c.X, g.Y-1, theme.Render(c.Label, theme.Muted, theme.Background, o.Dim))
+		}
 	}
 	var focus string
 	if tipsEnabled && !o.EditingInput {
 		focus = o.Focus
 	}
-	o.tooltips.offscreen = o.Body.Paint(g, scroll, focus, put, add)
-	if !o.HideScrollbars && total > g.Height && g.Height > 0 {
-		targets = drawContentScroll(&o, g, total, targets, put)
-	}
+	sidebar, rail := drawDashboardColumns(&o, g, total, focus, rows, blank, add)
+	targets = append(targets, rail...)
 	if o.BodyRange && g.Y+g.Height < dashboardContentBottom(o) {
 		label := o.Body.RangeLabel
 		if o.Body.Total == 0 {
@@ -278,10 +343,8 @@ func drawDashboardFrame(o dashboardOptions, cache *dashboardFrame) (string, []la
 		put(g.X+max(0, g.Width-ansi.StringWidth(label)), g.Y+g.Height, theme.Render(layout.Crop(label, g.Width), theme.Muted, theme.Background, o.Dim))
 	}
 
-	if g.Sidebar {
-		for _, hit := range drawSidebar(rows, o, false) {
-			add(hit)
-		}
+	for _, hit := range sidebar {
+		add(hit)
 	}
 	if !g.Sidebar && o.SidebarOpen {
 		menuWidth := min(frame.SidebarWidth, o.Width)
@@ -294,6 +357,9 @@ func drawDashboardFrame(o dashboardOptions, cache *dashboardFrame) (string, []la
 	for i := range notifications {
 		notification := &notifications[i]
 		bounds := notification.Bounds
+		if o.decorations != nil {
+			notification.Underlay = cornerBackgrounds(rows, o.Width, regionBox(bounds))
+		}
 		put(bounds.X, bounds.Y, notification.Content)
 		// A Toast owns every cell it covers, including its padding and border.
 		// Remove underlying controls so a click cannot pass through the card.
@@ -309,12 +375,12 @@ func drawDashboardFrame(o dashboardOptions, cache *dashboardFrame) (string, []la
 		}
 	}
 
-	if len(cache.settings.Sliding) > 0 || len(cache.overview.DisabledSwitches) > 0 {
+	if len(cache.settings.Sliding) > 0 {
 		// Apply the same clipping and overlay coverage as real controls,
 		// then remove these visual-only regions before routing any input.
 		kept := targets[:0]
 		for _, hit := range targets {
-			if hit.Switch && (hit.ID == "" || visibleTarget(cache.settings.Sliding, hit.ID)) {
+			if hit.Switch && visibleTarget(cache.settings.Sliding, hit.ID) {
 				o.switchMotion.locked = append(o.switchMotion.locked, hit)
 			} else {
 				kept = append(kept, hit)
@@ -376,7 +442,7 @@ func dashboardKeyHints(o dashboardOptions) (string, layout.Region) {
 		Busy: o.Busy, Dim: o.Dim, SidebarOpen: o.SidebarOpen, EditingInput: o.EditingInput, OverlayOwnsKeys: o.OverlayOwnsKeys,
 	}
 	if tips := o.tooltips; tips != nil {
-		footer.FocusedTip = tips.focused(o.Focus)
+		footer.HasTip = !o.EditingInput && tips.focused(o.Focus).ID != ""
 		if tips.open != "" {
 			active := tooltipAnchor(tips.anchors, tips.open)
 			footer.OpenTip = &active.Tooltip

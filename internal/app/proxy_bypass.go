@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nelvko/lazyclash/internal/diag"
@@ -22,11 +20,10 @@ type BypassPreview struct {
 }
 
 func (p BypassPreview) Effective(scope proxy.BypassScope, custom string) string {
-	list := proxy.MergeBypass(p.Inherited, proxy.Bypass, custom)
-	if scope == proxy.TerminalBypass && slices.Contains(strings.Split(list, ","), "*") {
-		return "*"
+	if scope == proxy.TerminalBypass {
+		return proxy.EffectiveTerminalBypass(p.Inherited, custom)
 	}
-	return list
+	return proxy.MergeBypass(p.Inherited, proxy.Bypass, custom)
 }
 
 // BypassApplied requires a matching desktop readback. The proxy can be on
@@ -39,24 +36,17 @@ func (s SystemProxyStatus) BypassApplied() bool {
 func terminalBypassPreview(custom string, status shellproxy.Status) BypassPreview {
 	current, hidden := proxy.DisplayBypass(os.Getenv("no_proxy"), os.Getenv("NO_PROXY"))
 	preview := BypassPreview{Custom: custom, Current: current, Inherited: current, Hidden: hidden}
-	var owner string
-	if status.Loaded {
-		owner = status.SessionID
-	} else if shellproxy.ManualShell(status.Shell) {
-		owner = "manual:" + strconv.Itoa(os.Getppid())
-	}
-	if owner != "" {
-		if base, ok := strings.CutPrefix(os.Getenv("LAZYCLASH_SHELL_BYPASS_BASE"), owner+"|"); ok {
+	if status.UsesManualSetup() {
+		// A manual paste does not merge either list. Keep the observed values in Current.
+		preview.Inherited = ""
+	} else if status.Loaded && status.SessionID != "" {
+		if base, ok := strings.CutPrefix(os.Getenv("LAZYCLASH_SHELL_BYPASS_BASE"), status.SessionID+"|"); ok {
 			var omitted bool
 			preview.Inherited, omitted = proxy.DisplayBypass(base)
 			preview.Hidden = preview.Hidden || omitted
 		}
 	}
 	return preview
-}
-
-func configuredSystemBypass(custom string) []string {
-	return strings.Split(proxy.MergeBypass(proxy.Bypass, custom), ",")
 }
 
 func (a *App) publishTerminalBypass(value string) error {
@@ -75,21 +65,18 @@ func (a *App) SaveBypassRules(ctx context.Context, original, draft proxy.BypassR
 		return err
 	}
 	return a.locked(ctx, func() error {
-		p, raw, err := prefs.Read(a.SettingsDir)
-		if err != nil {
-			return err
-		}
-		if p.BypassRules != next {
+		err := prefs.EditFile(ctx, a.SettingsDir, func(p *prefs.Values) (bool, error) {
+			if p.BypassRules == next {
+				return false, nil
+			}
 			if p.BypassRules != original {
-				return diag.New("bypass.stale", "The saved rules changed. Reopen the editor to load them.")
+				return false, diag.New("bypass.stale", "The saved rules changed. Reopen the editor to load them.")
 			}
 			p.BypassRules = next
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := prefs.Write(ctx, a.SettingsDir, p, raw); err != nil {
-				return err
-			}
+			return true, nil
+		})
+		if err != nil {
+			return err
 		}
 		var terminalErr, desktopErr error
 		if value := next.For(proxy.TerminalBypass); value != original.For(proxy.TerminalBypass) {
@@ -98,8 +85,8 @@ func (a *App) SaveBypassRules(ctx context.Context, original, draft proxy.BypassR
 		if value := next.For(proxy.SystemBypass); value != original.For(proxy.SystemBypass) {
 			status, inspectErr := sysproxy.Inspect(ctx, a.proxyNamespace())
 			desktopErr = inspectErr
-			if inspectErr == nil && status.Owned && !status.Conflict && status.Applied {
-				desktopErr = sysproxy.Reconcile(ctx, a.proxyNamespace(), status.Port, configuredSystemBypass(value))
+			if inspectErr == nil && status.Managed {
+				_, desktopErr = sysproxy.Reconcile(ctx, a.proxyNamespace(), status.Port, value)
 			}
 		}
 		if err := errors.Join(terminalErr, desktopErr); err != nil {

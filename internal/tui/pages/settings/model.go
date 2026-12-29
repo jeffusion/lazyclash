@@ -49,7 +49,9 @@ func (m *Model) MoveTab(key, focus string) string {
 func (t Tab) ID() string { return coreSettingsTabs[t] }
 
 type Options struct {
+	Decorations                                                                                                 *widget.Decorations
 	Icons                                                                                                       widget.Icons
+	IconStyle                                                                                                   string
 	Snapshot                                                                                                    app.Snapshot
 	Locale                                                                                                      i18n.Localizer
 	Tab                                                                                                         Tab
@@ -82,7 +84,7 @@ func (o Options) button(id string, primary bool, surface string) widget.ButtonOp
 	if primary {
 		kind = widget.ButtonPrimary
 	}
-	return widget.ButtonOptions{Kind: kind, Surface: surface, Focused: o.Focus == id, Hovered: o.Hover == id, Plain: o.PlainButtons, Dim: o.Dim}
+	return widget.ButtonOptions{Decorations: o.Decorations, Kind: kind, Surface: surface, Focused: o.Focus == id, Hovered: o.Hover == id, Plain: o.PlainButtons, Dim: o.Dim}
 }
 
 func (o Options) switchOptions(id, surface string) widget.SwitchOptions {
@@ -93,6 +95,6 @@ func (o Options) switchOptions(id, surface string) widget.SwitchOptions {
 	return widget.SwitchOptions{
 		Position: position,
 		Surface:  surface, Focused: o.Focus == id, Hovered: o.Hover == id,
-		Capsule: o.CapsuleSwitches, Plain: o.PlainSwitches, Dim: o.Dim,
+		Decorations: o.Decorations, Capsule: o.CapsuleSwitches, Plain: o.PlainSwitches, Dim: o.Dim,
 	}
 }

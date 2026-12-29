@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"testing"
 
@@ -120,11 +121,7 @@ func TestRoutingModeSelectionUsesTheSameObservationOnBothPages(t *testing.T) {
 				overview := overviewFrame(m.navigationOptions()).Card("overview.card.dashboard.control.routingMode", 80)
 				proxy := m.proxyFrame().ModeControl().Layout(80)
 				label := m.tr("dashboard.mode." + tc.selected)
-				widest := 0
-				for _, mode := range []string{"rule", "global", "direct"} {
-					widest = max(widest, ansi.StringWidth(m.tr("dashboard.mode."+mode)))
-				}
-				want := "* " + strings.Repeat(" ", (widest-ansi.StringWidth(label))/2) + label
+				want := "*" + strings.Repeat(" ", (12-ansi.StringWidth(label))/2-1) + label
 				for _, block := range []layout.Block{overview, proxy} {
 					if !strings.Contains(ansi.Strip(strings.Join(block.Lines, "\n")), want) {
 						t.Fatalf("missing selected mode %q in %v", want, block.Lines)
@@ -153,7 +150,7 @@ func TestProxySegmentsReserveTitleAndKeepActionGap(t *testing.T) {
 	m, _ := proxyDirectModel(t, 80)
 	m.height = 24
 	directionCleanup(t, &m)
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	m.locale = i18n.New(i18n.Chinese)
 	for _, width := range []int{80, 120, 160} {
 		m.width = width
@@ -165,7 +162,11 @@ func TestProxySegmentsReserveTitleAndKeepActionGap(t *testing.T) {
 		if width == 80 && !strings.Contains(row, "lazyClash ▎ 代理") {
 			t.Fatalf("extra padding displaced the compact page title: %q", row)
 		}
-		if width >= 120 && first.W != 8 || first.W != last.W || last.Y != action.Y || action.X-last.X-last.W != 4 {
+		wantWidth := 12
+		if width == 80 {
+			wantWidth = 10
+		}
+		if first.W != wantWidth || first.W != last.W || last.Y != action.Y || action.X-last.X-last.W != 4 {
 			t.Fatalf("unexpected proxy header at %d: %q", width, row)
 		}
 	}
@@ -175,21 +176,77 @@ func TestOverviewSegmentsHoverAndFocusStayIndependent(t *testing.T) {
 	m := ready(newOverviewPTYBackend("running").fakeBackend)
 	directionCleanup(t, &m)
 	m.locale, m.colorProfile, m.noColor = i18n.New(i18n.Chinese), colorprofile.TrueColor, false
-	m.switchGlyphs = switchGlyphs{left: true, right: true}
+	m.capabilities = textCapabilities(true)
 	m.width, m.height, m.page, m.focus = 120, 32, "overview", "mode.direct"
 	m.layout()
 	selected, other := findTarget(t, m, "mode.rule"), findTarget(t, m, "mode.global")
-	if selected.W != 8 || other.X != selected.X+8 {
-		t.Fatal("overview should use the 24-cell rail")
+	if selected.W != 12 || other.X != selected.X+12 {
+		t.Fatal("overview should use the 36-cell rail")
 	}
 	m, _ = update(m, tea.MouseMotionMsg{X: other.X + 1, Y: other.Y})
 	cells := themeViewCells(m)
-	expectThemeColor(t, "running mode", cells.CellAt(selected.X+2, selected.Y).Style.Bg, theme.PrimaryButtonBackground)
-	expectThemeColor(t, "hovered mode", cells.CellAt(other.X+2, other.Y).Style.Bg, theme.ButtonHoverBackground)
-	expectThemeColor(t, "hovered label", cells.CellAt(other.X+2, other.Y).Style.Fg, theme.Foreground)
+	expectThemeColor(t, "running mode", cells.CellAt(selected.X+4, selected.Y).Style.Bg, theme.PrimaryButtonBackground)
+	expectThemeColor(t, "hovered mode", cells.CellAt(other.X+4, other.Y).Style.Bg, theme.ButtonHoverBackground)
+	expectThemeColor(t, "hovered label", cells.CellAt(other.X+4, other.Y).Style.Fg, theme.Foreground)
 	if m.focus != "mode.direct" || findTarget(t, m, other.ID) != other || m.snapshot.Mode.Actual != "rule" {
 		t.Fatal("hover changed the focus, hit region or routing mode")
 	}
+}
+
+func TestSegmentedRailFollowsTerminalCapabilities(t *testing.T) {
+	m := graphicalDashboard(t)
+	m.locale = i18n.New(i18n.Chinese)
+	m.width, m.height = 120, 32
+	m.capabilities = textCapabilities(true)
+	m.layout()
+	hit := findTarget(t, m, "mode.rule")
+	if hit.W != 12 || hit.H != 1 {
+		t.Fatalf("unexpected mode target %+v", hit)
+	}
+	check := func(graphic, text bool) {
+		t.Helper()
+		checkGraphicGeometry(t, &m)
+		if m.marks != nil || m.decorations != nil || findTarget(t, m, hit.ID) != hit {
+			t.Fatal("terminal capability changes leaked layout state or changed the hit region")
+		}
+		lines := strings.Split(m.screen, "\n")
+		for _, y := range []int{hit.Y - 1, hit.Y + 1} {
+			row := ansi.Strip(ansi.Cut(lines[y], hit.X, hit.X+hit.W))
+			if strings.ContainsAny(row, "▁▔") != text {
+				t.Fatalf("wrong text decoration at row %d: %q", y, row)
+			}
+			found := false
+			for _, img := range m.View().Images {
+				if image.Pt(hit.X+hit.W/2, y).In(visibleImageBox(img)) {
+					found = true
+				}
+				if image.Pt(hit.X+hit.W/2, hit.Y).In(visibleImageBox(img)) {
+					t.Fatalf("label covered by %T", img.Image)
+				}
+			}
+			if found != graphic {
+				t.Fatalf("image at margin row %d: got %v, want %v", y, found, graphic)
+			}
+		}
+	}
+	check(false, true)
+	m.capabilities.Update(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeReset})
+	for _, protocol := range []tea.ImageProtocol{tea.ImageProtocolITerm2, tea.ImageProtocolSixel, tea.ImageProtocolKitty} {
+		m.capabilities.Update(tea.ImageSupportMsg{Protocol: protocol, CellWidth: 10, CellHeight: 24})
+		m.layout()
+		check(true, false)
+	}
+	m.capabilities.Update(tea.ImageSupportMsg{})
+	m.layout()
+	check(false, true)
+	m.noColor = true
+	m.layout()
+	check(false, false)
+	m.noColor = false
+	m.width, m.height = 80, 24
+	m.layout()
+	hit = findTarget(t, m, "mode.rule")
+	check(false, false)
 }
 
 func TestConnectionSegmentsPreserveFieldAndSortSpace(t *testing.T) {
@@ -198,9 +255,9 @@ func TestConnectionSegmentsPreserveFieldAndSortSpace(t *testing.T) {
 	for _, lang := range []string{i18n.Chinese, i18n.English} {
 		m.locale = i18n.New(lang)
 		for width := 20; width <= 140; width++ {
-			m.switchGlyphs = switchGlyphs{}
+			m.capabilities = textCapabilities(false)
 			square, _ := m.connectionView().SearchBar(width)
-			m.switchGlyphs = switchGlyphs{left: true, right: true}
+			m.capabilities = textCapabilities(true)
 			after, _ := m.connectionView().SearchBar(width)
 			before := after
 			control := m.connectionView().Tabs()

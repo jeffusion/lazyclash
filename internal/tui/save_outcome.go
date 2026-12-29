@@ -19,10 +19,10 @@ func afterActionContext(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithTimeout(context.WithoutCancel(ctx), stateRefreshTimeout)
 }
 
-func snapshotAfterAction(ctx context.Context, reader snapshotReader) (app.Snapshot, error) {
+func snapshotAfterAction(ctx context.Context, snapshot func(context.Context) (app.Snapshot, error)) (app.Snapshot, error) {
 	read, cancel := afterActionContext(ctx)
 	defer cancel()
-	return reader.Snapshot(read)
+	return snapshot(read)
 }
 
 // Only the writer knows whether a change committed. Neither a later read
@@ -42,7 +42,7 @@ func observedSave(committed bool, snapshot app.Snapshot, err error) saveOutcome 
 }
 
 func observeSave(ctx context.Context, reader snapshotReader, committed bool) saveOutcome {
-	snapshot, err := snapshotAfterAction(ctx, reader)
+	snapshot, err := snapshotAfterAction(ctx, reader.Snapshot)
 	return observedSave(committed, snapshot, err)
 }
 

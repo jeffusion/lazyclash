@@ -203,6 +203,12 @@ func (m *Frame) updateButton(provider row, content int, surface string) string {
 	options.Surface = surface
 	options.Disabled = !enabled
 	options.Busy = update.state == "queued" || update.state == "updating"
+	if options.Busy && m.indicator != nil {
+		options.SpinnerColor = theme.Muted
+		if update.state == "updating" {
+			options.SpinnerColor = theme.Accent
+		}
+	}
 	return widget.ButtonWithin(content, m.updateFace(provider), options)
 }
 
@@ -314,7 +320,7 @@ func (m *Frame) rowLines(provider row, width int) ([]string, string) {
 	if hasMeter(provider) {
 		meter := ""
 		if used, total := quotaUsage(provider); detail >= 4 {
-			bar := widget.Progress{Style: widget.ProgressThin, Width: detail, Surface: surface,
+			bar := widget.Progress{Decorations: m.Decorations, Style: widget.ProgressThin, Width: detail, Surface: surface,
 				FullColor: profileview.UsageProgressColor(used, total), EmptyColor: theme.Border}
 			meter = bar.ViewAs(float64(used) / float64(total))
 		}

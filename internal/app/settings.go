@@ -13,6 +13,7 @@ type RuntimeSettings struct {
 	mihomo.ListenerOptions
 	mihomo.AccessRules
 	installationID        string           // Bind explicit credential copies to the saved installation.
+	networkAdmin          bool             // Keep destructive confirmations bound to the reviewed grant state.
 	secretRevision        string           // Detect concurrent rotations without exposing credentials.
 	ControllerHost        string           `json:"controller_host,omitempty"` // Empty selects 127.0.0.1.
 	ExternalControlPaused bool             `json:"external_control_paused,omitempty"`
@@ -84,7 +85,7 @@ func manifestSettings(m manifest) RuntimeSettings {
 	}
 	controllerPort, _ := strconv.Atoi(port)
 	return RuntimeSettings{
-		installationID: m.ID, secretRevision: m.SecretRevision,
+		installationID: m.ID, secretRevision: m.SecretRevision, networkAdmin: m.networkAdmin,
 		ListenerOptions: m.Listeners, AccessRules: m.accessRules,
 		ControllerHost: host, ControllerPort: controllerPort, ExternalControlPaused: m.PausedController != nil,
 		MixedPort: m.Port, PausedPorts: m.PausedPorts, ProxyUserCount: len(m.proxyUsers),

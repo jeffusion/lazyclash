@@ -8,6 +8,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
+	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
@@ -27,6 +28,10 @@ func (m *Model) openNetwork(kind string) tea.Cmd {
 		p.Terminal = network.TerminalDraft{
 			OriginalDefault: m.snapshot.TerminalDefault, DefaultEnabled: m.snapshot.TerminalDefault,
 		}
+		p.Step = "edit"
+		m.network = p
+		m.network.Focus = m.terminalInitialFocus()
+		return nil
 	case "bypass":
 		p.InitBypass(m.snapshot.BypassRules)
 		m.network = p
@@ -37,11 +42,10 @@ func (m *Model) openNetwork(kind string) tea.Cmd {
 		return nil
 	case "tun":
 		p.Step, p.Focus = "edit", "ports.cancel"
-		p.TUN = network.TUNDraft{Original: m.snapshot.TUN, Enabled: m.snapshot.TUN}
-		if m.canConfigureTUN() && m.snapshot.Capabilities.TUNScope == "uid" && m.snapshot.Capabilities.TUNAuthorized && !m.snapshot.TUN {
-			p.Focus = "tun.revoke"
-		}
 		m.network = p
+		if _, ok := m.backend.(tunSettingsBackend); ok && m.canConfigureTUN() {
+			return m.loadNetwork()
+		}
 		return nil
 	}
 	m.network = p
@@ -51,6 +55,14 @@ func (m *Model) openNetwork(kind string) tea.Cmd {
 func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 	if msg.id != m.id || !m.network.Open || msg.kind == "prepare" && m.network.Step != "preparing" {
 		return nil
+	}
+	if msg.kind == "listener-check" {
+		if m.network.Step != "applying" {
+			return nil
+		}
+		// The direct save stopped before committing. Handle its validation
+		// error or review exactly as a separately prepared plan.
+		msg.kind = "prepare"
 	}
 	if m.cancel != nil {
 		m.cancel()
@@ -73,6 +85,14 @@ func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 		p.Problem = m.localizeError(msg.err)
 	}
 	switch msg.kind {
+	case "terminal-default":
+		if msg.err != nil {
+			p.Step, p.Focus = "edit", "terminal.default"
+			return nil
+		}
+		m.snapshot.TerminalDefault = msg.terminalDefault
+		m.closeNetwork()
+		m.message = m.tr("network.terminalConfig.saved")
 	case "core-review":
 		p.Core.Confirmation = msg.coreReview
 		p.Review([]string{"ports.restart_warning"})
@@ -82,23 +102,17 @@ func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 			return nil
 		}
 		p.Step, p.Focus = "edit", p.FirstField()
-		if msg.err == nil && p.Kind == "auth" {
+		if msg.err == nil && p.Kind == "tun" {
+			if msg.tun.Generation != m.snapshot.Generation {
+				p.Step, p.Focus, p.Problem = "load-error", "ports.retry", m.tr("diagnostic.settings.editChanged")
+				return nil
+			}
+			p.InitTUN(msg.tun)
+		} else if msg.err == nil && p.Kind == "auth" {
 			m.network.InitAuth(msg.auth, msg.passwords)
 			p.Access.Generation = msg.generation
 		} else if msg.err == nil {
 			p.Current = msg.settings
-			if p.Kind == "terminal" {
-				p.Terminal.MixedPort = p.Current.MixedPort
-				p.Terminal.PausedMixed = p.Current.PausedPorts.Mixed
-				switch {
-				case networkview.IntegrationCommand(m.snapshot.TerminalProxy) != "":
-					p.Focus = "terminal.copyActivation"
-				case m.canUpdateTerminalIntegration():
-					p.Focus = "terminal.updateIntegration"
-				case !m.navigationOptions().networkView().HasAutomaticTerminal() && m.manualProxy().Port > 0:
-					p.Focus = m.manualAddressCopyID("HTTP")
-				}
-			}
 			if p.EditingAccess() {
 				m.networkEditor().LoadAccess(msg.generation, msg.secret, msg.addresses)
 			}
@@ -122,7 +136,7 @@ func (m *Model) acceptNetwork(msg networkMsg) tea.Cmd {
 			}
 			return nil
 		}
-		switch p.Prepared(msg.plan, m.locale) {
+		switch p.Prepared(msg.plan) {
 		case network.CloseEditor:
 			m.closeNetwork()
 		case network.ApplyPlan:
@@ -244,7 +258,7 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 	if p.Kind == "copyProxy" && strings.HasPrefix(id, network.CopyAccountPrefix) {
 		return m.chooseProxyCopyAccount(id)
 	}
-	if p.Kind == "tun" && strings.HasPrefix(id, "tun.") {
+	if p.Kind == "tun" && (strings.HasPrefix(id, "tun.") || id == "ports.save" || id == "ports.apply" || id == "ports.back" || id == "ports.cancel" && p.TUN.Editing != "") {
 		return m.networkTUNActivate(id)
 	}
 	if p.Core != nil && p.Step == "edit" {
@@ -274,17 +288,22 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 		}
 	}
 	switch id {
-	case "system.enable", "system.disable", "system.release", "system.cleanup":
+	case "system.enable", "system.disable":
 		if p.Open && p.Kind == "system" && id == m.navigationOptions().networkView().DesktopAction() {
 			m.closeNetwork()
 			return m.systemProxyAction(id == "system.enable")
 		}
 	case "terminal.updateIntegration":
 		return m.updateTerminalIntegration()
-	case "terminal.ports":
-		m.openTerminalPorts()
+	case network.TerminalFormatID:
+		if m.canChooseTerminalFormat() && !m.menu.IsOpen() {
+			if anchor, ok := layout.Find(m.targets, id); ok {
+				m.hover, p.Focus, p.Reveal = "", id, true
+				m.terminalEnvironment().FormatSelect(m.icons()).Show(&m.menu, anchor)
+			}
+		}
 	case "terminal.default":
-		if p.Open && p.Kind == "terminal" && p.Step == "edit" {
+		if p.Open && p.Kind == "terminal" && p.Step == "edit" && m.navigationOptions().networkView().HasAutomaticTerminal() {
 			p.Terminal.DefaultEnabled = !p.Terminal.DefaultEnabled
 			m.animateSwitch(id, p.Terminal.DefaultEnabled)
 		}
@@ -293,12 +312,9 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 			p.Focus, p.Problem = id, ""
 			return m.requestProxyCopy(nil, "", &target)
 		}
-	case "terminal.viewApply", "terminal.viewRestore", "terminal.copyApply", "terminal.copyRestore", "terminal.copyHTTP", "terminal.copySOCKS":
-		if p.Kind == "terminal" && p.Step == "edit" && !m.navigationOptions().networkView().HasAutomaticTerminal() {
-			if id == "terminal.viewApply" || id == "terminal.viewRestore" {
-				return m.viewManualCommand(id)
-			}
-			if value := m.manualProxy().Clipboard(id); value != "" {
+	case "terminal.copyApply", "terminal.copyClose", "terminal.copyHTTP", "terminal.copySOCKS":
+		if p.Kind == "terminal" && p.Step == "edit" {
+			if value := m.terminalEnvironment().Clipboard(id); value != "" {
 				return m.notifyCopyRequest(tea.SetClipboard(value), false)
 			}
 		}
@@ -391,9 +407,10 @@ func (m *Model) networkMouse(event tea.MouseMsg) tea.Cmd {
 	return m.activateNetwork(id)
 }
 
-func (m *Model) openCoreEditor(id string) {
+func (m *Model) openCoreEditor(id string) bool {
 	if !m.pageSelectionMenuAvailable("settings") || !m.snapshot.Installed || m.snapshotStale {
-		return
+		return false
 	}
 	m.network = network.NewCoreEditor(id, m.snapshot, m.locale)
+	return true
 }

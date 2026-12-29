@@ -1,12 +1,9 @@
 package tui
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -22,6 +19,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/proxy"
 	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
 	"github.com/nelvko/lazyclash/internal/service"
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 // TestOverviewPTYFixture runs the real TUI with isolated in-memory observations.
@@ -103,7 +101,8 @@ func newOverviewPTYBackend(scenario string) *overviewPTYBackend {
 		s.Capabilities.SystemProxy.Supported = true
 		s.SystemProxy = app.SystemProxyStatus{Desktop: "GNOME", State: "on", CanDisable: true, Port: s.MixedPort}
 		s.SystemProxy.Bypass.Current = proxy.Bypass
-		s.Capabilities.TUN.Supported, s.Capabilities.TUNScope = true, "uid"
+		s.Generation = "fixture"
+		s.Capabilities.TUN.Supported, s.Capabilities.TUNScope = true, "host"
 		s.TUNActual = new(false)
 	}
 	switch scenario {
@@ -123,6 +122,10 @@ func newOverviewPTYBackend(scenario string) *overviewPTYBackend {
 				controller.DefaultProxyDelayURL: {History: []controller.ProxyHistory{{Time: time.Now().Add(-time.Minute), Delay: ms}}},
 			}}
 		}
+	case "terminal-settings":
+		s.TerminalDefault = true
+		s.TerminalProxy = shellproxy.Status{Shell: "bash", State: "on", Desired: true, Managed: true,
+			Loaded: true, Installed: true, MixedPort: s.MixedPort}
 	case "manual-credentials":
 		s.TerminalProxy = shellproxy.Status{State: "unsupported", Shell: "dash"}
 		s.TerminalPort, s.TerminalAuthRequired = s.MixedPort, true
@@ -170,7 +173,9 @@ func newOverviewPTYBackend(scenario string) *overviewPTYBackend {
 		s.Mode.Desired, s.Mode.Actual = "direct", "direct"
 	case "pending":
 		s.ProfilePending, s.ProfileDetails[0].Pending = true, true
+		s.Generation = "fixture"
 		s.Capabilities.Scope, s.Capabilities.TUN.Supported = "system", true
+		s.Capabilities.TUNAuthorized, s.Capabilities.TUNScope = true, "host"
 		s.Capabilities.SystemProxy.Supported = true
 		s.SystemProxy = app.SystemProxyStatus{Desktop: "GNOME", State: "off", CanEnable: true}
 		s.TUN = true
@@ -313,6 +318,7 @@ func (b *overviewPTYBackend) Snapshot(ctx context.Context) (app.Snapshot, error)
 	s, err := b.fakeBackend.Snapshot(ctx)
 	if b.scenario == "tun-notices" {
 		s.Capabilities.TUNAuthorized = b.tunGranted.Load()
+		s.TUNImpact = mihomo.NativeTUNImpact(true, "")
 		s.TUN = b.tunOn.Load()
 		s.TUNActual = new(s.TUN)
 	}
@@ -358,16 +364,31 @@ func (b *overviewPTYBackend) SelectObserved(ctx context.Context, _ app.ProxySele
 	return ctx.Err()
 }
 
-func (b *overviewPTYBackend) TUNAuthorization(ctx context.Context, revoke bool, review app.TUNReview) (*exec.Cmd, error) {
-	if b.scenario != "tun-notices" || revoke || review.Scope != "uid" || b.tunGranted.Load() {
-		return nil, errors.New("unexpected authorization request")
+func (b *overviewPTYBackend) GetTUNSettings(ctx context.Context) (app.TUNEditor, error) {
+	entries := map[string]app.TUNField{}
+	for _, k := range mihomo.TUNSettingKeys() {
+		entries[k] = app.TUNField{Source: mihomo.EditSourceNative}
+	}
+	entries["device"] = app.TUNField{Text: "Meta", Source: mihomo.EditSourceGlobalOverlay}
+	entries["stack"] = app.TUNField{Text: "mips", Source: mihomo.EditSourceBase}
+	entries["dns-hijack"] = app.TUNField{Text: "any:53, tcp://any:53", Source: mihomo.EditSourceOverlay}
+	return app.TUNEditor{Settings: mihomo.TUNSettings{MTU: 1500}, Generation: "fixture", Inherited: entries}, ctx.Err()
+}
+func (b *overviewPTYBackend) SaveTUNSettings(ctx context.Context, _ string, _ mihomo.TUNSettings) error {
+	b.settingsWrites.Add(1)
+	return ctx.Err()
+}
+
+func (b *overviewPTYBackend) TUNAuthorization(ctx context.Context, revoke bool, review app.TUNReview) error {
+	if b.scenario != "tun-notices" || revoke || review.Scope != "host" || b.tunGranted.Load() {
+		return errors.New("unexpected authorization request")
 	}
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx.Err()
 	case <-time.After(time.Second):
 		b.tunGranted.Store(true)
-		return nil, nil
+		return b.SetObservedTUN(ctx, true, review)
 	}
 }
 

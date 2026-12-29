@@ -1,4 +1,5 @@
 """Exercise standalone driver imports and copied Linux script entry points."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, sentinel
 
@@ -17,6 +19,17 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 class DriverImportTests(unittest.TestCase):
+    def test_shell_paste_follows_the_last_bracketed_paste_mode(self):
+        paste = runpy.run_path(str(SCRIPTS / 'shell-integration-pty.py'))['clipboard_command']
+        shell = SimpleNamespace(transcript=bytearray())
+        command = 'export http_proxy="http://127.0.0.1:17896"'
+        output = 'LC_CLIPBOARD ' + base64.b64encode(command.encode()).decode()
+        wrapped = '\x1b[200~' + command + '\x1b[201~'
+        self.assertEqual(paste(shell, output), command)
+        for mode, expected in ((b'h', wrapped), (b'l', command), (b'h', wrapped)):
+            shell.transcript.extend(b'\x1b[?2004' + mode)
+            self.assertEqual(paste(shell, output), expected)
+
     def test_shell_pty_does_not_inherit_startup_or_history_paths(self):
         env_for = runpy.run_path(str(SCRIPTS / 'shell-integration-pty.py'))['env_for']
         paths = {name: '/outside' for name in ('ZDOTDIR', 'HISTFILE', 'BASH_ENV', 'ENV')}

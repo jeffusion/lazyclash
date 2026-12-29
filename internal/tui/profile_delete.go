@@ -183,7 +183,7 @@ func (m *Model) renderProfileDeleteForm(base string) (string, []layout.Region) {
 	var hits []layout.Region
 	if len(choice.Items) > 0 {
 		row := buttonRow - 1
-		o := widget.ButtonOptions{Surface: modalBackground, Focused: m.dialogPointer.Keyboard(m.profileDialogs.deleteFocus) == deleteChoice, Hovered: m.hover == deleteChoice, Disabled: m.busy || m.quitting, Plain: m.lowColor()}
+		o := widget.ButtonOptions{Decorations: m.decorations, Surface: modalBackground, Focused: m.dialogPointer.Keyboard(m.profileDialogs.deleteFocus) == deleteChoice, Hovered: m.hover == deleteChoice, Disabled: m.busy || m.quitting, Plain: m.lowColor()}
 		value, hit := choice.Render(deleteChoice, o, m.menu.SelectOpen(deleteChoice), inner)
 		put(row, value)
 		if !o.Disabled {

@@ -11,8 +11,9 @@ npm installs the matching Linux binary from the [GitHub Release](https://github.
 Architecture selection works with installation scripts disabled. If optional dependencies are disabled, run
 `npm install -g lazyclash --include=optional`.
 
-If you already installed lazyclash with Homebrew or the shell installer, remove that copy before switching to npm.
-Global installs check for conflicts when npm allows install scripts. The interactive launcher also checks at startup.
+If you installed lazyclash with Homebrew, the online installer or a manual copy, remove that copy before switching to npm.
+When lifecycle scripts are enabled, the launcher runs a read-only check for conflicting installations
+before a global install. It repeats the check at interactive startup.
 
 On first launch, follow the prompts to install the core and import your subscription.
 

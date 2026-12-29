@@ -19,7 +19,7 @@ import (
 )
 
 func TestProgressByUsageAndDownloadCapability(t *testing.T) {
-	m := Model{colorProfile: colorprofile.TrueColor, switchGlyphs: switchGlyphs{left: true, right: true}}
+	m := Model{colorProfile: colorprofile.TrueColor, capabilities: textCapabilities(true)}
 	for _, tc := range []struct {
 		used  uint64
 		color string
@@ -43,11 +43,11 @@ func TestProgressByUsageAndDownloadCapability(t *testing.T) {
 	if transfer.Progress(bar()) == staged {
 		t.Fatal("download completion was mistaken for a committed file")
 	}
-	m.switchGlyphs.left = false
+	m.capabilities = textCapabilities(false)
 	if bar().Style != widget.ProgressStrip {
 		t.Fatal("missing glyph did not retain existing strip")
 	}
-	m.switchGlyphs.left = true
+	m.capabilities = textCapabilities(true)
 	m.colorProfile = colorprofile.ANSI
 	if ansi.Strip(bar().ViewAs(.5)) != "━━━━━━━━━━━━────────────" {
 		t.Fatal("low-color download should have a visible track")

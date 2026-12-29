@@ -62,6 +62,13 @@ func (id runtimeIdentity) config(generation string) ConfigSource {
 func (a *App) inspectProcess(ctx context.Context) (service.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	return a.serviceProcess(ctx)
+}
+
+// serviceProcess reads the current unit and process under the caller's
+// deadline. Settings checks and manual startup do not need the login
+// manager's linger policy. Full snapshots and autostart still request it.
+func (a *App) serviceProcess(ctx context.Context) (service.Status, error) {
 	inspect := a.Service.Inspect
 	if process, ok := a.Service.(interface {
 		InspectProcess(context.Context) (service.Status, error)
@@ -74,33 +81,78 @@ func (a *App) inspectProcess(ctx context.Context) (service.Status, error) {
 // inspectRuntimeLocked checks ownership before exposing the local controller.
 // The caller holds the application lock; no metric stream is opened here.
 func (a *App) inspectRuntimeLocked(ctx context.Context) (RuntimeSnapshot, controller.Client, runtimeIdentity, error) {
-	s := RuntimeSnapshot{State: "uninstalled", ObservedAt: time.Now()}
-	m, generation, err := a.load()
+	return a.inspectRuntimeFilesLocked(ctx, a.runtimeFilesLocked(ctx))
+}
+
+func (a *App) inspectRuntimeFilesLocked(ctx context.Context, files runtimeFiles) (RuntimeSnapshot, controller.Client, runtimeIdentity, error) {
+	s, m, err := a.observeRuntimeLocked(ctx, files)
+	if err != nil || s.State != "ready" {
+		return s, controller.Client{}, runtimeIdentity{}, err
+	}
+	return s, a.client(m, s.Service.PID), processIdentity(m.ID, s.Service), nil
+}
+
+// Call under the instance lock after checking the installation. The
+// manager reply is only for observing an owned service.
+func (a *App) observeServiceLocked(ctx context.Context) (service.Status, error) {
+	if manager, ok := a.Service.(*service.Systemd); ok {
+		bin, config, data := a.paths()
+		return manager.InspectOwned(ctx, bin, config, data)
+	}
+	return a.verifiedStatus(ctx)
+}
+
+// Only valid under the same uninterrupted instance lock. File verification
+// can dominate a poll on slow storage. Keep its start time separate from
+// the manager query so a healthy service still gets time to answer.
+type runtimeFiles struct {
+	started    time.Time
+	manifest   manifest
+	generation string
+	err        error
+}
+
+func (a *App) runtimeFilesLocked(ctx context.Context) runtimeFiles {
+	start := time.Now()
+	m, deployed, err := a.readCurrent(ctx)
+	return runtimeFiles{start, m, deployed.target, err}
+}
+
+// Read the installation once per locked observation. Listener settings,
+// credentials and the controller client must come from the same manifest.
+// Only the ready result exposes the manifest. Do not reuse it to recheck
+// ownership after controller I/O.
+func (a *App) runtimeManifestLocked(ctx context.Context) (RuntimeSnapshot, manifest, error) {
+	return a.observeRuntimeLocked(ctx, a.runtimeFilesLocked(ctx))
+}
+
+func (a *App) observeRuntimeLocked(ctx context.Context, files runtimeFiles) (RuntimeSnapshot, manifest, error) {
+	s := RuntimeSnapshot{State: "uninstalled", ObservedAt: files.started}
+	err := files.err
 	if errors.Is(err, os.ErrNotExist) {
-		return s, controller.Client{}, runtimeIdentity{}, nil
+		return s, manifest{}, nil
 	}
 	if err != nil {
-		return s, controller.Client{}, runtimeIdentity{}, err
+		return s, manifest{}, err
 	}
 	if err := a.requireService(); err != nil {
 		s.State, s.Error = "unsupported", err.Error()
 		s.Diagnostic = err
-		return s, controller.Client{}, runtimeIdentity{}, nil
+		return s, manifest{}, nil
 	}
-	s.Service, err = a.verifiedStatus(ctx)
+	s.Service, err = a.observeServiceLocked(ctx)
 	if err != nil {
 		s.State, s.Error = "unavailable", err.Error()
 		s.Diagnostic = err
-		return s, controller.Client{}, runtimeIdentity{}, nil
+		return s, manifest{}, nil
 	}
 	s.State = "stopped"
 	if !s.Service.Active {
-		return s, controller.Client{}, runtimeIdentity{}, nil
+		return s, manifest{}, nil
 	}
 	s.State = "ready"
-	s.Generation = generation
-	id := processIdentity(m.ID, s.Service)
-	return s, a.client(m, s.Service.PID), id, nil
+	s.Generation = files.generation
+	return s, files.manifest, nil
 }
 
 func (a *App) Runtime(ctx context.Context) (RuntimeSnapshot, error) {
@@ -213,18 +265,27 @@ func runtimeChanged() error {
 // StopWouldDisconnect is a best-effort warning for an explicit stop. Unlike
 // normal observations, it must not run recovery before stop intent is saved.
 func (a *App) StopWouldDisconnect(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	unlock, err := a.lockHome(ctx)
+	// Hashing the core, verifying its running process and querying connections
+	// each need time to finish. User login policy is irrelevant to this warning.
+	filesCtx, finish := context.WithTimeout(ctx, 2*time.Second)
+	defer finish()
+	unlock, err := a.lockHome(filesCtx)
 	if err != nil {
 		return false
 	}
-	s, client, _, err := a.inspectRuntimeLocked(ctx)
-	unlock()
-	if err != nil || s.State != "ready" {
+	m, _, err := a.readCurrent(filesCtx)
+	if err != nil {
+		unlock()
 		return false
 	}
-	active, err := client.Connections(ctx)
+	status, err := a.terminalProcess(ctx)
+	unlock()
+	if err != nil || !status.Active {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	active, err := a.client(m, status.PID).Connections(ctx)
 	return err == nil && len(active.Connections) > 0
 }
 

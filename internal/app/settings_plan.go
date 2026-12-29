@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -48,6 +49,7 @@ func (a *App) prepareRuntimeSettings(ctx context.Context, original *RuntimeSetti
 type checkedRuntimeSettings struct {
 	before manifest
 	target string
+	binary os.FileInfo
 	users  []string
 	config []byte
 	geo    *geoCandidate
@@ -76,6 +78,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 		expected := current
 		if original.installationID == "" {
 			expected.installationID = ""
+			expected.networkAdmin = false
 		}
 		if *original != expected {
 			return plan, nil, diag.New("diagnostic.settings.editChanged", "listener settings changed while editing; reopen the editor")
@@ -122,7 +125,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	proposed.ProxyUserCount = len(m.proxyUsers)
 	proposed.preserveHiddenPorts(current)
 	bin, _, _ := a.paths()
-	status, err := a.verifiedStatus(ctx)
+	status, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return plan, nil, err
 	}
@@ -175,7 +178,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	effective, err := mihomo.EffectiveListeners(mihomo.BuildOptions{
 		Base: deployed.raw, Controller: active.HTTPControllerAddress(), Secret: secret, MixedPort: active.MixedPort,
 		Listeners: active.ListenerOptions, ProxyUsers: users, AccessRules: &active.AccessRules,
-		TUN: m.TUN, ServiceName: a.Name,
+		TUN: m.TUN, TUNIPv4Only: m.tunIPv4Only, TUNSettings: m.TUNSettings,
 	})
 	if err != nil {
 		return plan, nil, err
@@ -188,12 +191,9 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 		return plan, nil, err
 	}
 	plan.guard = a.settingsIdentity(deployed.target, guard, m.BinarySHA, status)
-	checked := &checkedRuntimeSettings{before: m, target: deployed.target, users: users, config: effective}
+	checked := &checkedRuntimeSettings{before: m, target: deployed.target, binary: deployed.binary, users: users, config: effective}
 	if plan.Changed {
-		if err := a.checkListenerFiles(ctx, proposed); err != nil {
-			return plan, nil, err
-		}
-		if err := checkRuntimePorts(ctx, m, proposed, status); err != nil {
+		if err := a.checkRuntimeListeners(ctx, m, proposed, status); err != nil {
 			return plan, nil, err
 		}
 		checked.geo, err = a.prepareGeoCandidate(ctx, bin, effective)
@@ -210,6 +210,13 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 	}
 	plan.seal = runtimeSettingsSeal(plan)
 	return plan, checked, nil
+}
+
+func (a *App) checkRuntimeListeners(ctx context.Context, current manifest, proposed RuntimeSettings, status service.Status) error {
+	if err := a.checkListenerFiles(ctx, proposed); err != nil {
+		return err
+	}
+	return a.checkRuntimePorts(ctx, current, proposed, status)
 }
 
 // Include the exact instance, files and process in both review and commit.

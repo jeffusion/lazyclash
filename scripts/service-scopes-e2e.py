@@ -3,16 +3,18 @@
 
 Called by service-scopes-e2e.sh with a packaged executable. A dev build uses
 only local fixtures for TUN. A release build also verifies its official digest
-on the first deployment of the system helper.
+before the one-shot approval command runs.
 """
 import argparse
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import socketserver
@@ -23,7 +25,22 @@ import time
 import uuid
 
 
-def run(command, success=True, timeout=90, env=None):
+# Keep the literal HTTP targets distinct from the DNS fixture's answers.
+# redir-host can turn an address back into the queried name across reloads.
+TUN_HTTP_V4 = "203.0.113.78"
+TUN_HTTP_V6 = "2001:db8::78"
+
+
+def ip_command():
+    # Alpine keeps iproute2 in /sbin. Some callers use sudo, so ignore
+    # the invoking user's search path on every distribution.
+    binary = shutil.which("ip", path="/usr/sbin:/sbin:/usr/bin:/bin")
+    if not binary:
+        raise FileNotFoundError("Install iproute2 in the dedicated Linux test VM")
+    return binary
+
+
+def run(command, success=True, timeout=480, env=None):
     result = subprocess.run([str(x) for x in command], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=timeout, env=env)
     if success is not None and (result.returncode == 0) != success:
@@ -35,7 +52,7 @@ def run(command, success=True, timeout=90, env=None):
     return result
 
 
-def wait(predicate, timeout=20):
+def wait(predicate, timeout=180):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = predicate()
@@ -60,12 +77,20 @@ class HTTPFixture(socketserver.StreamRequestHandler):
         while self.rfile.readline() not in (b"\r\n", b"\n", b""):
             pass
         if request.startswith(b"CONNECT "):
-            self.server.connects.append(request.split()[1].decode())
+            authority = request.split()[1]
+            # Background HTTPS probes also traverse TUN. Do not count them
+            # as HTTP traffic or try to read a TLS handshake as HTTP headers.
+            if authority.endswith(b":443"):
+                self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
             self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             self.wfile.flush()
-            request = self.rfile.readline()
+            request = self.rfile.readline().split()
+            if len(request) != 3 or request[0] != b"GET":
+                return
             while self.rfile.readline() not in (b"\r\n", b"\n", b""):
                 pass
+            self.server.connects.append((authority.decode(), request[1].decode()))
         body = b"lazyclash-scope-fixture\n"
         self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: " +
                          str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
@@ -82,7 +107,9 @@ class DNSFixture(socketserver.DatagramRequestHandler):
         question = query[12:offset + 5]
         self.server.queries += 1
         response = query[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + question
-        response += b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + socket.inet_aton("203.0.113.77")
+        qtype = int.from_bytes(question[-4:-2], "big")
+        address = socket.inet_pton(socket.AF_INET6, "2001:db8::77") if qtype == 28 else socket.inet_aton("203.0.113.77")
+        response += struct.pack("!HHHIH", 0xc00c, qtype, 1, 60, len(address)) + address
         self.wfile.write(response)
 
 
@@ -228,13 +255,16 @@ class Instance:
         present = run(["sudo", "-n", "test", "-f", self.unit], success=None).returncode == 0
         if present:
             unit = run(["sudo", "-n", "cat", self.unit]).stdout.decode()
-            assert str(self.home / "installation/mihomo") in unit, "Dedicated unit ownership changed"
-            self.ctl("stop", self.name)
-            self.ctl("disable", self.name)
-            if not self.root and self.status()["Capabilities"]["tun_authorized"]:
-                self.use_case("tun", "off")
-                self.use_case("tun", "revoke")
+            assert str(self.home / "installation/runtime") in unit, "Dedicated unit ownership changed"
+            authorized = not self.root and protected_core().exists()
+            # The uninstall transaction must stop even an active TUN and retire
+            # the privileged image, with no preceding standalone revocation.
             self.cli("core", "uninstall", "--yes")
+            if not self.root:
+                assert not protected_core().exists(), "Authorized image survived uninstall"
+                if authorized:
+                    slot = Path("/var/lib/lazyclash/owners") / str(os.getuid())
+                    assert not slot.exists(), "Revoked account kept a writable TUN ownership slot"
         assert self.ctl("show", self.name, "--property=LoadState", "--value").stdout.strip() == b"not-found"
         if self.root:
             run(["sudo", "-n", "rm", "-rf", "--", self.home])
@@ -246,42 +276,110 @@ class Instance:
         self.owned = False
 
 
+def protected_core():
+    return Path("/var/lib/lazyclash/cores") / str(os.getuid()) / "mihomo"
+
+
+def enable_tun(instance, success=True):
+    return instance.use_case("tun", "on", "--scope", "host", "--confirm-host", success=success)
+
+
 def check_foreign_rule(instance):
-    # An empty lookup table is already in use if another policy points to it.
-    digest = hashlib.sha256(instance.name.encode()).digest()
-    table = 100000 + int.from_bytes(digest[:4], "big") % 1000000
-    ip = ["sudo", "-n", "/usr/sbin/ip", "-4", "rule"]
-    existing = json.loads(run(["/usr/sbin/ip", "-j", "-N", "-4", "rule", "show"]).stdout)
+    # Reserve a priority in this fixture's native rule range. Never delete a
+    # rule that was already present at preflight.
+    ip = ["sudo", "-n", ip_command(), "-4", "rule"]
+    existing = json.loads(run([ip_command(), "-j", "-N", "-4", "rule", "show"]).stdout)
     assert not any(rule.get("priority") == 9000 for rule in existing)
-    selector = ["priority", "9000", "to", "192.0.2.72/32", "lookup", str(table)]
+    selector = ["priority", "9000", "to", "192.0.2.72/32", "lookup", "2022"]
     before = instance.process()
     run([*ip, "add", *selector])
     try:
-        conflict = instance.use_case("tun", "on", "--scope", "host", "--confirm-host", success=False)
-        assert b"TUN conflict" in conflict.stderr and str(table).encode() in conflict.stderr
+        conflict = enable_tun(instance, success=False)
+        assert b"9000" in conflict.stderr
         assert instance.process() == before and not instance.status()["TUN"]
     finally:
         run([*ip, "delete", *selector])
 
 
-def assert_tun_released(instance):
-    digest = hashlib.sha256(instance.name.encode()).digest()
-    device = "lc" + digest[:6].hex()
-    table = 100000 + int.from_bytes(digest[:4], "big") % 1000000
-    first = 10000 + (int.from_bytes(digest[4:8], "big") % 1000) * 11
-    links = json.loads(run(["/usr/sbin/ip", "-j", "link", "show"]).stdout)
-    assert not any(link["ifname"] == device for link in links), "Owned TUN interface survived stop"
-    for family in ("-4", "-6"):
-        rules = json.loads(run(["/usr/sbin/ip", "-j", family, "rule", "show"]).stdout)
-        assert not any(first <= rule.get("priority", -1) <= first + 10 for rule in rules), "Owned TUN rule survived stop"
-        routes = json.loads(run(["/usr/sbin/ip", "-j", family, "route", "show", "table", "all"]).stdout)
-        assert not any(str(route.get("table", "")) == str(table) for route in routes), "Owned TUN route survived stop"
-    if run(["sudo", "-n", "test", "-d", "/run/lazyclash"], success=None).returncode:
+def check_network_namespace(user):
+    # The same login can reach its systemd bus and filesystem Unix sockets
+    # across network namespaces. It must never close the original listener
+    # while holding an unrelated namespace's operation lock.
+    private = ["sudo", "-n", "unshare", "--net", "--"]
+    if run([*private, "true"], success=None).returncode:
+        print("Separate network namespace unavailable in this VM", flush=True)
         return
-    claim_paths = run(["sudo", "-n", "find", "/run/lazyclash", "-maxdepth", "1", "-name", "netns-*.json", "-type", "f"]).stdout.decode().splitlines()
-    for path in claim_paths:
-        claim = json.loads(run(["sudo", "-n", "cat", path]).stdout)
-        assert claim.get("Service") != instance.name, "Owned TUN claim survived stop"
+    before = user.status()
+    assert before["TUNActual"] and not user.root
+    uid = os.getuid()
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    command = [*private, "sudo", "-n", "-u", f"#{uid}", "env",
+               f"HOME={Path.home()}", f"XDG_RUNTIME_DIR={runtime}",
+               f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus"]
+    rejected = run([*command, *user.fixture, "tun", "off"], success=False)
+    assert b"network namespace" in rejected.stderr, "Expected a namespace refusal before changing TUN"
+    after = user.status()
+    assert after["TUNActual"] and after["Generation"] == before["Generation"]
+    assert after["TUNOwner"] == before["TUNOwner"]
+    print("A different network namespace could not disable the authorized user service's TUN", flush=True)
+
+
+def check_live_tun_observation(instance):
+    before = instance.status()
+    assert before["TUNActual"]
+    owner = before["TUNOwner"]
+    device, index = owner["device"], owner["index"]
+    ip = ["sudo", "-n", ip_command()]
+
+    def verify_fault():
+        status = instance.status()
+        assert status["TUN"] and status["TUNActual"] is None and status["TUNNetworkError"]
+        assert status["Service"]["PID"] == owner["pid"] and status["TUNOwner"] == owner
+
+    # Change only the fixture's own interface. Recheck the kernel identity
+    # before restoring it, even if status failed during the observation.
+    assert socket.if_nametoindex(device) == index
+    mtu = int((Path("/sys/class/net") / device / "mtu").read_text())
+    assert mtu == 1450
+    run([*ip, "link", "set", "dev", device, "mtu", "1400"])
+    try:
+        verify_fault()
+    finally:
+        assert socket.if_nametoindex(device) == index
+        run([*ip, "link", "set", "dev", device, "mtu", str(mtu)])
+    assert instance.status()["TUNActual"]
+
+    # Extra lookups referencing this table invalidate the activation
+    # snapshot even when the original default routes still exist.
+    rules = json.loads(run([*ip, "-j", "-N", "-4", "rule", "show"]).stdout)
+    assert not any(rule.get("priority") == 8997 for rule in rules)
+    selector = ["priority", "8997", "to", "192.0.2.72/32", "lookup", str(owner["table"])]
+    run([*ip, "-4", "rule", "add", *selector])
+    try:
+        verify_fault()
+        instance.use_case("tun", "off", success=False)
+        verify_fault()
+    finally:
+        run([*ip, "-4", "rule", "delete", *selector])
+    assert instance.status()["TUNActual"] and instance.process()[0] == owner["pid"]
+    print("Live MTU and policy drift detected, foreign lookup preserved and same core healthy after restoration", flush=True)
+
+
+def assert_policy_released(family):
+    rules = json.loads(run([ip_command(), "-j", family, "rule", "show"]).stdout)
+    assert not any(9000 <= rule.get("priority", -1) <= 9010 or
+                   str(rule.get("table", "")) == "2022" for rule in rules), "TUN rule survived stop"
+    routes = json.loads(run([ip_command(), "-j", family, "route", "show", "table", "all"]).stdout)
+    assert not any(str(route.get("table", "")) == "2022" for route in routes), "TUN route survived stop"
+
+
+def assert_tun_released(instance, device="Meta"):
+    assert not (Path("/sys/class/net") / device).exists(), "TUN interface survived stop"
+    for family in ("-4", "-6"):
+        assert_policy_released(family)
+    uid = 0 if instance.root else os.getuid()
+    namespace = os.stat("/proc/self/ns/net").st_ino
+    assert not (Path("/var/lib/lazyclash/owners") / str(uid) / f"net-{namespace}.json").exists()
 
 
 def assert_subscription_generations(instance):
@@ -329,27 +427,40 @@ def replace_private_bytes(path, content):
 
 
 def open_tun_confirmation(terminal, user=False, chinese=False):
+    title = "授权虚拟网卡" if chinese else "Authorize TUN"
+    label = "虚拟网卡" if chinese else "Host TUN"
+
+    def toggle():
+        return (terminal.screen.setting_control(label, "██░░") or
+                terminal.screen.setting_control(label, "\ue0b6\ue0b4 \ue0b4"))
+
     for _ in range(18):
         terminal.settle()
-        if "Enter Review enabling TUN" in terminal.screen.text():
-            terminal.key(b"\r")
+        if toggle() or "Enter Review enabling TUN" in terminal.screen.text():
             break
-        label = "虚拟网卡" if chinese else ("TUN Mode" if user else "Host TUN")
-        point = (terminal.screen.setting_control(label, "██░░") or
-                 terminal.screen.setting_control(label, "\ue0b6\ue0b4 \ue0b4"))
-        if point is not None:
-            x, y = point
-            terminal.key(f"\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m".encode())
-            break
-        terminal.key(b"\x1b[<65;60;12M")
+        terminal.mouse_event(65, 59, 11)
     else:
         raise AssertionError("Overview did not reveal the TUN action\n"+terminal.screen.text())
-    if chinese:
-        terminal.wait("为当前用户启用虚拟网卡？" if user else "为整台主机启用虚拟网卡？")
-        terminal.wait("sudo" if user else "其他用户和服务")
-        return
-    terminal.wait("Enable TUN Mode for the current user?" if user else "Enable TUN for this host?")
-    terminal.wait("sudo" if user else "other users and services")
+
+    # A status refresh can move the switch after cancelling a previous
+    # dialog. Re-read its position in the latest frame. Only repeat a
+    # click on a visible off switch, never Enter or a confirmation.
+    for attempt in range(3):
+        if title in terminal.screen.text():
+            break
+        point = toggle()
+        if point:
+            terminal.click(*point)
+        elif not attempt and "Enter Review enabling TUN" in terminal.screen.text():
+            terminal.key(b"\r")
+        try:
+            terminal.wait(title, timeout=20)
+            break
+        except AssertionError:
+            if terminal.closed or attempt == 2 or not toggle():
+                raise
+            terminal.settle()
+    terminal.wait("sudo" if user else "CAP_NET_ADMIN")
 
 
 def check_chinese_tun_confirmation(instance, terminal_class, work):
@@ -359,13 +470,12 @@ def check_chinese_tun_confirmation(instance, terminal_class, work):
     terminal = terminal_class([*instance.command[:-1], "zh-Hans"], columns=columns, rows=rows,
                               screen_type=StyledScreen, environment={"NO_COLOR": None, "COLORTERM": "truecolor"})
     try:
-        terminal.wait("概览")
-        terminal.wait("运行中")
+        terminal.wait("概览", timeout=120)
+        terminal.wait("运行中", timeout=120)
         open_tun_confirmation(terminal, user=not instance.root, chinese=True)
         terminal.settle()
         assert "取消" in terminal.screen.text()
-        # The host dialog title also contains the action text.
-        action = "启用虚拟网卡" if instance.root else "授权并启用"
+        action = "授权并开启"
         terminal.wait_until(lambda: action in terminal.screen.text().replace(action + "？", ""),
                             "Missing TUN confirmation button")
         # Save only visible fixture cells, never terminal input or sudo output.
@@ -373,34 +483,94 @@ def check_chinese_tun_confirmation(instance, terminal_class, work):
         path = work / f"pty-{role}-tun-zh-{columns}x{rows}.json"
         path.write_text(json.dumps({"cells": screen.cells, "styles": screen.styles, "columns": columns, "rows": rows}))
         terminal.key(b"\r")
-        terminal.wait_absent("为整台主机启用虚拟网卡？" if instance.root else "为当前用户启用虚拟网卡？")
-        assert not instance.status()["TUN"]
+        terminal.wait_absent("授权虚拟网卡")
         terminal.exit()
     finally:
         terminal.cleanup()
 
 
-def check_tun_dns(dns):
-    previous = dns.queries
-    question = b"\x09scope-tun\x07invalid\x00\x00\x01\x00\x01"
+def tun_dns_query(qtype):
+    # Repeated checks must reach the fixture even when Mihomo cached an earlier reply.
+    label = uuid.uuid4().hex.encode()
+    question = bytes([len(label)]) + label + b"\x07invalid\x00" + struct.pack("!HH", qtype, 1)
     packet = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + question
     with socket.socket(type=socket.SOCK_DGRAM) as client:
         client.settimeout(10)
         client.sendto(packet, ("203.0.113.53", 53))
         response, _ = client.recvfrom(4096)
-    assert response[:2] == packet[:2] and socket.inet_aton("203.0.113.77") in response
+    assert response[:2] == packet[:2] and response[3] & 0x0f == 0
+    return response
+
+
+def check_tun_dns(dns):
+    previous = dns.queries
+    assert socket.inet_aton("203.0.113.77") in tun_dns_query(1)
     assert dns.queries > previous
 
 
-def assert_worker_privileges(uid):
-    unit = "lazyclash-tun@%d.service" % uid
-    pid = int(run(["systemctl", "show", unit, "-p", "MainPID", "--value"]).stdout)
-    assert pid > 1
-    status = run(["sudo", "-n", "cat", f"/proc/{pid}/status"]).stdout.decode()
-    values = dict(line.split(":", 1) for line in status.splitlines() if ":" in line)
-    assert all(int(values[key], 16) == 1 << 12 for key in ("CapBnd", "CapEff", "CapPrm")), "Expected CAP_NET_ADMIN only"
-    assert int(values["CapInh"], 16) == int(values["CapAmb"], 16) == 0
-    assert int(values["NoNewPrivs"]) == 1
+def has_ipv6_route():
+    # Check before the first managed device is created. No DNS or packet I/O.
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as client:
+            client.connect(("2606:4700:4700::1111", 443))
+            return client.getsockname()[0] not in ("::", "::1")
+    except OSError:
+        return False
+
+
+def check_tun_family(instance, fixture, dns, has_ipv6):
+    status = instance.status()
+    assert status["TUN"] and status["TUNActual"], status.get("TUNError")
+    assert status["TUNIPv4Only"] == (not has_ipv6)
+    assert status["Capabilities"]["tun_authorized"]
+    owner = status["TUNOwner"]
+    device = owner["device"]
+    assert owner["phase"] == "active" and owner["pid"] == status["Service"]["PID"]
+    assert owner["uid"] == (0 if instance.root else os.getuid())
+    assert owner["namespace"] == os.readlink("/proc/self/ns/net")
+    assert owner["pid_namespace"] == os.readlink("/proc/self/ns/pid")
+    assert owner["index"] == socket.if_nametoindex(device)
+    assert instance.process()[2] == 1 << 12
+    addresses = json.loads(run([ip_command(), "-j", "addr", "show", "dev", device]).stdout)[0]["addr_info"]
+    assert any(a["family"] == "inet" for a in addresses)
+    assert any(a["family"] == "inet6" and a["scope"] == "global" for a in addresses) == has_ipv6
+    if not has_ipv6:
+        assert_policy_released("-6")
+        if run([ip_command(), "-6", "route", "get", TUN_HTTP_V6], success=None).returncode != 0:
+            # A client with an AAAA record but no IPv6 uplink must fall back
+            # to the direct IPv4 destination without forcing curl -4.
+            port = fixture.server_address[1]
+            path = "/dual-" + uuid.uuid4().hex
+            response = run(["curl", "--noproxy", "*", "-fsS", "--max-time", "20",
+                            "--resolve", f"dual.invalid:{port}:[{TUN_HTTP_V6}],127.0.0.1",
+                            f"http://dual.invalid:{port}{path}"])
+            assert response.stdout == b"lazyclash-scope-fixture\n"
+            assert all(target != path for _, target in fixture.connects)
+    # Exercise real HTTP clients under three accounts. The targets belong to
+    # documentation prefixes. Only the local HTTP proxy fixture can answer.
+    for uid, prefix in ((os.getuid(), []), (0, ["sudo", "-n"]), (65534, ["sudo", "-n", "-u", "nobody"])):
+        for addr in (TUN_HTTP_V4, TUN_HTTP_V6):
+            route = run([ip_command(), "-j", "route", "get", addr, "uid", uid], success=None)
+            selected = route.returncode == 0 and json.loads(route.stdout)[0]["dev"] == device
+            if ":" in addr and not has_ipv6:
+                assert not selected
+                continue
+            assert selected, (uid, device, addr)
+            host = f"[{addr}]" if ":" in addr else addr
+            path = "/family-" + uuid.uuid4().hex
+            response = run([*prefix, "curl", "--noproxy", "*", "-fsS", "--max-time", "20", f"http://{host}{path}"])
+            assert response.stdout == b"lazyclash-scope-fixture\n"
+            assert (host + ":80", path) in fixture.connects, (uid, device, addr, "missing CONNECT")
+    check_tun_dns(dns)
+    aaaa = tun_dns_query(28)
+    if status["CoreSettings"]["ipv6"] == "off":
+        # Mihomo suppresses AAAA answers when IPv6 is disabled globally.
+        assert int.from_bytes(aaaa[6:8], "big") == 0
+    else:
+        # An IPv4-only TUN on its own must not suppress DNS replies.
+        assert socket.inet_pton(socket.AF_INET6, "2001:db8::77") in aaaa
+    family = "dual-stack" if has_ipv6 else "IPv4-only"
+    print(f"Native {device} {family} routes, DNS and host-wide HTTP for user, nobody and root passed", flush=True)
 
 
 @contextmanager
@@ -420,70 +590,122 @@ def user_install(work):
         binary.unlink()
 
 
-def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixed):
-    user.use_case("profile", "add", profile, "--name", "user-fixture")
-    profiles = json.loads(user.use_case("profile", "list").stdout)
-    user.use_case("profile", "apply", next(p["id"] for p in profiles if p["name"] == "user-fixture"))
-    before = user.process()
-    unit = user.unit.read_bytes()
-    assert before[1:] == (os.getuid(), 0)
-    helper = Path("/usr/local/libexec/lazyclash-tun")
-    fresh = not helper.exists() and not any(Path(p).exists() for p in ("/usr/bin/lazyclash", "/usr/local/bin/lazyclash"))
-    assert user.status()["Capabilities"].get("tun_needs_install", False) == fresh
-    check_chinese_tun_confirmation(user, terminal_class, work)
-    for columns, rows in ((80, 24), (120, 36)):
-        terminal = terminal_class(user.command)
+def apply_fixture(instance, profile):
+    instance.use_case("profile", "add", profile, "--name", "scope-fixture")
+    profiles = json.loads(instance.use_case("profile", "list").stdout)
+    profile_id = next(p["id"] for p in profiles if p["name"] == "scope-fixture")
+    instance.use_case("profile", "apply", profile_id)
+    return profile_id
+
+
+def wait_tun_grant(instance, terminal):
+    # Both grant scenarios use the native default device and preflight its
+    # absence. A transient notification can be missed when the PTY is redrawn
+    # after sudo. Keep draining it while independently checking the committed
+    # grant and running core, including the verified interface and routes.
+    def committed():
+        if not Path("/sys/class/net/Meta").exists():
+            return False
+        status = instance.status()
+        return (status["Service"]["Active"] and status["TUN"] and status["TUNActual"]
+                and status["Capabilities"]["tun_authorized"])
+
+    with ThreadPoolExecutor(1) as pool:
+        confirmed = pool.submit(wait, committed, timeout=420)
+        terminal.wait_until(confirmed.done, "First TUN authorization did not finish", timeout=480)
+        assert confirmed.result()
+    terminal.wait("Overview", timeout=120)
+    terminal.wait_absent("Waiting for system authorization", timeout=120)
+
+
+def grant_in_tui(instance, terminal_class, work):
+    before = instance.process()
+    assert before[1] > 0 and before[2] == 0
+    original = instance.status()
+    assert original["Generation"] and not original["TUN"] and not original["Capabilities"]["tun_authorized"]
+    role = "root" if instance.root else "user"
+
+    def confirm_cancellation():
+        status = instance.status()
+        assert not status["TUN"] and not status["Capabilities"]["tun_authorized"]
+        assert status["Generation"] == original["Generation"] and instance.process() == before
+
+    print(f"Reviewing {role} authorization through the Chinese and English TUI", flush=True)
+    check_chinese_tun_confirmation(instance, terminal_class, work)
+    confirm_cancellation()
+    # Finish each PTY before making blocking status queries. Otherwise a
+    # slow manager can fill its unread output and leave us clicking on a
+    # stale frame. Open a new session to verify cancellation persisted.
+    for columns, rows, approve in ((80, 24, False), (120, 36, False), (120, 36, True)):
+        terminal = terminal_class(instance.command, columns=columns, rows=rows)
         try:
-            terminal.wait("Overview")
-            terminal.wait_absent("Loading state")
-            terminal.resize(columns, rows)
-            terminal.settle()
-            open_tun_confirmation(terminal, user=True)
-            assert ("Install, authorize and enable" in terminal.screen.text()) == fresh
-            (work / ("pty-user-tun-%dx%d.txt" % (columns, rows))).write_text(terminal.screen.text())
-            if columns == 80:
-                terminal.key(b"\r")
-                terminal.wait_absent("Enable TUN Mode for the current user?")
-                assert not user.status()["Capabilities"]["tun_authorized"]
-                if fresh:
-                    assert not helper.exists(), "Cancel installed a system helper"
-            else:
+            terminal.wait("Overview", timeout=120)
+            terminal.wait("Running", timeout=120)
+            open_tun_confirmation(terminal, user=not instance.root)
+            terminal.wait("Authorize and enable")
+            if approve:
                 terminal.key(b"\t\r")
-                wait(lambda: user.status()["TUNActual"])
+                wait_tun_grant(instance, terminal)
+            else:
+                (work / f"pty-{role}-tun-{columns}x{rows}.txt").write_text(terminal.screen.text())
+                terminal.key(b"\r")
+                terminal.wait_absent("Authorize TUN")
             terminal.exit()
         finally:
             terminal.cleanup()
-    capabilities = user.status()["Capabilities"]
-    assert capabilities["tun_authorized"] and not capabilities.get("tun_needs_install")
-    if fresh:
-        assert not helper.is_symlink() and helper.stat().st_uid == 0 and helper.stat().st_mode & 0o7777 == 0o755
-        assert helper.read_bytes() == (work / "lazyclash").read_bytes()
-        assert not list(helper.parent.glob(".lazyclash-bootstrap.*"))
-        print("Home install: cancellation left no helper, first sudo installed and granted the running build", flush=True)
-    assert_worker_privileges(os.getuid())
-    assert user.process() == before and user.unit.read_bytes() == unit
-    dev = "lc" + hashlib.sha256(user.name.encode()).hexdigest()[:12]
-    for addr in ("203.0.113.77", "2001:db8::77"):
-        for uid in (os.getuid(), 0, 65534):
-            route = run(["/usr/sbin/ip", "-j", "route", "get", addr, "uid", uid], success=None)
-            if uid == os.getuid():
-                assert route.returncode == 0 and json.loads(route.stdout)[0]["dev"] == dev
-            else:
-                assert route.returncode != 0 or json.loads(route.stdout)[0]["dev"] != dev
-    conn = http.client.HTTPConnection("203.0.113.77", 80, timeout=10)
-    try:
-        conn.request("GET", "/user-tun")
-        assert conn.getresponse().read() == b"lazyclash-scope-fixture\n"
-        assert "203.0.113.77:80" in fixture.connects
-    finally:
-        conn.close()
-    check_tun_dns(dns)
-    root.use_case("tun", "on", "--scope", "host", "--confirm-host", success=False)
-    assert user.status()["TUNActual"]
-    # Keep a real client, the same HTTP CONNECT tunnel through Mihomo and
-    # the same destination socket open across every hot change.
-    with socket.create_server(("127.0.0.1", 0)) as target, socket.create_connection(("127.0.0.1", mixed), timeout=5) as client:
-        target.settimeout(5)
+        if not approve:
+            confirm_cancellation()
+            print(f"{role} default cancellation at {columns}x{rows} preserved the generation and unprivileged core", flush=True)
+    status = instance.status()
+    assert status["TUN"] and status["TUNActual"] and status["Capabilities"]["tun_authorized"]
+    process = instance.process()
+    assert process[0] != before[0] and process[1:] == (before[1], 1 << 12)
+    unit = run(["sudo", "-n", "cat", instance.unit]).stdout
+    assert b"CAP_NET_RAW" not in unit
+    if instance.root:
+        assert b"AmbientCapabilities=CAP_NET_ADMIN" in unit and b"NoNewPrivileges=true" in unit
+    else:
+        core = protected_core()
+        assert core.stat().st_uid == 0 and str(core).encode() in unit
+        assert not (instance.home / "installation/mihomo").exists()
+        assert run(["sudo", "-n", "getcap", core]).stdout.split()[-1] == b"cap_net_admin=ep"
+        run(["sudo", "-n", "-u", "nobody", "test", "-x", core], success=False)
+    print(f"{role} PTY default cancellation, explicit grant, non-root identity and CAP_NET_ADMIN passed", flush=True)
+
+
+def check_profile_address_family(user, fixture, dns, has_ipv6):
+    from e2e_instance import UnixHTTPConnection
+
+    before = user.process()
+    # An explicit empty list belongs only to this override. Clearing the
+    # override should restore host detection without changing the switch.
+    for data, dual in ((b"tun: {enable: false, inet6-address: []}\n", False), (b"", has_ipv6)):
+        subprocess.run([*user.fixture, "profile", "edit-overrides", ""],
+                       input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       check=True, timeout=480)
+        assert user.process() == before
+        check_tun_family(user, fixture, dns, dual)
+        # A global switch must preserve the applied profile's explicit [].
+        # Once cleared, automatic addressing must survive the same round trip.
+        for value in ("off", "on"):
+            user.use_case("settings", "core", "ipv6", value)
+            status = user.status()
+            assert status["CoreSettings"]["ipv6"] == value and user.process() == before
+            with closing(UnixHTTPConnection(status["ControlSocket"])) as conn:
+                conn.request("GET", "/configs")
+                response = conn.getresponse()
+                assert response.status == 200 and json.load(response)["ipv6"] is (value == "on")
+            check_tun_family(user, fixture, dns, dual and value == "on")
+    print("Global IPv6 hot reload preserved the override and restored automatic addressing on the same core", flush=True)
+
+
+def check_hot_switch(user, mixed):
+    from geodata_e2e import established_udp
+
+    before, unit = user.process(), user.unit.read_bytes()
+    # Keep both ordinary proxy transports open through every off/on cycle.
+    with socket.create_server(("127.0.0.1", 0)) as target, socket.create_connection(("127.0.0.1", mixed), timeout=10) as client:
+        target.settimeout(10)
         addr = "127.0.0.1:%d" % target.getsockname()[1]
         client.sendall(f"CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\n".encode())
         response = http.client.HTTPResponse(client, method="CONNECT")
@@ -491,102 +713,80 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
         assert response.status == 200
         client.sendall(b"A")
         dest, _ = target.accept()
-        with dest:
-            dest.settimeout(5)
+        with dest, established_udp(mixed) as check_udp:
+            dest.settimeout(10)
             assert dest.recv(1) == b"A"
-            for _ in range(3):
+            for _ in range(20):
                 user.use_case("tun", "off")
                 assert_tun_released(user)
                 assert user.process() == before
                 client.sendall(b"B")
                 assert dest.recv(1) == b"B"
-                user.use_case("tun", "on", "--scope", "uid", "--confirm-uid")
+                check_udp()
+                enable_tun(user)
                 assert user.process() == before and user.unit.read_bytes() == unit
                 dest.sendall(b"C")
                 assert client.recv(1) == b"C"
+                check_udp()
         response.close()
-    # Simulate loss of just our private guard. The worker must notice this
-    # even if no client requests a status refresh.
-    link = json.loads(run(["/usr/sbin/ip", "-j", "link", "show", "dev", dev]).stdout)[0]
-    alias = link["ifalias"]
-    assert re.fullmatch(r"lazyclash:[a-f0-9]{24}:[a-f0-9]{32}", alias)
-    table = "lc_" + alias.split(":")[-1]
-    guard = json.loads(run(["sudo", "-n", "nft", "-j", "list", "table", "inet", table]).stdout)
-    assert any(item.get("chain", {}).get("name") == "guard_" + alias.split(":")[1] for item in guard["nftables"])
-    run(["sudo", "-n", "nft", "delete", "table", "inet", table])
-    wait(lambda: not Path("/sys/class/net", dev).exists())
-    worker = "lazyclash-tun@%d.service" % os.getuid()
-    wait(lambda: run(["systemctl", "is-active", worker], success=None).stdout.strip() == b"inactive")
-    assert_tun_released(user)
-    assert user.process() == before
-    user.use_case("tun", "off")
-    user.use_case("tun", "on", "--scope", "uid", "--confirm-uid")
-    run(["sudo", "-n", "systemctl", "kill", "--kill-whom=main", "--signal=SIGKILL", worker])
-    wait(lambda: not user.status()["TUNActual"])
-    assert_tun_released(user)
-    user.use_case("tun", "off")
-    user.use_case("tun", "on", "--scope", "uid", "--confirm-uid")
-    assert user.process() == before
-    user.cli("core", "restart")
-    assert user.status()["TUNActual"] and user.process()[0] != before[0]
-    user.use_case("tun", "off")
-    terminal = terminal_class(user.command)
+    print("Twenty native TUN off/on cycles kept the PID, user unit, CONNECT session and SOCKS5 UDP mapping", flush=True)
+
+
+def check_handoff(user, root, other):
+    # Both are authorized and running. Starting an inactive third instance
+    # with a saved true policy cannot steal the current listener.
+    before = user.process(), root.process()
+    enable_tun(user, success=False)
+    other.use_case("tun", "grant")
+    other.cli("core", "start")
+    dormant = other.status()
+    assert dormant["TUN"] and not dormant["TUNActual"] and dormant["Service"]["Active"]
+    assert dormant["TUNOccupied"] and dormant["TUNOwner"]["pid"] == before[1][0]
+    other.use_case("tun", "off")
+    root.use_case("tun", "off")
+    with ThreadPoolExecutor(2) as pool:
+        attempts = list(pool.map(lambda instance: enable_tun(instance, success=None), (user, root)))
+    assert sum(a.returncode == 0 for a in attempts) == 1
+    winner, loser = (user, root) if attempts[0].returncode == 0 else (root, user)
+    assert winner.status()["TUNActual"] and not loser.status()["TUNActual"]
+    winner.use_case("tun", "off")
+    assert_tun_released(winner)
+    enable_tun(loser)
+    assert loser.status()["TUNActual"]
+    loser.use_case("tun", "off")
+    assert (user.process(), root.process()) == before
+    enable_tun(other)
+    assert other.status()["TUNActual"]
+    other.cli("core", "stop")
+    assert_tun_released(other)
+    other.use_case("tun", "off")
+    print("Concurrent activation, occupied startup and native handoff without restarting either core passed", flush=True)
+
+
+def check_recovery(root, fixture, dns, has_ipv6):
+    enable_tun(root)
+    pid, _, _ = root.process()
+    root.ctl("kill", "--kill-who=main", "--signal=SIGKILL", root.name)
+    wait(lambda: int(root.ctl("show", root.name, "--property=MainPID", "--value").stdout) not in (0, pid))
+    wait(lambda: root.status()["TUNActual"])
+    check_tun_family(root, fixture, dns, has_ipv6)
+    print("Verified system policy cleanup and cold activation after SIGKILL", flush=True)
+    config_path = root.home / "installation/current/config.yaml"
+    original_config = run(["sudo", "-n", "cat", config_path]).stdout
     try:
-        terminal.wait("Overview")
-        terminal.wait_absent("Loading state")
-        terminal.resize(160, 45)
-        terminal.key(b"7")
-        terminal.wait("Proxy Settings")
-        terminal.wait("TUN Mode")
-        terminal.settle()
-        terminal.click_settings_gear("TUN Mode")
-        terminal.wait("Authorized")
-        terminal.click_text("Revoke access")
-        terminal.wait("Revoke TUN access for the current user?")
-        terminal.key(b"\t\r")
-        # The system grant disappears before sudo finishes. Wait for the
-        # application to regain its terminal and confirm the new state.
-        terminal.wait("TUN access revoked for the current user")
-        assert not user.status()["Capabilities"]["tun_authorized"]
-        terminal.exit()
+        replace_private_bytes(config_path, original_config + b"\ninvalid: [\n")
+        root.cli("core", "stop", success=False)
+        assert int(root.ctl("show", root.name, "--property=MainPID", "--value").stdout) == 0
+        assert_tun_released(root)
     finally:
-        terminal.cleanup()
-    assert not user.status()["Capabilities"]["tun_authorized"]
-    assert not user.status()["Capabilities"].get("tun_needs_install")
-    assert_tun_released(user)
-    print("User TUN: terminal authorization, dual-stack UID routing, persistent CONNECT, firewall loss, crash cleanup and revocation passed", flush=True)
-
-
-def root_tun_ui_smoke(root, terminal_class, work):
-    check_chinese_tun_confirmation(root, terminal_class, work)
-    for columns, rows in ((120, 36), (80, 24)):
-        terminal = terminal_class(root.command)
-        try:
-            terminal.wait("Overview")
-            terminal.wait_absent("Loading state")
-            terminal.resize(columns, rows)
-            terminal.settle()
-            terminal.wait("Overview")
-            open_tun_confirmation(terminal)
-            (work / ("pty-root-tun-%dx%d.txt" % (columns, rows))).write_text(terminal.screen.text())
-            terminal.key(b"\r")
-            terminal.wait_absent("Enable TUN for this host?")
-            assert not root.status()["TUN"], "Default Enter enabled TUN instead of cancelling"
-            assert_tun_released(root)
-            print("Root TUI host-scope confirmation %dx%d: readable, defaults Cancel, no network changes" % (columns, rows), flush=True)
-            if columns == 120:
-                open_tun_confirmation(terminal)
-                terminal.key(b"\t\r")
-                wait(lambda: root.status()["TUNActual"])
-                assert root.status()["TUN"]
-                print("Root TUI explicit confirmation enabled actual TUN", flush=True)
-            terminal.exit()
-        finally:
-            terminal.cleanup()
-            if root.status()["TUN"]:
-                root.use_case("tun", "off")
-                assert_tun_released(root)
-                print("Disabled TUN after PTY confirmation and released all owned network resources", flush=True)
+        replace_private_bytes(config_path, original_config)
+    assert not root.status()["Service"]["Active"]
+    root.use_case("tun", "off")
+    root.cli("core", "start")
+    assert root.process()[2] == 1 << 12
+    root.use_case("tun", "revoke")
+    assert root.process()[2] == 0 and not root.status()["Capabilities"]["tun_authorized"]
+    print("Corrupt-config stop, permission retention and explicit system revocation passed", flush=True)
 
 
 def main():
@@ -617,17 +817,18 @@ def run_scopes(args, work, binary):
     environment = OrbStackServiceDefaults(token)
     foreign_tun = "lcf" + token[:10]
     foreign_owned = False
-    fixture = socketserver.ThreadingTCPServer(("0.0.0.0", 0), HTTPFixture)
+    fixture = socketserver.ThreadingTCPServer(("127.0.0.1", 0), HTTPFixture)
     fixture.daemon_threads = True
     fixture.connects = []
-    dns = socketserver.ThreadingUDPServer(("0.0.0.0", 0), DNSFixture)
+    dns = socketserver.ThreadingUDPServer(("127.0.0.1", 0), DNSFixture)
     dns.daemon_threads = True
     dns.queries = 0
     for server in (fixture, dns):
         threading.Thread(target=server.serve_forever, daemon=True).start()
-    address = json.loads(run(["/usr/sbin/ip", "-j", "-4", "addr", "show", "dev", "eth0"]).stdout)[0]["addr_info"][0]["local"]
-    ipv6_links = json.loads(run(["/usr/sbin/ip", "-j", "-6", "addr", "show", "scope", "global"]).stdout)
-    has_ipv6 = any(link.get("addr_info") for link in ipv6_links)
+    # A loopback fixture neither uses an external server nor assumes a
+    # particular VM interface name. Native TUN must preserve this route.
+    address = "127.0.0.1"
+    has_ipv6 = has_ipv6_route()
     failure = None
     try:
         environment.suspend()
@@ -637,8 +838,11 @@ def run_scopes(args, work, binary):
             # This scenario never needs a host TUN or the default system instance.
             verify_geodata((user, other), work, run, wait)
             return
-        links = json.loads(run(["/usr/sbin/ip", "-j", "-d", "link", "show"]).stdout)
+        links = json.loads(run([ip_command(), "-j", "-d", "link", "show"]).stdout)
         assert not any(link.get("linkinfo", {}).get("info_kind") == "tun" for link in links), "Dedicated VM already has a TUN owner; no existing service was stopped"
+        for family in ("-4", "-6"):
+            assert_policy_released(family)
+        assert not protected_core().exists(), "Use a disposable account without an existing TUN grant"
         print("Packaged executable: root/system and ordinary-user/user installation", flush=True)
         (work / "resources-started").touch()
         for instance in (user, root, other):
@@ -658,10 +862,9 @@ def run_scopes(args, work, binary):
         assert user.status()["Capabilities"]["scope"] == "user"
         assert root.status()["Capabilities"]["scope"] == "system"
         assert user.status()["Capabilities"]["tun"]["supported"]
-        assert user.status()["Capabilities"]["tun_scope"] == "uid"
+        assert user.status()["Capabilities"]["tun_scope"] == "host"
         assert root.status()["Capabilities"]["tun_scope"] == "host"
         assert not user.status()["Capabilities"]["tun_authorized"]
-        user.use_case("tun", "on", "--scope", "uid", "--confirm-uid", success=False)
         user.use_case("tun", "on", "--scope", "host", "--confirm-host", success=False)
         # Occupied ports must be rejected without stopping the existing owner.
         root.use_case("settings", "ports", "--mixed-port", str(user_mixed), success=False)
@@ -698,12 +901,11 @@ def run_scopes(args, work, binary):
         print("sudo selects the root system instance without copying or adopting user state", flush=True)
         # Root TUI must be reachable with the same packaged executable.
         import pty_driver as module
-        terminal = module.Terminal(root.command)
+        terminal = module.Terminal(root.command, columns=120, rows=36)
         try:
-            terminal.wait("Overview")
-            terminal.resize(120, 36)
+            terminal.wait("Overview", timeout=120)
             terminal.settle()
-            terminal.wait("System Service")
+            terminal.wait("System Service", timeout=90)
             terminal.wait("systemd")
             terminal.key(b"1")  # Enter Overview card browsing.
             terminal.key(b"\x1b[F")  # Reveal the live traffic card.
@@ -717,93 +919,64 @@ def run_scopes(args, work, binary):
             print("All packaged proxy-scope scenarios passed", flush=True)
             return
         if args.ui_tun_only:
-            root_tun_ui_smoke(root, module.Terminal, work)
+            grant_in_tui(root, module.Terminal, work)
+            root.use_case("tun", "off")
+            assert_tun_released(root)
             print("All packaged root TUI TUN scenarios passed", flush=True)
             return
         profile = work / "fixture.yaml"
-        profile.write_text("dns:\n  enable: true\n  enhanced-mode: redir-host\n  nameserver: [udp://%s:%d]\nproxies:\n  - name: fixture\n    type: http\n    server: %s\n    port: %d\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture]\nrules: [\"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve\", \"MATCH,PROXY\"]\n" %
-                           (address, dns.server_address[1], address, fixture.server_address[1]))
-        check_user_tun(user, root, profile, fixture, dns, module.Terminal, work, user_mixed)
-        root.use_case("tun", "on", success=False)
-        run(["sudo", "-n", "/usr/sbin/ip", "tuntap", "add", "dev", foreign_tun, "mode", "tun"])
-        foreign_owned = True
-        conflict = root.use_case("tun", "on", "--scope", "host", "--confirm-host", success=False)
-        assert foreign_tun.encode() in conflict.stderr
-        run(["sudo", "-n", "/usr/sbin/ip", "link", "delete", "dev", foreign_tun])
-        foreign_owned = False
-        check_foreign_rule(root)
-        root.use_case("profile", "add", profile, "--name", "scope-fixture")
-        profiles = json.loads(root.use_case("profile", "list").stdout)
-        profile_id = next(p["id"] for p in profiles if p["name"] == "scope-fixture")
+        profile.write_text(
+            "ipv6: true\n"
+            "tun:\n  enable: true\n  mtu: 1450\n  auto-route: true\n  auto-detect-interface: true\n"
+            "  dns-hijack: [any:53, tcp://any:53]\n"
+            "dns:\n  enable: true\n  ipv6: true\n  enhanced-mode: redir-host\n  nameserver: [udp://%s:%d]\n"
+            "proxies:\n  - name: fixture\n    type: http\n    server: %s\n    port: %d\n"
+            "proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [fixture]\n"
+            'rules: ["IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "MATCH,PROXY"]\n' %
+            (address, dns.server_address[1], address, fixture.server_address[1]))
+        for instance in (user, root):
+            profile_id = apply_fixture(instance, profile)
+            assert not instance.status()["TUN"], "Subscription bypassed the saved switch"
+        grant_in_tui(user, module.Terminal, work)
+        check_tun_family(user, fixture, dns, has_ipv6)
+        check_network_namespace(user)
+        check_live_tun_observation(user)
+        check_profile_address_family(user, fixture, dns, has_ipv6)
+        user.use_case("tun", "off")
+        grant_in_tui(root, module.Terminal, work)
+        check_tun_family(root, fixture, dns, has_ipv6)
+        before = root.process()
         root.use_case("profile", "apply", profile_id)
-        before_pid = root.process()[0]
-        print("Starting explicitly confirmed host TUN in dedicated test VM", flush=True)
-        root.use_case("tun", "on", "--scope", "host", "--confirm-host")
         assert_subscription_generations(root)
-        status = root.status()
-        assert status["TUN"] and status["TUNActual"] and status["Service"]["Active"], {key:status[key] for key in ("TUN","TUNActual","TUNError","Service","ServiceError","APIError")}
-        assert not status.get("TUNError"), status.get("TUNError")
-        assert_worker_privileges(0)
-        pid, uid, caps = root.process()
-        assert pid == before_pid and uid != 0 and caps == 0, (pid, uid, caps)
-        conflict = other.use_case("tun", "on", "--scope", "host", "--confirm-host", success=False)
-        assert b"TUN conflict" in conflict.stderr
-        destinations = [("203.0.113.77", "203.0.113.77:80")]
-        if has_ipv6:
-            destinations.append(("2001:db8::77", "[2001:db8::77]:80"))
-        for host, authority in destinations:
-            connection = http.client.HTTPConnection(host, 80, timeout=10)
-            try:
-                connection.request("GET", "/through-tun")
-                assert connection.getresponse().read() == b"lazyclash-scope-fixture\n"
-                assert authority in fixture.connects
-            finally:
-                connection.close()
-        print("Host TUN HTTP traffic verified over " + ("IPv4 and IPv6" if has_ipv6 else "IPv4"), flush=True)
-        check_tun_dns(dns)
-        print("Host TUN DNS hijack reached the local fixture; competing root instance refused", flush=True)
-        # The same core must keep its TUN session across a profile reload.
-        root.use_case("profile", "apply", profile_id)
-        reapplied = root.status()
-        assert reapplied["TUNActual"], {key:reapplied[key] for key in ("TUN","TUNActual","TUNError","Service","ServiceError","APIError","Mode")}
-        pid, _, _ = root.process()
-        # A killed core must run cleanup before systemd restarts the same unit.
-        run(["sudo", "-n", "kill", "-KILL", str(pid)])
-        replacement = wait(lambda: int(root.ctl("show", root.name, "--property=MainPID", "--value").stdout) not in (0, pid))
-        wait(lambda: root.status()["Service"]["Active"] and root.status()["TUNActual"])
-        assert replacement
-        print("SIGKILL cleanup and automatic TUN restart succeeded", flush=True)
-        config_path = root.home / "installation/current/config.yaml"
-        original_config = run(["sudo", "-n", "cat", config_path]).stdout
-        try:
-            replace_private_bytes(config_path, original_config + b"\ninvalid: [\n")
-            root.cli("core", "stop", success=False)
-            assert int(root.ctl("show", root.name, "--property=MainPID", "--value").stdout) == 0
-            assert_tun_released(root)
-        finally:
-            replace_private_bytes(config_path, original_config)
-        assert not root.status()["Service"]["Active"]
-        print("Corrupt current configuration reports inspection error while Stop still releases TUN resources", flush=True)
+        assert root.status()["TUNActual"] and root.process() == before
+        check_handoff(user, root, other)
+        check_foreign_rule(root)
+        root.use_case("tun", "set", "device=" + foreign_tun)
+        run(["sudo", "-n", ip_command(), "tuntap", "add", "dev", foreign_tun, "mode", "tun"])
+        foreign_owned = True
+        conflict = enable_tun(root, success=False)
+        assert foreign_tun.encode() in conflict.stderr
+        run(["sudo", "-n", ip_command(), "link", "delete", "dev", foreign_tun])
+        foreign_owned = False
+        enable_tun(root)
+        assert root.status()["TUNOwner"]["device"] == foreign_tun
+        root.use_case("tun", "set", "device")
+        assert root.status()["TUNOwner"]["device"] == "Meta"
+        assert root.process() == before
         root.use_case("tun", "off")
-        root.cli("core", "start")
-        _, uid, caps = root.process()
-        assert uid != 0 and caps == 0
-        print("Stop releases ownership and routes; core capabilities stay empty", flush=True)
-        # Clean handoff requires an explicit subsequent administrator action.
-        other.use_case("tun", "on", "--scope", "host", "--confirm-host")
-        other.cli("core", "start")
-        assert other.status()["TUNActual"]
-        other.cli("core", "stop")
-        assert_tun_released(other)
-        other.use_case("tun", "off")
-        print("Explicit TUN handoff to the other root instance succeeded", flush=True)
+        check_recovery(root, fixture, dns, has_ipv6)
+        enable_tun(user)
+        check_hot_switch(user, user_mixed)
+        assert_subscription_generations(user)
+        print("Both authorized scopes kept only the current and previous subscription generations", flush=True)
+        # Cleanup exercises a live authorized user uninstall.
     except BaseException as error:
         failure = error
     finally:
         failures = []
         if foreign_owned:
             try:
-                run(["sudo", "-n", "/usr/sbin/ip", "link", "delete", "dev", foreign_tun])
+                run(["sudo", "-n", ip_command(), "link", "delete", "dev", foreign_tun])
             except BaseException as error:
                 failures.append("dedicated foreign TUN fixture: %s" % error)
         for instance in (other, root, user):

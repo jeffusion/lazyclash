@@ -56,6 +56,7 @@ func SearchControlWidth(controls layout.Block) int {
 }
 
 type ControlState struct {
+	Decorations          *Decorations
 	Icons                Icons
 	PointerFocus         PointerFocus
 	Focus, Hover         string
@@ -66,7 +67,7 @@ type ControlState struct {
 func (s ControlState) KeyboardFocus() string { return s.PointerFocus.Keyboard(s.Focus) }
 
 func (s ControlState) Button(id string) ButtonOptions {
-	return ButtonOptions{Surface: cmp.Or(s.Surface, theme.Background), Focused: s.KeyboardFocus() == id, Hovered: s.Hover == id, Plain: s.Plain, Dim: s.Dim}
+	return ButtonOptions{Decorations: s.Decorations, Surface: cmp.Or(s.Surface, theme.Background), Focused: s.KeyboardFocus() == id, Hovered: s.Hover == id, Plain: s.Plain, Dim: s.Dim}
 }
 
 // InputExit returns the Tab direction or zero for Enter and Escape.
@@ -84,7 +85,7 @@ func InputExit(key tea.KeyPressMsg) (step int, done bool) {
 }
 
 func (s ControlState) SearchField(input textinput.Model, id, clearID string, width int, trailing layout.Block, invalid bool) layout.Block {
-	return Input(input, InputOptions{
+	return Input(input, InputOptions{Decorations: s.Decorations,
 		ID: id, ClearID: clearID, Icons: s.Icons, Surface: cmp.Or(s.Surface, theme.Background), Width: min(MaxInputWidth, max(1, width)),
 		Focused: s.Focus == id, Hovered: s.Hover == id, Invalid: invalid, Disabled: s.Disabled,
 		ClearFocused: s.KeyboardFocus() == clearID, ClearHovered: s.Hover == clearID, Trailing: trailing,

@@ -90,7 +90,10 @@ func TestProxyLatencySpinnerStopsWithIndividualRequestAndIgnoresOldRun(t *testin
 }
 
 func TestProxyLatencyGroupDistinguishesWaitingAndStopsOnCancel(t *testing.T) {
-	m, _ := proxiesModel(t, 160, 40)
+	m, backend := proxiesModel(t, 160, 40)
+	// Keep requests pending until cancellation. A slow renderer can outlast
+	// the PTY backend's timer and correctly show a completed measurement.
+	m.backend = &proxyNodeDelayFixture{proxiesPTYBackend: backend}
 	defer func() { m.proxies.StopTests() }()
 
 	proxy := m.snapshot.Proxies["HK 01"]
@@ -141,7 +144,11 @@ func TestProxyLatencyGroupDistinguishesWaitingAndStopsOnCancel(t *testing.T) {
 		t.Fatal("cancel did not stop group measurements")
 	}
 	m, cmd = update(m, oldTick)
-	if cmd != nil || visibleProxyReading(t, m, queuedID) != widget.IconTest {
+	if cmd != nil || visibleProxyReading(t, m, queuedID) != "" {
 		t.Fatal("formerly active nodes still animated after group cancellation")
+	}
+	m, _ = update(m, tea.MouseMotionMsg{X: queuedHit.X, Y: queuedHit.Y})
+	if visibleProxyReading(t, m, queuedID) != widget.IconTest {
+		t.Fatal("hover did not restore the test icon after group cancellation")
 	}
 }

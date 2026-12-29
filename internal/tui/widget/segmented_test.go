@@ -85,7 +85,7 @@ func TestSegmentedWrapsWholeSegmentsAndKeepsCountReserve(t *testing.T) {
 
 func TestSegmentedCentersLabelAndVisibleCountWithinReservedWidth(t *testing.T) {
 	s := Segmented{
-		Shape: ShapeCapsule, Selected: "active", Focused: "closed", MinCountWidth: 6,
+		Shape: Shape{Capsule: true}, Selected: "active", Focused: "closed", MinCountWidth: 6,
 		Items: []Segment{{ID: "active", Label: "活动中"}, {ID: "closed", Label: "已关闭", Count: "0"}},
 	}
 	for _, tc := range []struct{ width, segment int }{{20, 15}, {30, 15}, {34, 17}} {
@@ -113,7 +113,7 @@ func TestSegmentedCentersLabelAndVisibleCountWithinReservedWidth(t *testing.T) {
 
 func TestSegmentedSizeFitsWholeRailsBeforeAddingPadding(t *testing.T) {
 	s := Segmented{
-		Shape: ShapeCapsule, Selected: "global",
+		Shape: Shape{Capsule: true}, Selected: "global",
 		Items: []Segment{{ID: "rule", Label: "规则"}, {ID: "global", Label: "全局"}, {ID: "direct", Label: "直连"}},
 	}
 	for _, tc := range []struct {
@@ -124,6 +124,10 @@ func TestSegmentedSizeFitsWholeRailsBeforeAddingPadding(t *testing.T) {
 		{SegmentedAuto, 23, 0, 6, 1},
 		{SegmentedAuto, 16, 0, 6, 2},
 		{SegmentedCompact, 120, 0, 6, 1},
+		{SegmentedComfortable, 48, 0, 12, 1},
+		{SegmentedComfortable, 36, 0, 12, 1},
+		{SegmentedComfortable, 36, 1, 10, 1},
+		{SegmentedComfortable, 36, 7, 8, 1},
 		{SegmentedComfortable, 24, 0, 8, 1},
 		{SegmentedComfortable, 20, 0, 6, 1},
 		{SegmentedComfortable, 16, 0, 8, 2},
@@ -155,7 +159,7 @@ func TestSegmentedSizeFitsWholeRailsBeforeAddingPadding(t *testing.T) {
 }
 
 func TestSegmentedComfortKeepsCountAndBackdropStable(t *testing.T) {
-	s := Segmented{Shape: ShapeCapsule, Selected: "a", Items: []Segment{
+	s := Segmented{Shape: Shape{Capsule: true}, Selected: "a", Items: []Segment{
 		{ID: "a", Label: "活动中", Count: "9"}, {ID: "b", Label: "已关闭", Count: "1"},
 	}}
 	for _, count := range []string{"9", "10"} {

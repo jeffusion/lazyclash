@@ -58,6 +58,7 @@ type tooltipState struct {
 	generation   tooltipDelayMsg
 	open         string // Icon ID, for both keyboard and mouse.
 	keyboard     bool
+	detailed     bool // Explicit help can expand an already visible hover or focus hint.
 	lastHoverID  string
 	hoverLeftAt  time.Time
 	pendingFocus *tooltipFocusMsg
@@ -111,7 +112,8 @@ func (t *tooltipState) dismiss() {
 
 // Keyboard navigation can reuse the side of the preceding icon.
 func (t *tooltipState) leaveIcon() {
-	t.open, t.keyboard, t.pointer, t.bounds = "", false, layout.Region{}, layout.Region{}
+	t.open, t.keyboard, t.detailed = "", false, false
+	t.pointer, t.bounds = layout.Region{}, layout.Region{}
 	t.lastHoverID, t.hoverLeftAt = "", time.Time{}
 	t.pendingFocus = nil
 }
@@ -131,7 +133,7 @@ func (t *tooltipState) showFocused(request *tooltipFocusMsg, focus string) bool 
 		return false
 	}
 	t.pendingFocus = nil
-	t.open, t.keyboard = request.id, true
+	t.open, t.keyboard, t.detailed = request.id, true, false
 	return true
 }
 
@@ -169,7 +171,7 @@ func (t *tooltipState) showAfterDelay(id tooltipDelayMsg) bool {
 	if id != t.generation || t.pointer.ID == "" || t.pointer.ID == t.open {
 		return false
 	}
-	t.open, t.keyboard = t.pointer.ID, false
+	t.open, t.keyboard, t.detailed = t.pointer.ID, false, false
 	t.pendingFocus = nil
 	return true
 }
@@ -184,8 +186,6 @@ func (t *tooltipState) key(msg tea.KeyPressMsg, focus string, editing bool) bool
 		if editing {
 			return false
 		}
-		fallthrough
-	case "f1":
 		hit := t.focused(focus)
 		if hit.ID == "" {
 			return false
@@ -193,9 +193,9 @@ func (t *tooltipState) key(msg tea.KeyPressMsg, focus string, editing bool) bool
 		if msg.IsRepeat {
 			return true
 		}
-		if t.open != hit.ID {
+		if t.open != hit.ID || hit.Tooltip.HelpKey != "" && !t.detailed {
 			t.dismiss()
-			t.open, t.keyboard = hit.ID, true
+			t.open, t.keyboard, t.detailed = hit.ID, true, hit.Tooltip.HelpKey != ""
 			return true
 		}
 	default:
@@ -207,7 +207,9 @@ func (t *tooltipState) key(msg tea.KeyPressMsg, focus string, editing bool) bool
 
 func (t *tooltipState) sync(targets []layout.Region, focus, hover string, locale i18n.Localizer) {
 	for _, hit := range targets {
-		if hit.Tooltip.MessageKey != "" {
+		if t.detailed && t.open == hit.ID && hit.Tooltip.HelpKey != "" {
+			hit.Tooltip.Text = locale.T(hit.Tooltip.HelpKey)
+		} else if hit.Tooltip.MessageKey != "" {
 			hit.Tooltip.Text = locale.T(hit.Tooltip.MessageKey)
 		}
 		if hit.Tooltip.Text != "" {
@@ -235,6 +237,6 @@ func (t *tooltipState) sync(targets []layout.Region, focus, hover string, locale
 	}
 	open := tooltipAnchor(t.anchors, t.open)
 	if open.ID == "" || t.keyboard && open.Tooltip.Owner != focus && open.ID != focus || !t.keyboard && open.ID != t.pointer.ID {
-		t.open, t.keyboard, t.bounds = "", false, layout.Region{}
+		t.open, t.keyboard, t.detailed, t.bounds = "", false, false, layout.Region{}
 	}
 }

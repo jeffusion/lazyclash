@@ -7,7 +7,6 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
-	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
@@ -18,7 +17,7 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 	if p.Kind == "tun" {
 		return m.networkTUNDocument(width)
 	}
-	d := modal.Document{Icons: m.icons(), Pointer: m.network.PointerFocus, Locale: m.locale, Width: width, Hover: m.hover, Plain: m.lowColor(), Busy: m.busy}
+	d := modal.Document{Decorations: m.decorations, Icons: m.icons(), Pointer: m.network.PointerFocus, Locale: m.locale, Width: width, Hover: m.hover, Plain: m.lowColor(), Busy: m.busy}
 	if p.Kind == network.DNSQueryID {
 		actions := m.networkEditor().DNSQueryFields(&d)
 		return d, actions, ""
@@ -35,6 +34,10 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 		buttons := m.bypassDocument(&d)
 		return d, buttons, ""
 	}
+	if p.Kind == "terminal" {
+		buttons := m.terminalDocument(&d)
+		return d, buttons, ""
+	}
 	if p.Kind == "system" {
 		buttons := m.systemProxyDocument(&d)
 		return d, buttons, ""
@@ -48,11 +51,11 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 	switch p.Step {
 	case "loading":
 		subtitle = m.tr("ports.loading")
-		d.Line(m.spinner.View() + " " + m.tr("ports.loading_current"))
+		d.Working(m.spinner.View(), m.tr("ports.loading_current"))
 	case "preparing":
 		subtitle = m.tr("ports.checking")
 		d.Label(m.tr("ports.checking_title"))
-		d.Line(m.spinner.View() + " " + m.progressLabel(m.tr("ports.checking_detail")))
+		d.Working(m.spinner.View(), m.progressLabel(m.tr("ports.checking_detail")))
 	case "edit":
 		if p.Core != nil {
 			m.networkEditor().CoreFields(&d)
@@ -68,14 +71,8 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 			if p.Kind == "rules" {
 				buttons = append(buttons, modal.Action{ID: "ports.rulesReset", Label: m.tr("access.rulesReset")})
 			}
-		} else {
-			m.terminalConfigFields(&d)
-			subtitle = ""
-			d.Disabled = func(id string) bool {
-				return id == "ports.save" && !p.Terminal.Changed(p.Current)
-			}
 		}
-		buttons = append(buttons, modal.Action{ID: "ports.save", Label: m.networkEditor().SaveLabel()})
+		buttons = append(buttons, modal.Action{ID: "ports.save", Label: m.tr("profile_settings.save")})
 	case "review":
 		subtitle = m.tr("ports.confirmSave")
 		for _, key := range p.SaveWarnings {
@@ -94,8 +91,6 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 			m.networkEditor().CoreReview(&d)
 		} else if p.EditingAccess() {
 			m.networkEditor().AccessReview(&d)
-		} else if p.Kind == "terminal" {
-			m.terminalReview(&d)
 		}
 		buttons = []modal.Action{{ID: "ports.back", Label: m.tr("ports.back_edit")}, {ID: "ports.apply", Label: m.tr(p.ApplyLabelKey())}}
 	case "applying":
@@ -104,7 +99,7 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 		if p.Cancelling {
 			d.Line(theme.Render(m.tr("ports.restoring"), theme.Warning, modalBackground, false))
 		} else {
-			d.Line(m.spinner.View() + " " + m.progressLabel(m.tr("ports.updating")))
+			d.Working(m.spinner.View(), m.progressLabel(m.tr("ports.updating")))
 		}
 		d.Line(m.tr("ports.cancel_boundary"))
 	case "stale":
@@ -123,8 +118,6 @@ func (m *Model) networkDocument(width int) (modal.Document, []modal.Action, stri
 				d.Line(m.tr("ports.restarted"))
 			case p.Result.HotApplied:
 				d.Line(m.tr("ports.hot_applied"))
-			case p.Kind == "terminal" && p.Terminal.OriginalDefault != p.Terminal.DefaultEnabled:
-				d.Value(m.tr("network.terminalConfig.default"), m.terminalDefaultLabel(p.Terminal.DefaultEnabled))
 			case p.Kind == "control" && p.Result.Changed && p.Result.Settings.ExternalControlPaused:
 				d.Line(m.tr("access.pausedChanges"))
 			case p.Result.Changed:
@@ -163,7 +156,7 @@ func (m *Model) renderNetwork(base string) (string, []layout.Region) {
 	w, h := m.width, m.modalHeight()
 	floating := p.Kind != "" || m.canFloatDocument()
 	if p.Kind != "" {
-		w, h = p.DialogWidth(w, networkview.IntegrationCommand(m.snapshot.TerminalProxy), m.icons()), m.height-2
+		w, h = p.DialogWidth(w, m.icons()), m.height-2
 	} else if floating {
 		w, h = min(78, w-12), h-4
 	}

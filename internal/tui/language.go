@@ -23,12 +23,23 @@ func (m *Model) changeLanguage(language string) tea.Cmd {
 	if language == m.savedLanguage && (language == i18n.Auto || language == m.locale.Language()) {
 		return nil
 	}
+	if m.installFillsScreen() {
+		// Preserve the visible card while recomputing the disabled targets.
+		// Fast local saves otherwise flash the form in the old language.
+		view := m.View()
+		m.setupLanguageFrame = &view
+	}
 	ctx := m.newJob("language", notificationOperation{Key: "language." + language, Context: m.tr("dashboard.language.title")})
 	id, backend, setup := m.id, m.backend, m.page == "overview"
 	m.message = m.tr("language.saving")
+	var tick tea.Cmd = m.spinner.Tick
+	if m.setupLanguageFrame != nil {
+		// The first scheduled tick shows progress if the save is slow.
+		m.spinner, tick = m.spinner.Update(m.spinner.Tick())
+	}
 	return tea.Batch(func() tea.Msg {
 		return languageSavedMsg{id: id, language: language, setup: setup, err: backend.SaveLanguagePreference(ctx, language)}
-	}, m.spinner.Tick)
+	}, tick)
 }
 
 func (m *Model) refreshLocalizedInputs() {

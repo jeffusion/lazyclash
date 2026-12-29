@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,10 +33,10 @@ func TestIconPreviewKeyboardAndMouse(t *testing.T) {
 	directionCleanup(t, &m)
 	before := findTarget(t, m, m.focus)
 	m, _ = update(m, special(tea.KeyEnter))
-	if !m.menu.SelectOpen("settings.iconStyle") || len(m.menu.Items()) != 2 || m.menu.SelectedItem().ID != prefs.IconsBasic {
+	if !m.menu.SelectOpen("settings.iconStyle") || len(m.menu.Items()) != 3 || m.menu.SelectedItem().ID != prefs.IconsAuto {
 		t.Fatalf("wrong icon settings menu: %+v", m.menu.Items())
 	}
-	m, _ = update(m, special(tea.KeyDown), special(tea.KeyEnter))
+	m, _ = update(m, special(tea.KeyDown), special(tea.KeyDown), special(tea.KeyEnter))
 	if m.form != iconPreviewForm || m.busy || m.menu.IsOpen() || m.iconPreviewFocus != "icons.cancel" || m.icons() != widget.BasicIcons {
 		t.Fatalf("selecting Nerd Fonts must only open a preview: %s", ansi.Strip(m.screen))
 	}
@@ -49,7 +50,7 @@ func TestIconPreviewKeyboardAndMouse(t *testing.T) {
 		t.Fatal("default action must close without saving and restore settings focus")
 	}
 	m, _ = clickTarget(t, m, "settings.iconStyle")
-	m, _ = update(m, menuMouse(m.menu, 1, tea.MouseLeft))
+	m, _ = update(m, menuMouse(m.menu, 2, tea.MouseLeft))
 	m, _ = update(m, special(tea.KeyTab))
 	if m.iconPreviewFocus != "icons.confirm" {
 		t.Fatal("tab did not reach confirmation")
@@ -59,7 +60,7 @@ func TestIconPreviewKeyboardAndMouse(t *testing.T) {
 		t.Fatal("Esc saved the preview")
 	}
 	m, _ = clickTarget(t, m, "settings.iconStyle")
-	m, _ = update(m, menuMouse(m.menu, 1, tea.MouseLeft))
+	m, _ = update(m, menuMouse(m.menu, 2, tea.MouseLeft))
 	m, cmd := clickTarget(t, m, "icons.confirm")
 	if cmd == nil || !m.busy || m.form != "" || m.icons() != widget.BasicIcons {
 		t.Fatal("style changed before save completed")
@@ -72,7 +73,7 @@ func TestIconPreviewKeyboardAndMouse(t *testing.T) {
 	if m.menu.SelectedItem().ID != prefs.IconsNerd || !strings.Contains(m.screen, widget.NerdIcons.Glyph(widget.IconCheck)) {
 		t.Fatal("menu lost current style or check")
 	}
-	m, cmd = update(m, menuMouse(m.menu, 0, tea.MouseLeft))
+	m, cmd = update(m, menuMouse(m.menu, 1, tea.MouseLeft))
 	m, _ = update(m, inlineOperationMsg(t, cmd))
 	if b.prefs.IconStyle != prefs.IconsBasic || m.icons() != widget.BasicIcons || m.form != "" || !strings.Contains(m.screen, widget.IconDetail) {
 		t.Fatalf("Basic not restored: pref=%q active=%q form=%q busy=%t menu=%t\n%s", b.prefs.IconStyle, m.iconStyle, m.form, m.busy, m.menu.IsOpen(), ansi.Strip(m.screen))
@@ -136,22 +137,23 @@ func TestIconSaveFailureOrStaleResult(t *testing.T) {
 		t.Fatal("confirm should start saving")
 	}
 	m, _ = update(m, choiceSavedMsg{id: m.id - 1, choice: iconStyleChoice, value: prefs.IconsNerd})
-	if !m.busy || m.iconStyle != prefs.IconsBasic {
+	if !m.busy || m.iconStyle != prefs.IconsAuto {
 		t.Fatal("stale save was applied")
 	}
 	m, _ = update(m, inlineOperationMsg(t, cmd))
-	if m.busy || m.iconStyle != prefs.IconsBasic || m.icons() != widget.BasicIcons || !strings.Contains(m.failure, "disk full") {
+	if m.busy || m.iconStyle != prefs.IconsAuto || m.icons() != widget.BasicIcons || !strings.Contains(m.failure, "disk full") {
 		t.Fatalf("save failed: style=%s busy=%v failure=%q", m.iconStyle, m.busy, m.failure)
 	}
 }
 
 func TestIconPreferenceAndTerminalOverride(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	for _, tc := range []struct{ saved, env, want string }{
-		{"", "", prefs.IconsBasic},
+		{"", "", prefs.IconsAuto},
 		{prefs.IconsNerd, "", prefs.IconsNerd},
 		{prefs.IconsNerd, "basic", prefs.IconsBasic},
 		{prefs.IconsBasic, "nerd", prefs.IconsNerd},
-		{prefs.IconsNerd, "auto", prefs.IconsNerd},
+		{prefs.IconsNerd, "auto", prefs.IconsAuto},
 		{prefs.IconsNerd, "bad", prefs.IconsNerd},
 	} {
 		t.Setenv("LAZYCLASH_ICONS", tc.env)
@@ -159,8 +161,11 @@ func TestIconPreferenceAndTerminalOverride(t *testing.T) {
 		m := ready(b)
 		directionCleanup(t, &m)
 		m, cmd := update(m, tea.EnvMsg{"TERM=xterm-256color", "LAZYCLASH_SWITCH_STYLE=pixel"})
-		if m.currentIconStyle() != tc.want || b.prefs.IconStyle != tc.saved || (m.icons() == widget.NerdIcons) != (tc.want == prefs.IconsNerd) || cmd != nil {
-			t.Errorf("saved=%s override=%s: style=%s, probe=%t", tc.saved, tc.env, m.currentIconStyle(), cmd != nil)
+		// Forcing pixel switches skips glyph discovery but still allows images.
+		queries := startupQueries(cmd)
+		wantQueries := []tea.Msg{tea.RawMsg{Msg: kittyPlacementProbe}, tea.RequestImageSupport()}
+		if m.currentIconStyle() != tc.want || b.prefs.IconStyle != tc.saved || (m.icons() == widget.NerdIcons) != (tc.want == prefs.IconsNerd) || !slices.Equal(queries, wantQueries) {
+			t.Errorf("saved=%s override=%s: style=%s, queries=%v", tc.saved, tc.env, m.currentIconStyle(), queries)
 		}
 	}
 }
@@ -179,10 +184,10 @@ func TestIconBasicOverrideCanBeSaved(t *testing.T) {
 }
 
 func TestIconStyleIndependentOfSwitchGlyphs(t *testing.T) {
-	for _, style := range []string{prefs.IconsBasic, prefs.IconsNerd} {
+	for _, style := range []string{prefs.IconsAuto, prefs.IconsBasic, prefs.IconsNerd} {
 		m := iconSettingsModel(t, &fakeBackend{prefs: prefs.Values{IconStyle: style}})
 		directionCleanup(t, &m)
-		if cmd := m.chooseIconStyle("auto"); cmd != nil || m.busy || m.form != "" {
+		if cmd := m.chooseIconStyle("invalid"); cmd != nil || m.busy || m.form != "" {
 			t.Fatal("invalid icon style was accepted")
 		}
 		m, _ = update(m, tea.EnvMsg{"TERM=xterm-256color", "TERM_PROGRAM=Otty"})

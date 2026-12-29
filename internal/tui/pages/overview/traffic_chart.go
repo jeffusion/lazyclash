@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"iter"
 	"math"
 	"math/bits"
 	"strings"
@@ -62,9 +63,9 @@ func (g trafficChartGeometry) valid(point traffic.Point) bool {
 
 // height is unchanged: the plot uses every Braille dot in its character rows,
 // followed by one existing time-label row. Original remains Bresenham width 1.
-func overviewTrafficChart(o View, width, height int) []string {
+func trafficPlot(o View, width, height int) (TrafficPlot, []string) {
 	if width <= 0 || height <= 0 {
-		return nil
+		return TrafficPlot{}, nil
 	}
 	now := o.TrafficNow
 	if now.IsZero() {
@@ -80,37 +81,58 @@ func overviewTrafficChart(o View, width, height int) []string {
 		scale = makeTrafficChartScale(maximum)
 	}
 	g := newTrafficChartGeometry(width, height, scale, now)
-	return trafficChartRows(o, g, trafficChartOriginalCells(o.TrafficHistory, g))
+	cells := trafficChartOriginalCells(o.TrafficHistory, g)
+	plot := TrafficPlot{geometry: g, history: o.TrafficHistory}
+	return plot, trafficChartRows(o, g, cells)
+}
+
+// Both renderers break at missing observations and time discontinuities.
+// Yield subslices to avoid copying the history on every layout.
+func (g trafficChartGeometry) segments(points []traffic.Point) iter.Seq[[]traffic.Point] {
+	return func(yield func([]traffic.Point) bool) {
+		start := 0
+		for i, p := range points {
+			valid := g.valid(p)
+			if i > start {
+				delta := p.At.Sub(points[i-1].At)
+				if !valid || delta <= 0 || delta > traffic.MaxGap {
+					if !yield(points[start:i]) {
+						return
+					}
+					start = i
+				}
+			}
+			if !valid {
+				start = i + 1
+			}
+		}
+		if start < len(points) {
+			yield(points[start:])
+		}
+	}
 }
 
 func trafficChartOriginalCells(history []traffic.Point, g trafficChartGeometry) []trafficChartCell {
 	cells := make([]trafficChartCell, g.columns*g.height)
-	var previous traffic.Point
-	havePrevious := false
-	for _, point := range history {
-		if !g.valid(point) {
-			havePrevious = false
-			continue
-		}
-		delta := point.At.Sub(previous.At)
-		connected := havePrevious && delta > 0 && delta <= traffic.MaxGap
-		for _, series := range []struct {
-			before, current int64
-			upload          bool
-		}{{previous.Up, point.Up, true}, {previous.Down, point.Down, false}} {
-			x, y := g.position(point.At, float64(series.current))
-			if connected {
-				// Zero is still valid history. Suppress only an all-zero segment; both
-				// nonzero-to-zero and zero-to-nonzero transitions retain their endpoints.
-				if series.before != 0 || series.current != 0 {
+	for segment := range g.segments(history) {
+		for i, point := range segment {
+			previous := segment[max(0, i-1)]
+			for _, series := range []struct {
+				before, current int64
+				upload          bool
+			}{{previous.Up, point.Up, true}, {previous.Down, point.Down, false}} {
+				if series.before == 0 && series.current == 0 {
+					continue
+				}
+				x, y := g.position(point.At, float64(series.current))
+				if i == 0 {
+					trafficChartDot(cells, g.columns, g.height, x, y, series.upload)
+				} else {
 					px, py := g.position(previous.At, float64(series.before))
 					trafficChartStroke(cells, g.columns, g.height, px, py, x, y, series.upload)
 				}
-			} else if series.current != 0 {
-				trafficChartDot(cells, g.columns, g.height, x, y, series.upload)
 			}
 		}
-		previous, havePrevious = point, true
 	}
 	return cells
 }

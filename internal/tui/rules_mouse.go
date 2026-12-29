@@ -33,8 +33,8 @@ func (m *Model) updateRulesMouse(event tea.MouseMsg) bool {
 		if m.sidebarOpen || m.sidebar.viewport.YOffset() != sidebarOffset {
 			m.hover = ""
 		}
-		if m.scroll != scroll || m.hover != hover || m.sidebar.viewport.YOffset() != sidebarOffset {
-			m.renderLayout()
+		if m.wheelFrame == nil && (m.scroll != scroll || m.hover != hover || m.sidebar.viewport.YOffset() != sidebarOffset) {
+			m.renderWheel()
 		}
 		return true
 	}

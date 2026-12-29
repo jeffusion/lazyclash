@@ -162,6 +162,21 @@ class ControlChecks(unittest.TestCase):
                     check()
                 styles[col] = old
 
+    def test_segment_inset_centers_the_selection_inside_a_continuous_track(self):
+        titles = {"a": (4, 1, 1), "b": (13, 1, 1)}
+        cells = [list(line) for line in (" " + "▁" * 16 + " ", "\ue0b6\ue0b6  A  \ue0b4     B   \ue0b4", " " + "▔" * 16 + " ")]
+        styles = [[("rail", "panel", False, 0)] * 18 for _ in cells]
+        styles[1][1:-1] = [("ink", "rail", False, 0)] * 16
+        styles[1][1] = styles[1][7] = ("blue", "rail", False, 0)
+        styles[1][2:7] = [("ink", "blue", x == 4, 0) for x in range(2, 7)]
+        screen = SimpleNamespace(cells=cells, styles=styles)
+        self.assertEqual(pty_checks.segmented_faces(titles, screen=screen), {"a": (0, 1, 9), "b": (9, 1, 9)})
+        terminal = SimpleNamespace(screen=screen)
+        pty_checks.check_segmented_selection(terminal, titles, "a", "truecolor")
+        cells[2][8] = " "
+        with self.assertRaisesRegex(AssertionError, "incomplete track rim"):
+            pty_checks.check_segmented_selection(terminal, titles, "a", "truecolor")
+
 
 class ColorTests(unittest.TestCase):
     def test_queries_resets_and_supported_color_forms(self):

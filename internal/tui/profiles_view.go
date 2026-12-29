@@ -9,12 +9,13 @@ func (m *Model) profileView() profiles.View {
 		focus = m.focus // The live input always shows its cursor.
 	}
 	return profiles.View{
-		Icons: m.icons(),
-		Model: &m.profilesUI, Snapshot: m.snapshot, Locale: m.locale,
+		Decorations: m.decorations,
+		Icons:       m.icons(),
+		Model:       &m.profilesUI, Snapshot: m.snapshot, Locale: m.locale,
 		Focus: focus, Hover: m.hover, Spinner: m.spinner.View(),
 		Height: m.height, ViewportHeight: viewport.Height, BodyWidth: viewport.Width,
 		Ready: m.snapshotReady, NeedsCore: m.profilesNeedCore(), Busy: m.busy, Quitting: m.quitting,
-		Plain: m.lowColor(), Dim: m.dashboardDimmed(), DragAvailable: m.profileDragAvailable(),
+		Plain: m.lowColor(), Dim: m.dimPageControls(), DragAvailable: m.profileDragAvailable(),
 		ImportActive: m.importingProfile(), Initial: m.initialSnapshotState(),
 		Validation: m.profileValidation,
 	}

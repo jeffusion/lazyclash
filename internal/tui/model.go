@@ -6,13 +6,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/download"
@@ -44,6 +42,7 @@ type Model struct {
 	locale                i18n.Localizer
 	languageOverride      string
 	savedLanguage         string
+	setupLanguageFrame    *tea.View
 	startPage             string
 	initialPreferencesErr error
 	editorPreference      string
@@ -68,6 +67,7 @@ type Model struct {
 	textareaDrag          string
 	id                    uint64
 	cancel                context.CancelFunc
+	cancelActionRefresh   context.CancelFunc
 	opCtx                 context.Context
 	validationProgress    func() download.Progress
 	profileChecks         map[string]*profileCheck
@@ -121,11 +121,26 @@ type Model struct {
 	targets          []layout.Region
 	hoverRows        []layout.Region
 	screen           string
+	canvas           *preparedCanvas
+	outputPace       *terminal.OutputPace
+	proxyDirectory   *proxyClickDirectory
+	proxyClick       *proxyClickView
+	proxyScroll      *proxyScrollViews
+	pictures         *terminal.PictureKeys
+	wheelFrame       *wheelFrame
+	openingPaint     openingPaint
 	colorProfile     colorprofile.Profile
 	noColor          bool
-	switchGlyphs     switchGlyphs
-	switchGraphics   switchGraphics
+	capabilities     terminal.Capabilities
+	chartImage       terminal.Raster
+	iconSet          *widget.IconSet
+	marks            *widget.Decorations
+	decorations      *widget.Decorations
+	painted          widget.Painted
+	surfaces         []tea.Image
+	pixelSwitches    bool
 	switchMotion     switchMotion
+	controlMotion    controlMotion
 	statusGeneration uint64
 	statusCancel     context.CancelFunc
 	wizard           core.Model
@@ -153,6 +168,8 @@ func New(ctx context.Context, backend Backend, websites websiteStore, languages 
 	spin := spinner.New(spinner.WithSpinner(spinner.MiniDot))
 	opCtx, cancel := context.WithCancel(ctx)
 	m := Model{ctx: ctx, backend: backend, websites: websites, busy: true, id: 1, cancel: cancel, opCtx: opCtx, job: "refresh", input: input, spinner: spin, width: 80, height: 24, wizard: core.New(), downloads: downloads.New(), proxies: proxies.New()}
+	m.outputPace = &terminal.OutputPace{}
+	m.pictures = &terminal.PictureKeys{}
 	m.probeSpinner = spinner.New(spinner.WithSpinner(spinner.MiniDot))
 	if len(languages) > 0 {
 		m.languageOverride = languages[0]
@@ -175,7 +192,7 @@ func New(ctx context.Context, backend Backend, websites websiteStore, languages 
 	m.savedLanguage = cmp.Or(m.savedLanguage, i18n.Auto)
 	m.locale = i18n.New(i18n.Resolve(m.languageOverride, m.savedLanguage, os.Getenv))
 	m.theme = cmp.Or(saved.Theme, prefs.ThemeDark)
-	m.iconStyle = cmp.Or(saved.IconStyle, prefs.IconsBasic)
+	m.iconStyle = cmp.Or(saved.IconStyle, prefs.IconsAuto)
 	if override := os.Getenv("LAZYCLASH_ICONS"); prefs.ValidIconStyle(override) {
 		m.iconOverride = override
 	}
@@ -218,11 +235,12 @@ func Run(ctx context.Context, backend Backend, websites websiteStore, languages 
 func RunWithResult(ctx context.Context, backend Backend, websites websiteStore, languages ...string) (ExitResult, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	last, err := terminal.NewProgram(New(runCtx, backend, websites, languages...), os.Stdout,
-		tea.WithEnvironment(theme.ColorEnvironment(os.Environ())), tea.WithFilter(filterImageSize),
+	initial := New(runCtx, backend, websites, languages...)
+	last, err := terminal.NewProgram(&initial, os.Stdout,
+		tea.WithEnvironment(theme.ColorEnvironment(os.Environ())),
 		tea.WithFPS(switchImageFPS), tea.WithoutSignalHandler()).Run()
 	cancel()
-	if m, ok := last.(Model); ok {
+	if m, ok := last.(*Model); ok {
 		m.waitForProfileChecks()
 		m.proxies.WaitForTests()
 		if m.profileDialogs.editor.tempDir != "" {
@@ -239,29 +257,9 @@ func (m Model) Init() tea.Cmd {
 	if m.theme == prefs.ThemeAuto {
 		background = tea.RequestBackgroundColor
 	}
-	return tea.Batch(m.snapshotCmd(m.id, m.opCtx, true), background, m.spinner.Tick, func() tea.Msg { <-ctx.Done(); return parentCanceledMsg{} })
-}
-
-// Bubble Tea 2.1.2 probes named terminals and Windows Terminal over SSH, but
-// skips generic TERM values such as xterm-256color. Query the remote PTY once
-// at startup so Bubble Tea can enable synchronized output on a positive reply.
-func querySSHSynchronizedOutput(env tea.EnvMsg) tea.Cmd {
-	if env.Getenv("SSH_TTY") == "" {
-		return nil
-	}
-	termType := env.Getenv("TERM")
-	if termType == "" || termType == "dumb" {
-		return nil
-	}
-	if _, ok := env.LookupEnv("WT_SESSION"); ok {
-		return nil
-	}
-	for _, name := range []string{"ghostty", "wezterm", "alacritty", "kitty", "rio"} {
-		if strings.Contains(termType, name) {
-			return nil
-		}
-	}
-	return tea.Raw(ansi.RequestModeSynchronizedOutput)
+	// Initial loading is static on every page. Foreground operations
+	// start their own spinners when there is progress to display.
+	return tea.Batch(m.snapshotCmd(m.id, m.opCtx, true), background, func() tea.Msg { <-ctx.Done(); return parentCanceledMsg{} })
 }
 
 func (m *Model) probeSpinnerVisible() bool {

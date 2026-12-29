@@ -28,9 +28,11 @@ type notificationOperation struct {
 	Key, Page, Context string
 	Dialog             bool
 	Inline             bool
-	profileImport      bool // Progress belongs to the import button and saved card.
+	pendingKey         string // Optional directional state for a two-way control.
+	profileImport      bool   // Progress belongs to the import button and saved card.
 	profileID          string
 	standaloneFailure  bool
+	nodeReadback       <-chan struct{} // Closed after the authenticated write, before the dashboard recheck.
 }
 
 type notificationSource struct {
@@ -60,7 +62,16 @@ type notificationState struct {
 }
 
 func (m *Model) notificationSource() notificationSource {
-	return notificationSource{m.id, m.notification.operation.ID, m.progressLabel(m.message), m.failure, m.busy, m.messageTransient, m.messageInformational}
+	op := m.notification.operation
+	label := m.progressLabel(m.message)
+	if op.nodeReadback != nil && m.busy && m.opCtx != nil && m.opCtx.Err() == nil {
+		select {
+		case <-op.nodeReadback:
+			label = m.tr("proxies.checking_selection")
+		default:
+		}
+	}
+	return notificationSource{m.id, op.ID, label, m.failure, m.busy, m.messageTransient, m.messageInformational}
 }
 
 func (m *Model) feedbackDialogOpen() bool {
@@ -108,6 +119,12 @@ func (m *Model) syncNotification() {
 		return
 	}
 	n.source = source
+	// A network save can return to review without writing anything. The
+	// dialog owns progress, so keep a previous issue until a final result
+	// can replace it, even if the user goes back and edits several times.
+	if source.busy && m.job == "ports-apply" && m.network.Open {
+		return
+	}
 	if op.profileImport {
 		// The button and card own progress. Only publish the final result,
 		// including when another dialog is covering the subscriptions page.
@@ -287,6 +304,9 @@ func (m *Model) notificationAction(action string) bool {
 				return true
 			}
 			if prefix == "notification.close." || prefix == "notification.panel.dismiss." {
+				if h := m.proxyScroll; h != nil && id != 0 && h.noticeID == id && h.awaitingRetry() {
+					m.proxyScroll = nil
+				}
 				m.dismissNotificationID(id)
 			} else if m.hasNotificationControl(action) {
 				m.openNotifications(id)

@@ -52,7 +52,7 @@ func (w *Workspace) matches() matches {
 		r.count = r.total
 		return r
 	}
-	match, err := w.Editor.ruleSearch.Matcher(query)
+	match, err := configsearch.Matcher(query, w.Editor.ruleSearch)
 	if err != nil {
 		r.err = err
 		return r
@@ -67,7 +67,7 @@ func (w *Workspace) matches() matches {
 			kind, _ := node.Fields["type"].(string)
 			row.Kind, row.Value = layout.Clean(kind), layout.Clean(node.Name)
 		}
-		if row.Matches(match) {
+		if match(row) {
 			r.rows = append(r.rows, i)
 		}
 	}

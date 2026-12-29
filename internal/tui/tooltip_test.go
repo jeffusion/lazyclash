@@ -17,11 +17,22 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
+func hoverFieldHelp(t *testing.T, m Model, field string) Model {
+	t.Helper()
+	icon := findTarget(t, m, layout.TooltipPrefix+field)
+	m, _ = update(m, tea.MouseMotionMsg{X: icon.X, Y: icon.Y})
+	m, _ = update(m, m.tooltip.generation)
+	if m.tooltip.open != icon.ID || m.tooltip.bounds.W == 0 || m.tooltip.keyboard {
+		t.Fatalf("missing hover help for %s", field)
+	}
+	return m
+}
+
 func TestTooltipLabelUsesRenderedCells(t *testing.T) {
 	tip := layout.Tooltip{Owner: "toggle", Text: "Help"}
 	for _, width := range []int{40, 8, 3} {
 		for _, hover := range []string{"", tip.ID()} {
-			block := widget.BasicIcons.TooltipLabel(tip, "\x1b[1m内核 e\u0301 👩‍💻\x1b[m", theme.Panel, width, hover, false, true)
+			block := widget.ControlState{Icons: widget.BasicIcons, Surface: theme.Panel, Hover: hover}.TooltipLabel(tip, "\x1b[1m内核 e\u0301 👩‍💻\x1b[m", width, true)
 			icon := block.Targets[0]
 			line := block.Lines[icon.Y]
 			if icon.Tooltip != tip || ansi.Strip(ansi.Cut(line, icon.X, icon.X+icon.W)) != widget.TooltipIcon {
@@ -41,7 +52,7 @@ func TestTooltipLabelUsesRenderedCells(t *testing.T) {
 func TestNerdTooltipWrapsBothCellsTogether(t *testing.T) {
 	tip := layout.Tooltip{Owner: "setting", Text: "Help"}
 	for width := 2; width <= 22; width++ {
-		block := widget.NerdIcons.TooltipLabel(tip, "内核 / e\u0301 Proxy", theme.Panel, width, "", false, true)
+		block := widget.ControlState{Icons: widget.NerdIcons, Surface: theme.Panel}.TooltipLabel(tip, "内核 / e\u0301 Proxy", width, true)
 		icon := block.Targets[0]
 		row := ansi.Strip(block.Lines[icon.Y])
 		if icon.W != 2 || icon.X < 0 || icon.X+2 > width ||
@@ -53,13 +64,13 @@ func TestNerdTooltipWrapsBothCellsTogether(t *testing.T) {
 
 func TestTooltipLabelKeepsHelpWithWrappedText(t *testing.T) {
 	tip := layout.Tooltip{Owner: "setting", Text: "Help"}
-	for _, icons := range []widget.Icons{widget.BasicIcons, widget.NerdIcons} {
+	for _, icons := range []widget.Icons{widget.BasicIcons, widget.NerdIcons, widget.GraphicIcons} {
 		slot := icons.Slot(widget.TooltipIcon)
 		for _, label := range []string{"Default User-Agent", "允许局域网", "启用 HTTP(S) API 监听"} {
 			full := ansi.StringWidth(label + " " + slot)
 			for width := ansi.StringWidth(label); width <= full; width++ {
 				styled := theme.Render(label, theme.Accent, theme.Panel, false)
-				block := icons.TooltipLabel(tip, styled, theme.Panel, width, "", false, true)
+				block := widget.ControlState{Icons: icons, Surface: theme.Panel}.TooltipLabel(tip, styled, width, true)
 				hit := block.Targets[0]
 				line := ansi.Strip(block.Lines[hit.Y])
 				before := ansi.Cut(line, 0, hit.X)
@@ -101,7 +112,7 @@ func TestTooltipHoverDelayAndKeyboardOwnership(t *testing.T) {
 	if tip.open != "" {
 		t.Fatal("leaving the icon kept a mouse tooltip open")
 	}
-	tip.key(special(tea.KeyF1), first.Owner, false)
+	tip.key(key("?"), first.Owner, false)
 	tip.motion(second.ID(), image.Pt(4, 0))
 	stale = tip.generation
 	tip.motion(first.ID(), image.Pt(0, 0))
@@ -115,7 +126,7 @@ func TestTooltipHoverDelayAndKeyboardOwnership(t *testing.T) {
 	if tip.keyboard || tip.open != second.ID() {
 		t.Fatal("dwelling on another icon did not switch to its explanation")
 	}
-	tip.key(special(tea.KeyF1), first.Owner, false)
+	tip.key(key("?"), first.Owner, false)
 	if !tip.keyboard || tip.open != first.ID() {
 		t.Fatal("keyboard did not take ownership of the focused control's tooltip")
 	}
@@ -165,7 +176,7 @@ func TestTooltipHoverTiming(t *testing.T) {
 		hover("")
 		tip.dismiss()
 		waitFor("a", 500*time.Millisecond)
-		tip.key(special(tea.KeyF1), "b", false)
+		tip.key(key("?"), "b", false)
 		waitFor("a", 500*time.Millisecond)
 	})
 }
@@ -215,7 +226,7 @@ func TestTooltipFocusCancelsStaleTimers(t *testing.T) {
 			t.Fatal("an earlier visit interfered with the current focus delay")
 		}
 	}
-	for _, k := range []tea.KeyPressMsg{key("?"), key("？"), special(tea.KeyF1)} {
+	for _, k := range []tea.KeyPressMsg{key("?"), key("？")} {
 		next, _ := update(m, k)
 		if next.tooltip.open != next.focus || !next.tooltip.keyboard {
 			t.Fatal("explicit help should open immediately")
@@ -264,9 +275,9 @@ func TestFocusedGroupTestTooltipDismissalAndActivation(t *testing.T) {
 	if m.focus != action || m.tooltip.open != "" {
 		t.Fatal("dismissing the group tooltip should keep focus on the action")
 	}
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	if m.tooltip.open != action {
-		t.Fatal("the focused action's tooltip did not reopen on F1")
+		t.Fatal("the focused action's tooltip did not reopen on ?")
 	}
 	m, _ = update(m, special(tea.KeyEnter))
 	defer m.proxies.StopTests()

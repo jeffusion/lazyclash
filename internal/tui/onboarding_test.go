@@ -121,6 +121,7 @@ func TestOnboardingUnknownInstallationDoesNotSuggestFreshSetup(t *testing.T) {
 }
 
 func TestOnboardingShortScreenStartsAtCoreTransfer(t *testing.T) {
+	usePlainInstallCard(t)
 	for _, tc := range []struct {
 		lang          string
 		width, height int

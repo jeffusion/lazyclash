@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type Stat struct {
+	Comm       string
 	State      byte
 	ParentPID  int
 	SessionID  int
@@ -61,7 +63,7 @@ func parseStat(raw string) (Stat, error) {
 	if err != nil {
 		return Stat{}, err
 	}
-	return Stat{State: fields[0][0], ParentPID: parent, SessionID: session, TTY: tty, StartTicks: startTime}, nil
+	return Stat{Comm: raw[start+1 : end], State: fields[0][0], ParentPID: parent, SessionID: session, TTY: tty, StartTicks: startTime}, nil
 }
 
 func BootID() (string, error) {
@@ -86,11 +88,45 @@ func NamespaceID(pid int, namespace Namespace) (string, error) {
 }
 
 func SharesNetworkNamespace(pid int) bool {
-	return sameFile(namespacePath(0, NetworkNamespace), namespacePath(pid, NetworkNamespace))
+	peer, err := os.Stat(namespacePath(pid, NetworkNamespace))
+	if errors.Is(err, os.ErrPermission) {
+		// File capabilities can hide /proc/PID/ns/net even from the same
+		// UID. Linux registers one net/dev entry per network namespace.
+		// Compare the procfs inodes, never the device names or counters.
+		return sameFile(filepath.Join(processDir(0), "net/dev"), filepath.Join(processDir(pid), "net/dev"))
+	}
+	if err != nil {
+		return false
+	}
+	self, err := os.Stat(namespacePath(0, NetworkNamespace))
+	return err == nil && os.SameFile(self, peer)
+}
+
+// ExecutableAccess distinguishes inaccessible procfs links from a
+// positively identified executable mismatch.
+func ExecutableAccess(pid int) error {
+	_, err := os.Stat(filepath.Join(processDir(pid), "exe"))
+	return err
 }
 
 func RunsExecutable(pid int, executable string) bool {
 	return sameFile(executable, filepath.Join(processDir(pid), "exe"))
+}
+
+// RunsVerifiedExecutable binds a digest made under the caller's lock to
+// both the installed file and the executing image. A changed inode, even
+// with the same size and restored mtime, requires a new digest.
+func RunsVerifiedExecutable(pid int, path string, verified os.FileInfo) bool {
+	if pid <= 0 || verified == nil {
+		return false
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(verified, current) || verified.Size() != current.Size() ||
+		!verified.ModTime().Equal(current.ModTime()) || verified.Sys().(*syscall.Stat_t).Ctim != current.Sys().(*syscall.Stat_t).Ctim {
+		return false
+	}
+	image, err := os.Stat(filepath.Join(processDir(pid), "exe"))
+	return err == nil && os.SameFile(verified, image)
 }
 
 func sameFile(first, second string) bool {

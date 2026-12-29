@@ -3,6 +3,8 @@ package network
 import (
 	"strconv"
 	"strings"
+
+	"github.com/nelvko/lazyclash/internal/tui/internal/corestatus"
 )
 
 func (p *Model) CopyCredentialField(action string) string {
@@ -57,8 +59,8 @@ func CopyHint(id string) string {
 		return "access.copyHTTPSControl"
 	case "terminal.copyApply":
 		return "network.manualConfig.apply"
-	case "terminal.copyRestore":
-		return "network.manualConfig.restore"
+	case "terminal.copyClose":
+		return "network.manualConfig.close"
 	case "terminal.copyCredentialHTTP", "terminal.copyCredentialSOCKS", "terminal.copyHTTP", "terminal.copySOCKS":
 		return "network.manualConfig." + strings.TrimPrefix(id, "terminal.")
 	case "terminal.copyActivation":
@@ -72,8 +74,9 @@ func CopyHint(id string) string {
 
 // Reject late clipboard results when navigation, the owner, or its port changed.
 type CopyTarget struct {
-	Action, Page, Dialog, Generation, Shell string
-	Port                                    int
+	Action, Page, Dialog, Shell, Format string
+	Source                              corestatus.ListSource
+	Port                                int
 }
 
 const CopyAccountPrefix = "ports.copyUser."

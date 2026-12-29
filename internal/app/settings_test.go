@@ -142,6 +142,142 @@ func TestRuntimeSettingsPreserveAppliedConfigurationAndSources(t *testing.T) {
 	}
 }
 
+func TestSaveRuntimeSettingsEditUsesOneCandidateAndRechecksWarnings(t *testing.T) {
+	ctx := t.Context()
+	a, svc := installedApp(t)
+	original, err := a.GetRuntimeSettings(ctx)
+	testutil.NoError(t, err)
+	validations := 0
+	a.Validate = func(context.Context, string, string, string) error { validations++; return nil }
+	plan, result, err := a.SaveRuntimeSettingsEdit(ctx, original, original)
+	if err != nil || plan.Changed || result != nil || validations != 0 {
+		t.Fatal("unchanged edit attempted a write", err)
+	}
+	next := original
+	next.MixedPort = availableSettings(t).MixedPort
+	plan, result, err = a.SaveRuntimeSettingsEdit(ctx, original, next)
+	if err != nil || !plan.Changed || len(plan.Warnings()) != 0 || result == nil || !result.Changed || result.Settings != next || validations != 1 {
+		t.Fatal("ordinary save did not consume the checked candidate exactly once", err)
+	}
+	if _, result, err := a.SaveRuntimeSettingsEdit(ctx, original, original); err == nil || result != nil || validations != 1 {
+		t.Fatal("superseded listener draft reached validation")
+	}
+	before, err := installationTree(filepath.Join(a.Home, "installation"))
+	testutil.NoError(t, err)
+	off := next
+	off.MixedPort = 0
+	plan, result, err = a.SaveRuntimeSettingsEdit(ctx, next, off)
+	if err != nil || result != nil || !reflect.DeepEqual(plan.Warnings(), []SettingsWarning{WarnLastListener}) || validations != 2 {
+		t.Fatal("closing the last listener skipped review", err)
+	}
+	after, err := installationTree(filepath.Join(a.Home, "installation"))
+	testutil.NoError(t, err)
+	if !maps.Equal(before, after) || len(svc.actions) != 0 {
+		t.Fatal("review changed files or started the service")
+	}
+	confirmed, err := a.ApplyRuntimeSettings(ctx, plan)
+	if err != nil || !confirmed.Changed || confirmed.Settings.MixedPort != 0 || validations != 3 {
+		t.Fatal("approval did not revalidate the reviewed edit", err)
+	}
+}
+
+func TestSaveRuntimeSettingsEditCancellationWhileValidatingDoesNotCommit(t *testing.T) {
+	a, svc := runningApp(t)
+	current, err := a.GetRuntimeSettings(t.Context())
+	testutil.NoError(t, err)
+	next := current
+	next.MixedPort = availableSettings(t).MixedPort
+	before, err := installationTree(filepath.Join(a.Home, "installation"))
+	testutil.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.Validate = func(context.Context, string, string, string) error {
+		cancel()
+		return nil // The core can report success after the user pressed Escape.
+	}
+	_, result, err := a.SaveRuntimeSettingsEdit(ctx, current, next)
+	if !errors.Is(err, context.Canceled) || result != nil {
+		t.Fatal("cancelled check advanced to commit", err)
+	}
+	after, err := installationTree(filepath.Join(a.Home, "installation"))
+	testutil.NoError(t, err)
+	if !maps.Equal(before, after) || len(svc.actions) != 0 {
+		t.Fatal("cancelled save changed the installation or service")
+	}
+}
+
+func TestSaveRuntimeSettingsEditChecksProcessAndNewRestartRequirement(t *testing.T) {
+	for _, change := range []string{"replace-process", "replace-geodata"} {
+		t.Run(change, func(t *testing.T) {
+			a, svc := installedApp(t)
+			pid := 10
+			a.Service = monitorService{Services: svc, inspect: func(context.Context) (service.Status, error) {
+				return service.Status{Active: true, State: "active", PID: pid}, nil
+			}}
+			current, err := a.GetRuntimeSettings(t.Context())
+			testutil.NoError(t, err)
+			next := current
+			next.MixedPort = availableSettings(t).MixedPort
+			a.Validate = func(_ context.Context, _, _, data string) error {
+				if change == "replace-process" {
+					pid++
+					return nil
+				}
+				return os.WriteFile(filepath.Join(data, "GeoSite.dat"), []byte("new data"), 0600)
+			}
+			before, err := installationTree(filepath.Join(a.Home, "installation"))
+			testutil.NoError(t, err)
+			plan, result, err := a.SaveRuntimeSettingsEdit(t.Context(), current, next)
+			if change == "replace-process" {
+				if err == nil || result == nil || result.Changed {
+					t.Fatal("service changed during validation without aborting the commit", err)
+				}
+			} else if err != nil || result != nil || !plan.RestartRequired {
+				t.Fatal("validation discovered a restart but did not return the plan for review", err)
+			}
+			after, err := installationTree(filepath.Join(a.Home, "installation"))
+			testutil.NoError(t, err)
+			if len(svc.actions) != 0 || !maps.Equal(before, after) {
+				t.Fatal("unreviewed edit changed installation or service")
+			}
+		})
+	}
+}
+
+func TestSaveRuntimeSettingsEditRechecksFilesAndPortsBeforeCommit(t *testing.T) {
+	for _, change := range []string{"binary", "port"} {
+		t.Run(change, func(t *testing.T) {
+			a, svc := installedApp(t)
+			current, err := a.GetRuntimeSettings(t.Context())
+			testutil.NoError(t, err)
+			next := current
+			next.MixedPort = availableSettings(t).MixedPort
+			generation := filepath.Join(a.Home, "installation", "current")
+			before, err := os.Readlink(generation)
+			testutil.NoError(t, err)
+			validated := false
+			a.Validate = func(_ context.Context, _, _, _ string) error {
+				validated = true
+				if change == "binary" {
+					bin, _, _ := a.paths()
+					return os.WriteFile(bin, []byte("replaced during validation"), 0700)
+				}
+				held, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", next.MixedPort))
+				testutil.NoError(t, err)
+				t.Cleanup(func() { held.Close() })
+				return nil
+			}
+			_, result, err := a.SaveRuntimeSettingsEdit(t.Context(), current, next)
+			if !validated || err == nil || result != nil && result.Changed {
+				t.Fatal("accepted a change during validation", err)
+			}
+			if after, err := os.Readlink(generation); err != nil || after != before || len(svc.actions) != 0 {
+				t.Fatal("failed edit replaced the generation or disturbed the service", err)
+			}
+		})
+	}
+}
+
 func TestRuntimeSettingsNoopDoesNotValidateWriteOrRestart(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(fmt.Sprint(active), func(t *testing.T) {
@@ -585,9 +721,8 @@ func TestGuardedSettingsRecoveryPreservesLaterUserChanges(t *testing.T) {
 			testutil.NoError(t, err)
 			oldGuard, _ := a.generationGuard(old)
 			newGuard, _ := a.generationGuard(next)
-			originalDefault := false
-			testutil.NoError(t, a.saveTerminalDefaultLocked(t.Context(), new(true)))
-			p := pending{PreviousTerminalDefault: &originalDefault, Old: old, New: next, Active: true, OldGuard: oldGuard, NewGuard: newGuard}
+			testutil.NoError(t, a.SaveTerminalDefault(t.Context(), false, true))
+			p := pending{Old: old, New: next, Active: true, OldGuard: oldGuard, NewGuard: newGuard}
 			raw, _ := json.Marshal(p)
 			testutil.NoError(t, store.Replace(filepath.Join(a.Home, "apply-pending.json"), raw, nil, 0600))
 			testutil.NoError(t, store.Switch(filepath.Join(a.Home, "installation", "current"), next, old))
@@ -614,8 +749,8 @@ func TestGuardedSettingsRecoveryPreservesLaterUserChanges(t *testing.T) {
 				}
 				_, target, _ := a.load()
 				prefs, prefErr := a.ReadPreferences(t.Context())
-				if prefErr != nil || prefs.TerminalDefault {
-					t.Fatal("recovery did not restore terminal default", prefErr)
+				if prefErr != nil || !prefs.TerminalDefault {
+					t.Fatal("runtime recovery changed terminal default", prefErr)
 				}
 				if target != old {
 					t.Fatal("recovery did not restore old pointer")
@@ -695,70 +830,37 @@ func TestRuntimeSettingsEngineValidationFailureLeavesFilesAndServiceUntouched(t 
 	}
 }
 
-func TestTerminalSettingsCommitAndRejectStalePreference(t *testing.T) {
+func TestTerminalDefaultIsIndependentOfPortsAndPreservesOtherEdits(t *testing.T) {
 	a, svc := installedApp(t)
 	ctx := t.Context()
-	testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, new(true)))
-	original := TerminalPreferences{DefaultEnabled: true}
-	next := TerminalPreferences{}
-	current, err := a.GetRuntimeSettings(ctx)
-	testutil.NoError(t, err)
-	proposed := current
-	proposed.MixedPort = availableSettings(t).MixedPort
-	plan, err := a.PrepareRuntimeSettingsEdit(ctx, current, proposed)
-	testutil.NoError(t, err)
-	// A separate rules editor can commit while this port draft is open.
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_CURRENT_DESKTOP", "")
 	rules := proxy.BypassRules{CommonBypass: "office.test", TerminalBypass: "build.test", SystemBypass: "desktop.test"}
 	testutil.NoError(t, a.SaveBypassRules(ctx, proxy.BypassRules{}, rules))
-	if _, err := a.ApplyTerminalSettings(ctx, plan, TerminalPreferences{}, original); err == nil {
-		t.Fatal("accepted stale preference")
+	_, before, err := a.load()
+	testutil.NoError(t, err)
+	svc.verifyErr = errors.New("runtime ownership unavailable")
+	a.Validate = func(context.Context, string, string, string) error {
+		t.Fatal("default-only save attempted core validation")
+		return nil
 	}
-	svc.verifyErr = errors.New("runtime verification failed")
-	if _, err := a.ApplyTerminalSettings(ctx, plan, original, next); err == nil {
-		t.Fatal("applied without runtime ownership")
+	testutil.NoError(t, a.SaveTerminalDefault(ctx, false, true))
+	if err := a.SaveTerminalDefault(ctx, false, true); err == nil {
+		t.Fatal("accepted a stale default")
 	}
-	svc.verifyErr = nil
-	settings, err := a.GetRuntimeSettings(ctx)
-	if err != nil || settings != current {
-		t.Fatal("failed save changed the port", err)
-	}
+	testutil.NoError(t, a.SaveTerminalDefault(ctx, false, false))
 	prefs, err := a.ReadPreferences(ctx)
 	if err != nil || !prefs.TerminalDefault || prefs.BypassRules != rules {
-		t.Fatal("failed save changed the preference", err)
+		t.Fatal("no-op or stale save changed preferences", err)
 	}
-	result, err := a.ApplyTerminalSettings(ctx, plan, original, next)
-	if err != nil || !result.Changed || result.Settings.MixedPort != proposed.MixedPort {
-		t.Fatal("retry did not commit", result, err)
-	}
+	testutil.NoError(t, a.SaveTerminalDefault(ctx, true, false))
+	_, after, err := a.load()
+	testutil.NoError(t, err)
 	prefs, err = a.ReadPreferences(ctx)
-	if err != nil || prefs.TerminalDefault || prefs.BypassRules != rules {
-		t.Fatal("retry did not save preference", err)
+	if err != nil || prefs.TerminalDefault || prefs.BypassRules != rules || before != after || len(svc.actions) != 0 {
+		t.Fatal("default-only save changed runtime or unrelated settings", err)
 	}
-	plan, err = a.PrepareRuntimeSettingsEdit(ctx, proposed, proposed)
-	testutil.NoError(t, err)
-	result, err = a.ApplyTerminalSettings(ctx, plan, original, original)
-	if err != nil || result.Changed {
-		t.Fatal("untouched preference modified or blocked a no-op", err)
-	}
-}
-
-func TestTerminalDefaultOnlyPreservesGenerationAndService(t *testing.T) {
-	a, svc := installedApp(t)
-	ctx := t.Context()
-	testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, new(true)))
-	current, err := a.GetRuntimeSettings(ctx)
-	testutil.NoError(t, err)
-	plan, err := a.PrepareRuntimeSettingsEdit(ctx, current, current)
-	testutil.NoError(t, err)
-	_, before, _ := a.load()
-	res, err := a.ApplyTerminalSettings(ctx, plan, TerminalPreferences{DefaultEnabled: true}, TerminalPreferences{})
-	_, after, _ := a.load()
-	prefs, readErr := a.ReadPreferences(ctx)
-	if err != nil || readErr != nil || !res.Changed || prefs.TerminalDefault || before != after || len(svc.actions) != 0 {
-		t.Fatal("default-only save failed or modified runtime", res, err, readErr)
-	}
+	assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
 }
 
 func (a *App) PrepareRuntimeSettings(ctx context.Context, proposed RuntimeSettings) (RuntimeSettingsPlan, error) {

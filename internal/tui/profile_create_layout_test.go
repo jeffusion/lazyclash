@@ -367,9 +367,8 @@ func TestProfileModalHelpPreservesAddressDraft(t *testing.T) {
 			continue
 		}
 		id := profileCreateFieldID(field)
-		icon := findTarget(t, m, layout.TooltipPrefix+id)
-		m, _ = update(m, special(tea.KeyF1))
-		if m.focus != id || m.tooltip.open != icon.ID || m.profileDialogs.fields.source.Value() != "https://example.invalid/"+secret {
+		m = hoverFieldHelp(t, m, id)
+		if m.focus != id || m.profileDialogs.fields.source.Value() != "https://example.invalid/"+secret {
 			t.Fatalf("help for %s changed focus or modified the address", id)
 		}
 		m, _ = update(m, special(tea.KeyEsc))

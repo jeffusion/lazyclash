@@ -69,8 +69,9 @@ def local_sources(address='127.0.0.1'):
             self.end_headers()
             if self.path == self.server.hold_after_prefix:
                 self.wfile.write(data[:65536])
-                if not self.server.release.wait(25):
-                    return
+                # Several real foreground actions can take longer than a
+                # fixed delay. The test releases the body on success or cleanup.
+                self.server.release.wait()
                 data = data[65536:]
             self.wfile.write(data)
 
@@ -220,14 +221,19 @@ def capture_controller(port):
         raise
 
 
+def resize_for_action(terminal, columns, rows):
+    # The old action can survive a resize at the wrong click coordinates.
+    terminal.resize_until(columns, rows, lambda: 'q Quit' in ''.join(terminal.screen.cells[-1]),
+                          f'GEO controls did not reflow at {columns}x{rows}')
+
+
 @contextmanager
 def resources_terminal(svc, terminal_class):
     terminal = terminal_class(svc.command)
     try:
         terminal.wait('Overview')
         terminal.wait_absent('Loading state')
-        terminal.resize(160, 45)
-        terminal.settle()
+        resize_for_action(terminal, 160, 45)
         terminal.key(b'7')
         terminal.wait('Core Settings')
         terminal.click_text('Runtime & Resources')
@@ -259,8 +265,7 @@ def check_geo_manager(terminal, ready, method, source):
 
 def capture_action(terminal, work, state, action):
     for columns, rows in ((160, 45), (80, 24), (160, 45)):
-        terminal.resize(columns, rows)
-        terminal.settle()
+        resize_for_action(terminal, columns, rows)
         for _ in range(12):
             if action in terminal.screen.text():
                 break

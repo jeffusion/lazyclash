@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"syscall"
 	"time"
 
@@ -22,13 +23,7 @@ type ProxySelection struct {
 }
 
 func (s *Snapshot) ProxySelection(group, node string) ProxySelection {
-	member, resolved := s.ProxyMembers.Lookup(s.Proxies, group, node)
-	selection := ProxySelection{
-		group: group, source: s.Source, coreRevision: s.proxyRevisions[proxyCoreScope].version,
-		unresolved: !resolved || s.ProxyMembersDiagnostic != nil,
-		member:     memberIdentity(node, member, 0),
-	}
-	selection.member.ProviderRevision = selection.providerRevision(s.proxyRevisions).version
+	selection, _ := s.proxyTarget(group, node)
 	for _, g := range s.Groups {
 		if g.Name == group {
 			selection.occurrences = g.MemberCount(node)
@@ -36,6 +31,40 @@ func (s *Snapshot) ProxySelection(group, node string) ProxySelection {
 		}
 	}
 	return selection
+}
+
+// SameProxyTargets compares the meaning of group and node indexes across
+// refreshes. Repeated names are already accounted for by the ordered lists,
+// so don't count occurrences again for each member of a large group.
+func (s *Snapshot) SameProxyTargets(next *Snapshot) bool {
+	if s.Source != next.Source || len(s.Groups) != len(next.Groups) {
+		return false
+	}
+	for i, group := range s.Groups {
+		other := next.Groups[i]
+		if group.Name != other.Name || group.Type != other.Type || !slices.Equal(group.All, other.All) {
+			return false
+		}
+		for _, name := range group.All {
+			a, oldType := s.proxyTarget(group.Name, name)
+			b, newType := next.proxyTarget(group.Name, name)
+			if a != b || oldType != newType {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s *Snapshot) proxyTarget(group, node string) (ProxySelection, string) {
+	member, resolved := s.ProxyMembers.Lookup(s.Proxies, group, node)
+	selection := ProxySelection{
+		group: group, source: s.Source, coreRevision: s.proxyRevisions[proxyCoreScope].version,
+		unresolved: !resolved || s.ProxyMembersDiagnostic != nil,
+		member:     memberIdentity(node, member, 0),
+	}
+	selection.member.ProviderRevision = selection.providerRevision(s.proxyRevisions).version
+	return selection, member.Proxy.Type
 }
 
 // An unresolved name can belong to any provider. Use their combined revision
@@ -84,6 +113,15 @@ func (a *App) SelectObserved(ctx context.Context, selection ProxySelection) erro
 }
 
 func (a *App) selectNode(ctx context.Context, group, node string, expected *ProxySelection) error {
+	// Announce the read before taking the initial lock. A slow
+	// periodic inspection may already be queued behind this one.
+	recheck := a.beginRecheck()
+	defer a.finishRecheck(recheck)
+	// Only the read-only file phase of a slow poll can yield. Never
+	// interrupt a service query, recovery or another foreground job.
+	if cancel := a.cancelPollRead.Load(); cancel != nil && ctx.Err() == nil {
+		(*cancel)()
+	}
 	before, revision, err := a.observeConfigRuntime(ctx)
 	if err != nil {
 		return err
@@ -162,6 +200,11 @@ func (a *App) selectNode(ctx context.Context, group, node string, expected *Prox
 		if !status.Active || status.PID != current.source.PID || status.StartTimestampMonotonic != current.source.Started ||
 			!a.selectionCurrent(expected, current.source) {
 			return diag.New("diagnostic.api.selectConfirm", "node selection was accepted but could not be confirmed: %w", changed)
+		}
+		if expected != nil {
+			// The TUI immediately reads a fresh snapshot. A poll that queued
+			// during the commit should let that read take the lock first.
+			a.nodeReadUntil = time.Now().Add(nodeHandoff)
 		}
 		return nil
 	})

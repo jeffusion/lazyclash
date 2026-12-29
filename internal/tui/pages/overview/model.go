@@ -48,7 +48,7 @@ type View struct {
 	Busy, Dim, PlainButtons, Monochrome, StateUnavailable, Tooltips       bool
 	probeSpinnerFrame                                                     string
 	overviewCardHeight                                                    int
-	compactSummary, collectDisabledSwitches                               bool
+	compactSummary                                                        bool
 }
 
 func (m Model) View(o View, probeFrame string) View {
@@ -88,7 +88,7 @@ func (o View) network() networkview.State {
 
 func (o View) coreStatus() (widget.StatusControl, string) {
 	control, code := corestatus.Control(o.Snapshot, o.Locale, o.CoreAction, o.Busy, o.StateUnavailable)
-	control.Icons = o.Icons
+	control.Icons, control.Decorations = o.Icons, o.Shape.Decorations
 	return control, code
 }
 
@@ -99,5 +99,5 @@ func (o View) emptyState(width, height int, state widget.EmptyStateOptions) layo
 }
 
 func (o View) buttonOptions(id string, kind widget.ButtonKind, surface string) widget.ButtonOptions {
-	return widget.ButtonOptions{Kind: kind, Surface: surface, Focused: o.PointerFocus.Keyboard(o.Focus) == id, Hovered: o.Hover == id, Plain: o.PlainButtons, Dim: o.Dim}
+	return widget.ButtonOptions{Decorations: o.Shape.Decorations, Kind: kind, Surface: surface, Focused: o.PointerFocus.Keyboard(o.Focus) == id, Hovered: o.Hover == id, Plain: o.PlainButtons, Dim: o.Dim}
 }

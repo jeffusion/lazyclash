@@ -1,11 +1,14 @@
 package notice
 
 import (
+	"image"
+	"image/color"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nelvko/lazyclash/internal/tui/layout"
+	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
 const (
@@ -14,14 +17,17 @@ const (
 )
 
 type Overlay struct {
-	Content string
-	Bounds  layout.Region
-	Targets []layout.Region
-	Covered []string
-	ItemID  uint64
-	compact bool
-	area    layout.Region
-	IDs     []uint64
+	Content  string
+	Spinner  image.Point // Start of the generated activity prefix, relative to Bounds.
+	Face     widget.Notification
+	Underlay [4]color.Color
+	Bounds   layout.Region
+	Targets  []layout.Region
+	Covered  []string
+	ItemID   uint64
+	compact  bool
+	area     layout.Region
+	IDs      []uint64
 }
 
 // Use the same occlusion decision for keyboard activation and pointer hits.

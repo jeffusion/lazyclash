@@ -29,6 +29,16 @@ func (a *App) SetCoreSetting(ctx context.Context, key, value string) error {
 		if err != nil {
 			return err
 		}
+		if key == "ipv6" && m.TUN {
+			// A concurrent TUN activation may have changed the impact since
+			// the switch was displayed. A single edit cannot approve a restart.
+			edit := CoreSettingsEdit{Generation: base.target, IPv6: value}
+			required, err := a.saveCoreSettingsLocked(ctx, m, base, edit, nil)
+			if required != nil {
+				return staleCoreEdit()
+			}
+			return err
+		}
 		next, err := m.CoreSettings.With(key, value)
 		if err != nil {
 			return err
@@ -38,7 +48,7 @@ func (a *App) SetCoreSetting(ctx context.Context, key, value string) error {
 		}
 		previous := m.CoreSettings
 		m.CoreSettings = next
-		cfg, err := mihomo.WithGeneralSettings(base.raw, next, m.TUN)
+		cfg, err := mihomo.WithGeneralSettings(base.raw, next)
 		if err != nil {
 			return err
 		}

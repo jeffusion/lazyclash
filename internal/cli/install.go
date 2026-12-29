@@ -13,7 +13,7 @@ import (
 )
 
 func newInstallCommand(backend func() *app.App) *cobra.Command {
-	cmd := &cobra.Command{Use: "install", Short: "Install, update, or explicitly reinstall Mihomo without restarting its service"}
+	cmd := &cobra.Command{Use: "install", Short: "Install, update, or explicitly reinstall Mihomo"}
 	var bin, version string
 	overrides := addDownloadFlags(cmd)
 	var reinstall, dryRun bool
@@ -91,8 +91,8 @@ func newInstallCommand(backend func() *app.App) *cobra.Command {
 			return writeJSON(cmd, struct {
 				Version, Operation, Path, Backend, Installed, Running string
 				FreeBytes                                             uint64
-				DiskKnown                                             bool
-			}{plan.Release.Version, plan.Operation, plan.ActualPath, plan.Backend, plan.ExistingVersion, plan.RunningVersion, plan.FreeBytes, plan.DiskKnown})
+				DiskKnown, NetworkAuthorized                          bool
+			}{plan.Release.Version, plan.Operation, plan.ActualPath, plan.Backend, plan.ExistingVersion, plan.RunningVersion, plan.FreeBytes, plan.DiskKnown, plan.NetworkAuthorized})
 		}
 		progress := newDownloadProgress(cmd)
 		result, err := a.InstallCore(progress.validationContext(cmd.Context()), plan, cfg, progress.core)

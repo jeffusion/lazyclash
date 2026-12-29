@@ -29,7 +29,7 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "__tun" || os.Args[1] == "__service") {
+	if len(os.Args) > 1 && (os.Args[1] == "__core-permission" || os.Args[1] == "__service") {
 		os.Exit(cli.Run("", "", os.Args[1:]))
 	}
 	home := flag.String("home", "", "Dedicated test data directory")
@@ -137,24 +137,38 @@ func run(ctx context.Context, a *app.App, args []string) error {
 			return a.SetMode(ctx, args[1])
 		}
 	case "tun":
+		if len(args) == 2 && args[1] == "settings" {
+			return output(a.GetTUNSettings(ctx))
+		}
+		if len(args) >= 3 && args[1] == "set" {
+			editor, err := a.GetTUNSettings(ctx)
+			if err != nil {
+				return err
+			}
+			for _, entry := range args[2:] {
+				key, value, present := strings.Cut(entry, "=")
+				var pin *string
+				if present {
+					pin = &value
+				}
+				editor.Settings, err = editor.Settings.With(key, pin)
+				if err != nil {
+					return err
+				}
+			}
+			return a.SaveTUNSettings(ctx, editor.Generation, editor.Settings)
+		}
 		if len(args) == 2 && args[1] == "off" {
 			return a.SetTUN(ctx, false)
 		}
-		if len(args) == 2 && (args[1] == "grant" || args[1] == "revoke") && os.Geteuid() != 0 {
+		if len(args) == 2 && (args[1] == "grant" || args[1] == "revoke") {
 			snapshot, err := a.Snapshot(ctx)
 			if err != nil {
 				return err
 			}
-			cmd, err := a.TUNAuthorization(ctx, args[1] == "revoke", snapshot.TUNReview())
-			if err != nil || cmd == nil {
-				return err
-			}
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-			return cmd.Run()
+			return a.TUNAuthorization(ctx, args[1] == "revoke", snapshot.TUNReview())
 		}
-		if len(args) == 5 && args[1] == "on" && args[2] == "--scope" &&
-			(os.Geteuid() == 0 && args[3] == "host" && args[4] == "--confirm-host" ||
-				os.Geteuid() != 0 && args[3] == "uid" && args[4] == "--confirm-uid") {
+		if len(args) == 5 && args[1] == "on" && args[2] == "--scope" && args[3] == "host" && args[4] == "--confirm-host" {
 			return a.SetTUN(ctx, true)
 		}
 	case "profile":
@@ -294,12 +308,15 @@ func ports(ctx context.Context, a *app.App, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	plan, err := a.PrepareRuntimeSettingsEdit(ctx, old, proposed)
+	if *preview {
+		return output(a.PrepareRuntimeSettingsEdit(ctx, old, proposed))
+	}
+	plan, result, err := a.SaveRuntimeSettingsEdit(ctx, old, proposed)
 	if err != nil {
 		return err
 	}
-	if *preview {
-		return output(plan, nil)
+	if result != nil {
+		return output(*result, nil)
 	}
 	if plan.RestartRequired && !*restart {
 		return errors.New("changing running ports requires restart acknowledgement")
@@ -325,6 +342,10 @@ func logs(ctx context.Context, a *app.App, args []string) error {
 			cancel()
 		}
 	})
+	// Only a stream that connected can finish with a normal quiet timeout.
+	if errors.Is(err, app.ErrLogsNotReady) {
+		return err
+	}
 	if err != nil && len(entries) != *lines && !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}

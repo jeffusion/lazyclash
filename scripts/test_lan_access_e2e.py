@@ -3,10 +3,68 @@ import json
 from pathlib import Path
 import runpy
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 
 lan = runpy.run_path(str(Path(__file__).with_name("lan-access-e2e.py")))
+
+
+class SavedLANTests(unittest.TestCase):
+    def test_waits_for_confirmed_restart_without_accepting_a_background_switch(self):
+        terminal = Mock()
+        terminal.screen.setting_control.return_value = (20, 12)
+
+        def wait_until(ready, description, *, timeout):
+            self.assertEqual(timeout, 120)
+            for text in ("Binding address", "Apply & restart", "Applying runtime settings"):
+                terminal.screen.text.return_value = text
+                self.assertFalse(ready())
+            terminal.screen.text.return_value = "Ports & Access"
+            self.assertTrue(ready())
+            terminal.screen.setting_control.assert_called_once_with("Allow LAN", "░░██")
+
+        terminal.wait_until.side_effect = wait_until
+        lan["wait_lan_saved"](terminal, True, restart=True)
+        terminal.settle.assert_called_once_with()
+
+    def test_refreshes_only_an_explicitly_committed_save_without_submitting_again(self):
+        terminal = Mock()
+        terminal.screen.setting_control.return_value = (20, 12)
+        refresh = "Could not refresh the dashboard [Back to Settings]"
+        terminal.screen.text.return_value = "Runtime settings applied " + refresh
+
+        def wait_until(ready, description, *, timeout):
+            if timeout == 30:
+                for failure in ("Runtime settings did not complete", "Runtime settings applied Could not publish"):
+                    terminal.screen.text.return_value = failure + " " + refresh
+                    self.assertFalse(ready())
+                terminal.screen.text.return_value = "Runtime settings applied " + refresh
+                self.assertTrue(ready())
+            else:
+                self.assertFalse(ready())
+                terminal.screen.text.return_value = "Ports & Access"
+                self.assertTrue(ready())
+
+        terminal.wait_until.side_effect = wait_until
+        lan["wait_lan_saved"](terminal, True)
+        self.assertEqual(terminal.key.call_args_list, [call(b"\r"), call(b"\x12")])
+        terminal.wait_absent.assert_called_once_with("[Back to Settings]")
+        terminal.screen.setting_control.assert_called_once_with("Allow LAN", "░░██")
+
+    def test_hot_save_keeps_the_shorter_wait_and_requires_the_new_state(self):
+        terminal = Mock()
+        terminal.screen.text.return_value = "Ports & Access"
+        terminal.screen.setting_control.side_effect = [None, (20, 12)]
+
+        def wait_until(ready, description, *, timeout):
+            self.assertEqual(timeout, 30)
+            self.assertFalse(ready())
+            self.assertTrue(ready())
+            terminal.screen.setting_control.assert_called_with("Allow LAN", "██░░")
+
+        terminal.wait_until.side_effect = wait_until
+        lan["wait_lan_saved"](terminal, False)
+        terminal.settle.assert_called_once_with()
 
 
 class GuestLANAddressTests(unittest.TestCase):

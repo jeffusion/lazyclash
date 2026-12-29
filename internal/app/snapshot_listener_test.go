@@ -52,6 +52,38 @@ func TestSnapshotTerminalPortIssuesRequireLiveEvidence(t *testing.T) {
 	}
 }
 
+func TestStoppedSettingsKeepSessionUntilExplicitListenerDisable(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	testutil.NoError(t, err)
+	t.Setenv("SUDO_UID", "")
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_CACHE_HOME", root)
+	manager, err := shellproxy.New()
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.MkdirAll(filepath.Join(manager.StateDir, "sessions"), 0700))
+	lock := filepath.Join(manager.StateDir, ".lock")
+	a, _ := installedApp(t)
+	current, err := a.GetRuntimeSettings(t.Context())
+	testutil.NoError(t, err)
+	next := current
+	next.MixedPort = availableSettings(t).MixedPort
+	plan, err := a.PrepareRuntimeSettingsEdit(t.Context(), current, next)
+	testutil.NoError(t, err)
+	applyFixtureSettings(t, t.Context(), a, plan)
+	if _, err := os.Lstat(lock); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("published an unverified port while stopped: %v", err)
+	}
+	off := next
+	off.MixedPort = 0
+	plan, err = a.PrepareRuntimeSettingsEdit(t.Context(), next, off)
+	testutil.NoError(t, err)
+	applyFixtureSettings(t, t.Context(), a, plan)
+	if _, err := os.Lstat(lock); err != nil {
+		t.Fatal("explicitly disabling the mixed listener did not withdraw the endpoint", err)
+	}
+}
+
 // Publishing zero cancels active shell requests. Check for the shell
 // manager's publication lock without requiring a graphical or TTY login.
 func TestSnapshotKeepsProxyIntentDuringListenerStartup(t *testing.T) {

@@ -35,6 +35,7 @@ func AdvanceGestures(pet, transition int) (int, int) {
 type Options struct {
 	Width, Height int  // Terminal cells.
 	Light         bool // Daytime, or the destination during a transition.
+	Quiet         bool // Only move the small dream glyphs between gestures over SSH.
 	Indexed       bool // Increase colour separation before ANSI256 conversion.
 	Frame         int  // Local animation clock, independent of the backdrop.
 	Pet           int  // 1..8 briefly turns the eyelids up.

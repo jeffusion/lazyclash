@@ -24,8 +24,10 @@ type resultMsg struct {
 	snapshotErr error
 	// actionSucceeded tracks the mutation separately from the following read.
 	// A refresh failure must not leave a committed creation ready to submit again.
-	actionSucceeded   bool
-	sourceRejected    bool // Import stopped before attempting a write.
+	actionSucceeded bool
+	// A rejected import or a change observed outside the settings
+	// snapshot can finish without reading or invalidating it.
+	keepSnapshot      bool
 	savedProfile      *app.ProfileSaveResult
 	completedImport   *app.ProfileSaveResult
 	previousProfile   string
@@ -36,13 +38,13 @@ type resultMsg struct {
 }
 
 func (m *Model) snapshotCmd(id uint64, ctx context.Context, initial bool) tea.Cmd {
-	backend := m.backend
+	read := m.dashboardSnapshot()
 	var preferencesErr error
 	if initial {
 		preferencesErr = m.initialPreferencesErr
 	}
 	return func() tea.Msg {
-		s, err := backend.Snapshot(ctx)
+		s, err := read(ctx)
 		return resultMsg{id: id, snapshot: s, hasSnapshot: err == nil, snapshotErr: err, err: errors.Join(preferencesErr, err), success: "State refreshed", transient: true}
 	}
 }
@@ -55,6 +57,10 @@ func (m *Model) newJob(kind string, operations ...notificationOperation) context
 	m.rules.Stop()
 	m.providers.Stop()
 	m.stopCoreStatus()
+	if m.cancelActionRefresh != nil {
+		m.cancelActionRefresh()
+		m.cancelActionRefresh = nil
+	}
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -148,20 +154,36 @@ func (m *Model) beginResult(label string, work func(context.Context) (string, er
 	}, operations...)
 }
 
+// Check before newJob cancels any pending status read. Only actions
+// that do not change snapshot fields can rely on the live watcher.
+func (m *Model) hasWatchedSnapshot() bool {
+	return m.runtime.active && m.snapshotReady && !m.listsStale() && m.statusCancel == nil
+}
+
 func (m *Model) beginAction(label string, work func(context.Context) resultMsg, operations ...notificationOperation) tea.Cmd {
 	if len(operations) == 0 {
 		operations = []notificationOperation{{Key: "action", Context: label}}
 	}
 	ctx := m.newJob("action", operations...)
+	// A cancelled write can still commit. Keep its dashboard read alive
+	// on ordinary cancellation, but let shutdown interrupt that read
+	// independently of the writer's own confirmation and cleanup.
+	refresh, stop := context.WithCancel(context.WithoutCancel(ctx))
+	m.cancelActionRefresh = stop
 	id := m.id
-	backend := m.backend
+	read := m.dashboardSnapshot()
 	previousProfile := m.snapshot.Applied
+	timeout := stateRefreshTimeout
+	if operations[0].nodeReadback != nil || strings.HasPrefix(operations[0].Key, "system-proxy:") {
+		timeout = m.verifiedRefreshTimeout()
+	}
 	m.message = label
-	return tea.Batch(func() tea.Msg {
+	action := func(ctx context.Context) tea.Msg {
+		defer stop()
 		result := work(ctx)
 		result.id, result.previousProfile = id, previousProfile
 		result.actionSucceeded = result.err == nil
-		if result.sourceRejected {
+		if result.keepSnapshot || refresh.Err() != nil {
 			return result
 		}
 		if result.savedProfile != nil {
@@ -169,13 +191,25 @@ func (m *Model) beginAction(label string, work func(context.Context) resultMsg, 
 			// or a full state refresh can hold up the import feedback.
 			return result
 		}
-		result.snapshot, result.snapshotErr = snapshotAfterAction(ctx, backend)
+		check, cancel := context.WithTimeout(refresh, timeout)
+		defer cancel()
+		snapshot, err := read(check)
+		if err != nil && refresh.Err() != nil {
+			return result
+		}
+		result.snapshot, result.snapshotErr = snapshot, err
 		result.hasSnapshot = result.snapshotErr == nil
 		if result.snapshotErr != nil {
 			result.err = errors.Join(result.err, diag.New("diagnostic.refresh_state", "refresh current state: %w", result.snapshotErr))
 		}
 		return result
-	}, m.spinner.Tick)
+	}
+	run := func() tea.Msg { return action(ctx) }
+	switch operations[0].Key {
+	case "tun", "tun-auth", "core.remove":
+		run = withPermissionTerminal(ctx, action)
+	}
+	return tea.Batch(run, m.spinner.Tick)
 }
 
 func (m *Model) cancelTask(quit bool) {
@@ -188,6 +222,9 @@ func (m *Model) cancelTask(quit bool) {
 	if quit {
 		m.proxies.CloseTests()
 		m.stopRuntime()
+		if m.cancelActionRefresh != nil {
+			m.cancelActionRefresh()
+		}
 	}
 	m.stopCoreStatus()
 	if m.cancel != nil {
@@ -210,6 +247,7 @@ func (m *Model) acceptActionResult(v resultMsg) (tea.Cmd, bool) {
 	if v.id != m.id || !m.busy && (v.savedProfile != nil || m.notification.operation.profileImport) {
 		return nil, true
 	}
+	m.cancelActionRefresh = nil
 	if v.id == 1 {
 		m.arrival.loaded = true
 		if v.err != nil {
@@ -258,7 +296,7 @@ func (m *Model) acceptActionResult(v resultMsg) (tea.Cmd, bool) {
 		}
 	}
 	m.finishProfileInput(v)
-	if v.err != nil && !v.hasSnapshot && !v.sourceRejected && m.notification.operation.Key != "refresh" && m.snapshotReady {
+	if v.err != nil && !v.hasSnapshot && !v.keepSnapshot && m.notification.operation.Key != "refresh" && m.snapshotReady {
 		m.markOperationStateUnknown()
 	}
 	m.actionFeedback(v)

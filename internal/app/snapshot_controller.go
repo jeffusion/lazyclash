@@ -69,6 +69,7 @@ type snapshotObservation struct {
 	groups     []controller.Group
 	members    controller.ProxyMembers
 	membersErr error
+	rules      <-chan []controller.Rule
 	config     controller.Configuration
 	configErr  error
 	routed     bool
@@ -99,8 +100,6 @@ func snapshotReadContext(ctx context.Context, reserve time.Duration) (context.Co
 }
 
 func (r *snapshotObservation) fetch(ctx context.Context, client controller.Client) {
-	client, closeReads := client.ReadSession()
-	defer closeReads()
 	// The proxy directory can stall independently of /configs. A successful
 	// configuration read still confirms the running mode and listeners.
 	directory, stop := snapshotReadContext(ctx, time.Second)
@@ -123,6 +122,47 @@ func (r *snapshotObservation) fetch(ctx context.Context, client controller.Clien
 		// Never publish a port from a partially decoded response.
 		r.config = controller.Configuration{}
 	}
+}
+
+// Large rule sets can take over 100 ms just to transfer. Most decoding
+// finishes during the mandatory source check.
+const (
+	rulePrefetchTimeout = 250 * time.Millisecond
+	ruleDecodeWait      = 100 * time.Millisecond
+)
+
+// Finish the HTTP read before rechecking ownership. Only decoding may run
+// concurrently with that check. A superseded observation has no receiver.
+func (r *snapshotObservation) prefetchRules(ctx context.Context, client controller.Client) {
+	quick, cancel := context.WithTimeout(ctx, rulePrefetchTimeout)
+	defer cancel()
+	response, err := client.FetchRules(quick)
+	if err != nil {
+		return
+	}
+	ready := make(chan []controller.Rule, 1)
+	r.rules = ready
+	go func() {
+		rows, _ := response.Decode()
+		ready <- rows
+	}()
+}
+
+// Collect only the verified observation, outside the instance lock. A slow
+// or invalid response leaves the usual on-entry read to the rules page.
+func (r *snapshotObservation) initialRules(ctx context.Context, at time.Time) *RuleSnapshot {
+	if r == nil || r.rules == nil {
+		return nil
+	}
+	select {
+	case rows := <-r.rules:
+		if rows != nil {
+			return &RuleSnapshot{State: "ready", Rules: rows, Source: r.source, ObservedAt: at}
+		}
+	case <-ctx.Done():
+	case <-time.After(ruleDecodeWait):
+	}
+	return nil
 }
 
 func (r *snapshotObservation) apply(a *App, out *Snapshot) {
@@ -148,16 +188,18 @@ func (r *snapshotObservation) apply(a *App, out *Snapshot) {
 	out.Mode.Actual = cfg.Mode
 	if r.routingErr != nil {
 		// Active's boolean is not evidence of an inactive route when the query failed.
+		out.TUNNetworkError = true
 		out.TUNActual = nil
 		out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunRouting", "Mihomo has opened TUN, but its routes could not be verified: %w", r.routingErr)
 	} else {
+		out.TUNRuntime = cfg.TUNConfig
 		actual := cfg.TUN && r.routed
 		out.TUNActual = &actual
 		switch {
 		case cfg.TUN && !r.routed:
 			out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunMissing", "Mihomo has opened TUN but its routes are inactive.")
 		case actual != out.TUN:
-			out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunMismatch", "Running TUN differs from the saved policy; restart the service")
+			out.TUNDiagnostic = diag.New("diagnostic.snapshot.tunMismatch", "Running TUN differs from the saved switch. Review TUN settings.")
 		}
 	}
 	if out.TUNDiagnostic != nil {

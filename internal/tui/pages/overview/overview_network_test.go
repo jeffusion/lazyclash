@@ -112,7 +112,7 @@ func TestNetworkRowsAlignLabelsDetailsAndSwitches(t *testing.T) {
 		o.Snapshot.SystemProxy = app.SystemProxyStatus{State: "on", CanDisable: true, Desktop: "GNOME"}
 		o.Snapshot.TUNActual = new(false)
 		for _, width := range []int{36, 44, 46, 66, 100} {
-			for _, style := range []widget.Shape{widget.ShapeCapsule, widget.ShapeFor(false)} {
+			for _, style := range []widget.Shape{{Capsule: true}, {}} {
 				o.Shape = style
 				card := overviewNetworkCard(o, width)
 				view := ansi.Strip(strings.Join(card.Lines, "\n"))
@@ -136,9 +136,6 @@ func TestNetworkRowsAlignLabelsDetailsAndSwitches(t *testing.T) {
 					face := ansi.Cut(line, hit.X, hit.X+hit.W)
 					if hit.W != ansi.StringWidth((widget.Switch{}).View(o.switchOptions(tc.id, ""))) || strings.ContainsAny(line, "○●") || !strings.ContainsAny(face, "░\ue0b6") {
 						t.Fatalf("duplicate marker or missing switch: %q", line)
-					}
-					if tc.id == "system.toggle" && hit.Tooltip.MessageKey != "system.disable" {
-						t.Fatal("no restore hint on desktop switch")
 					}
 				}
 			}

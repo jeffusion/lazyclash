@@ -2,7 +2,8 @@
 package connections
 
 import (
-	"sort"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nelvko/lazyclash/internal/app"
@@ -19,7 +20,7 @@ type Entry struct {
 // History retains the last live sample and connections observed ending in this
 // TUI session. The core does not return closed connections or their final counters.
 type History struct {
-	active                     map[string]controller.Connection
+	active                     map[string]*controller.Connection
 	closed                     []Entry
 	at                         time.Time
 	observed                   bool
@@ -73,47 +74,79 @@ func (s *History) Observe(snapshot app.RuntimeSnapshot, receivedAt time.Time, in
 		}
 		return Rates{}
 	}
-	next := make(map[string]controller.Connection, len(snapshot.Connections.Connections))
-	for _, c := range snapshot.Connections.Connections {
-		next[c.ID] = cloneConnection(c)
-	}
-	rates := Rates{values: make(map[string]Rate, min(len(s.active), len(next)))}
+	s.uploadTotal, s.downloadTotal, s.hasTotals = snapshot.Connections.UploadTotal, snapshot.Connections.DownloadTotal, true
+	return s.observeRows(snapshot.Connections.Connections, at)
+}
+
+// Own the live rows in a single allocation. Only reuse a chain from an
+// earlier owned sample, never a mutable slice from the controller.
+func (s *History) observeRows(sample []controller.Connection, at time.Time) Rates {
+	rows := slices.Clone(sample)
+	next := make(map[string]*controller.Connection, len(rows))
+	rates := Rates{values: make(map[string]Rate, min(len(s.active), len(rows)))}
 	elapsed := at.Sub(s.at)
-	var ended []Entry
-	for id, c := range s.active {
-		if current, present := next[id]; !present || !current.Start.Equal(c.Start) {
-			ended = append(ended, Entry{Connection: c, ClosedAt: at})
-		} else if !s.at.IsZero() {
-			rates.record(&c, &current, elapsed)
+	kept := 0
+	// As in the ID map, the last occurrence wins. Count each lifetime
+	// once so unchanged samples do not need a second scan for closures.
+	for i := len(rows) - 1; i >= 0; i-- {
+		c := &rows[i]
+		if next[c.ID] != nil {
+			continue
+		}
+		next[c.ID] = c
+		if prev := s.active[c.ID]; prev != nil && prev.Start.Equal(c.Start) {
+			kept++
+			if !s.at.IsZero() {
+				rates.record(prev, c, elapsed)
+			}
+			if slices.Equal(prev.Chains, c.Chains) {
+				c.Chains = prev.Chains
+				continue
+			}
+		}
+		c.Chains = append([]string(nil), c.Chains...)
+	}
+	var ended []*controller.Connection
+	if kept < len(s.active) {
+		ended = make([]*controller.Connection, 0, len(s.active)-kept)
+		for id, c := range s.active {
+			if current := next[id]; current == nil || !current.Start.Equal(c.Start) {
+				ended = append(ended, c)
+			}
 		}
 	}
 	s.active, s.at, s.observed = next, at, true
-	s.uploadTotal, s.downloadTotal, s.hasTotals = snapshot.Connections.UploadTotal, snapshot.Connections.DownloadTotal, true
 	if len(ended) > 0 {
 		s.archive(ended)
 	}
 	return rates
 }
 
-func (s *History) archive(ended []Entry) {
-	// Connections ending in one observation share a timestamp. Give them a
-	// deterministic order independent of map iteration.
-	sort.Slice(ended, func(i, j int) bool { return ended[i].Connection.ID < ended[j].Connection.ID })
-	endedStarts := make(map[string]time.Time, len(ended))
-	for _, entry := range ended {
-		endedStarts[entry.Connection.ID] = entry.Connection.Start
-	}
+func (s *History) archive(ended []*controller.Connection) {
+	// A batch shares a timestamp. Sort pointers by ID, then copy only
+	// the rows that fit in the archive so the old sample can be released.
+	slices.SortFunc(ended, func(a, b *controller.Connection) int { return strings.Compare(a.ID, b.ID) })
 	retained := make([]Entry, 0, min(historyLimit, len(ended)+len(s.closed)))
-	retained = append(retained, ended[:min(historyLimit, len(ended))]...)
+	for _, c := range ended[:min(historyLimit, len(ended))] {
+		retained = append(retained, Entry{Connection: *c, ClosedAt: s.at})
+	}
+	if len(retained) == historyLimit || len(s.closed) == 0 {
+		s.closed = retained
+		return
+	}
+	endedStarts := make(map[string]time.Time, len(ended))
+	for _, c := range ended {
+		endedStarts[c.ID] = c.Start
+	}
 	for _, entry := range s.closed {
-		if len(retained) == historyLimit {
-			break
-		}
 		// A lifetime that reappears updates its existing history entry.
 		if start, repeated := endedStarts[entry.Connection.ID]; repeated && start.Equal(entry.Connection.Start) {
 			continue
 		}
 		retained = append(retained, entry)
+		if len(retained) == historyLimit {
+			break
+		}
 	}
 	s.closed = retained
 }

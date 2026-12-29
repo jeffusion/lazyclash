@@ -66,11 +66,16 @@ func (m *Frame) Grid(width int) Grid {
 	grid.CardPadding = m.CardPadding()
 	switch {
 	case m.Height >= spaciousMinHeight && m.Plain:
-		grid.RowGap = 2 // Replace both half-block edges with non-interactive whitespace.
+		grid.RowGap = 2 // Replace both edges with non-interactive whitespace.
 	case m.Height > denseMaxHeight && grid.CardPadding == 0:
 		grid.RowGap = 1
 	}
 	return grid
+}
+
+// With a single spacer, the upper card paints its bottom half-block there.
+func (m *Frame) paintRowGap(grid Grid) bool {
+	return grid.RowGap == 1 && !m.Plain && !m.Dim
 }
 
 func CardHeight(padding int) int {

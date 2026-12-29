@@ -125,11 +125,11 @@ func TestIconStylePreferenceDefaultsAndPersists(t *testing.T) {
 	for _, raw := range []string{`{"Language":"zh-Hans"}`, `{"Language":"zh-Hans","IconStyle":"unknown"}`, `{"Language":"zh-Hans","IconStyle":"auto"}`} {
 		write(t, path, []byte(raw))
 		saved, err := a.ReadPreferences(t.Context())
-		if err != nil || saved.IconStyle != prefs.IconsBasic || string(read(t, path)) != raw {
+		if err != nil || saved.IconStyle != prefs.IconsAuto || string(read(t, path)) != raw {
 			t.Fatalf("reading %s: prefs=%+v err=%v", raw, saved, err)
 		}
 	}
-	for _, style := range []string{prefs.IconsNerd, prefs.IconsBasic} {
+	for _, style := range []string{prefs.IconsNerd, prefs.IconsBasic, prefs.IconsAuto} {
 		testutil.NoError(t, a.SaveIconStylePreference(t.Context(), style))
 		saved, err := a.ReadPreferences(t.Context())
 		if err != nil || saved.IconStyle != style || saved.Language != "zh-Hans" {
@@ -137,7 +137,7 @@ func TestIconStylePreferenceDefaultsAndPersists(t *testing.T) {
 		}
 	}
 	before := string(read(t, path))
-	for _, invalid := range []string{"", "auto", "unknown"} {
+	for _, invalid := range []string{"", "AUTO", "unknown"} {
 		if err := a.SaveIconStylePreference(t.Context(), invalid); err == nil || string(read(t, path)) != before {
 			t.Fatalf("invalid style %q was saved", invalid)
 		}

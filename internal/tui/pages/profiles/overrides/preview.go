@@ -52,6 +52,8 @@ func (v View) Document() (title string, raw []byte, available bool) {
 		return "diff", nil, available
 	case "diagnostics":
 		return "diagnostics", nil, c.diagnosticCount() > 0
+	case "tun":
+		return "tun", nil, len(c.Draft.View.TUNFields) > 0
 	}
 	return "", nil, false
 }
@@ -87,7 +89,8 @@ func (v View) ExpandLabel() string {
 func (v View) paintTabs(surface widget.Surface, x, y, width, height int) []layout.Region {
 	c := v.Workspace
 	tabs := widget.Tabs{
-		Selected: PreviewPrefix + c.PreviewTab, PointerFocus: v.PointerFocus, Focused: c.Page.Focus, Hovered: v.Hover,
+		Decorations: v.Decorations,
+		Selected:    PreviewPrefix + c.PreviewTab, PointerFocus: v.PointerFocus, Focused: c.Page.Focus, Hovered: v.Hover,
 		Variant: widget.LineTabs, Surface: theme.ModalBackground,
 		Plain: v.Plain, Gap: 2,
 	}
@@ -257,6 +260,8 @@ func (v View) inlineViewer() *document.Viewer {
 	switch {
 	case title == "diff":
 		c.Inline.Viewer = v.diffInline()
+	case title == "tun" && available:
+		c.Inline.Viewer = plainViewport(v.TUNPreview())
 	case title == "diagnostics":
 		text := v.Diagnostics()
 		if text == "" {
@@ -333,10 +338,19 @@ func (v View) Diagnostics() string {
 	for _, path := range c.Draft.View.Managed {
 		field := c.Draft.View.Ownership[path]
 		key := "customization.managed"
-		switch field.Effective {
-		case mihomo.EditSourceTUNDefault:
-			key = "customization.managed_tun_default"
-		case mihomo.EditSourceTUN:
+		switch {
+		case path == "tun.enable":
+			key = "customization.managed_tun_switch"
+		case strings.HasPrefix(path, "tun.") && field.Effective == mihomo.EditSourceSettings:
+			value := layout.Clean(mihomo.TUNFieldText(c.Draft.View.TUNFields[strings.TrimPrefix(path, "tun.")]))
+			if value == "" {
+				value = "[]"
+			}
+			lines = append(lines, v.Locale.T("customization.managed_tun_field", path, v.source(field.Input), value))
+			continue
+		case field.Effective == mihomo.EditSourceAutomatic:
+			key = "customization.managed_tun_automatic"
+		case field.Effective == mihomo.EditSourceTUN:
 			key = "customization.managed_tun"
 		}
 		lines = append(lines, v.Locale.T(key, path, v.source(field.Input)))
@@ -344,9 +358,56 @@ func (v View) Diagnostics() string {
 	return strings.Join(lines, "\n")
 }
 
+// TUNPreview is separate from the YAML viewer. Copy, diff and deploy
+// all use the original effective bytes without UI annotations.
+func (v View) TUNPreview() string {
+	report := v.Workspace.Draft.View
+	keys := append([]string{"enable"}, mihomo.TUNSettingKeys()...)
+	var advanced []string
+	for key := range report.TUNFields {
+		if !slices.Contains(keys, key) {
+			advanced = append(advanced, key)
+		}
+	}
+	slices.Sort(advanced)
+	var lines []string
+	for _, key := range append(keys, advanced...) {
+		path := "tun." + key
+		field := report.Ownership[path]
+		value, present := report.TUNFields[key]
+		if !present && field.Effective != mihomo.EditSourceNative {
+			continue
+		}
+		label := layout.Clean(path)
+		if present {
+			text := layout.Clean(mihomo.TUNFieldText(value))
+			if text == "" {
+				if _, ok := value.(string); ok {
+					text = `""`
+				} else if value == nil {
+					text = "null"
+				} else {
+					text = "[]"
+				}
+			}
+			label += " = " + text
+		}
+		lines = append(lines, label+"  ·  "+v.source(field.Effective))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (v View) source(source mihomo.EditSource) string {
 	key := "base"
 	switch source {
+	case mihomo.EditSourceSettings:
+		return v.Locale.T("tun.settings.pinned")
+	case mihomo.EditSourceTUN:
+		return v.Locale.T("customization.origin.tun")
+	case mihomo.EditSourceNative:
+		return v.Locale.T("tun.settings.native")
+	case mihomo.EditSourceAutomatic:
+		return v.Locale.T("tun.auto")
 	case mihomo.EditSourceOverlay:
 		key = "profile"
 	case mihomo.EditSourceGlobalOverlay:

@@ -151,8 +151,10 @@ func (m *Frame) groupHeader(gi, width int, cols HeaderColumns) (layout.Block, st
 	if back {
 		arrowX = ansi.StringWidth(marker)
 		arrowWidth = m.Icons.SlotWidth(IconBack)
-		marker += m.Icons.Prefix(IconBack)
+		marker += m.Shape.Decorations.Icon(IconBack, m.Icons.Prefix(IconBack), theme.Accent)
 		arrow = strings.Repeat(" ", arrowWidth) // Keep the count aligned with the directory.
+	} else {
+		arrow = m.Shape.Decorations.Icon(GroupArrow(expanded), arrow, theme.Muted)
 	}
 	color := theme.Foreground
 	if expanded {

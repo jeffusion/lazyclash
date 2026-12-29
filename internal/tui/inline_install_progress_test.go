@@ -19,6 +19,7 @@ import (
 )
 
 func TestInlineInstallGlobalStatusFollowsTheCommittedCore(t *testing.T) {
+	usePlainInstallCard(t)
 	for _, width := range []int{76, 160} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			m := ready(&fakeBackend{})
@@ -118,6 +119,7 @@ func TestInstallCheckmarkRequiresCommittedCore(t *testing.T) {
 }
 
 func TestInlineInstallationRetainsOverlappingTransfersWhenUpdatesQueueFills(t *testing.T) {
+	usePlainInstallCard(t)
 	b := &fakeBackend{install: func(_ context.Context, _ app.InstallPlan, _ download.Config, report func(download.Progress)) (app.InstallResult, error) {
 		report(download.Progress{Stage: "download", Downloaded: 120, Total: 120})
 		report(download.Progress{Stage: "geodata"})

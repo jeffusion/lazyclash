@@ -28,7 +28,7 @@ func (m *Model) handleKey(v tea.KeyPressMsg) (tea.Cmd, bool) {
 			return cmd, false
 		}
 	}
-	if key == "esc" || key == "?" || key == "？" || key == "f1" {
+	if key == "esc" || key == "?" || key == "？" {
 		_, _, editing := m.activeInputField()
 		if m.tooltip.key(v, m.tooltipFocus(), editing || m.network.Open && m.network.EditingText()) {
 			if m.tooltip.open != "" && m.tooltip.open == m.tooltip.offscreen.ID {
@@ -371,15 +371,7 @@ func (m *Model) formKey(k tea.KeyPressMsg) tea.Cmd {
 	case "tun-confirm":
 		return m.confirmationKey(k, &m.tunFocus, "tun", m.tunConfirmationAction)
 	case terminalForm:
-		if m.terminalPrompt.activation() && !k.IsRepeat {
-			switch k.String() {
-			case "q":
-				return m.requestQuit()
-			case "esc":
-				return m.terminalPromptAction("terminalPrompt.cancel")
-			}
-		}
-		return m.confirmationKey(k, &m.terminalPrompt.focus, "terminalPrompt", m.terminalPromptAction)
+		return m.terminalPromptKey(k)
 	case iconPreviewForm:
 		return m.confirmationKey(k, &m.iconPreviewFocus, "icons", m.iconPreviewAction)
 	case lingerForm:

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/service/internal/syscmd"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
@@ -238,6 +239,10 @@ func (s *Systemd) Inspect(ctx context.Context) (Status, error) {
 	if err != nil {
 		return status, err
 	}
+	return s.withLinger(ctx, status)
+}
+
+func (s *Systemd) withLinger(ctx context.Context, status Status) (Status, error) {
 	// Linger applies only to a user manager.
 	if s.Scope != System {
 		status.LingerKnown, status.Linger = s.linger(ctx)
@@ -248,24 +253,41 @@ func (s *Systemd) Inspect(ctx context.Context) (Status, error) {
 // InspectProcess observes the unit and its current main process in one
 // systemctl query. Inspect also reads the user manager's linger state.
 func (s *Systemd) InspectProcess(ctx context.Context) (Status, error) {
+	status, _, err := s.showProcess(ctx, false)
+	return status, err
+}
+
+func (s *Systemd) showProcess(ctx context.Context, ownership bool) (Status, []byte, error) {
 	name, err := s.unit()
 	if err != nil {
-		return Status{}, err
+		return Status{}, nil, err
 	}
 	version, err := s.managerVersion(ctx)
 	if err != nil {
-		return Status{}, err
+		return Status{}, nil, err
 	}
 	// systemctl 219 exits with status 1 for an unknown property, even if
 	// it successfully returned every other property in the request.
 	properties := "--property=LoadState,ActiveState,SubState,MainPID,ExecMainPID,ExecMainStartTimestampMonotonic,Result,ExecMainStatus"
+	if version >= 232 {
+		properties += ",InvocationID"
+	}
 	if version >= 235 {
 		properties += ",NRestarts"
 	}
-	out, err := s.command(ctx, "systemctl", "--user", "show", name, properties+",UnitFileState")
-	if err != nil {
-		return Status{}, diag.New("diagnostic.service.inspect", "cannot query %s on systemd %d: %w", name, version, err)
+	properties += ",UnitFileState"
+	if ownership {
+		properties += "," + unitOwnershipFields
 	}
+	out, err := s.command(ctx, "systemctl", "--user", "show", name, properties)
+	if err != nil {
+		return Status{}, nil, diag.New("diagnostic.service.inspect", "cannot query %s on systemd %d: %w", name, version, err)
+	}
+	status, err := s.parseProcess(ctx, name, version, out)
+	return status, out, err
+}
+
+func (s *Systemd) parseProcess(ctx context.Context, name string, version int, out []byte) (Status, error) {
 	status := Status{Scope: s.ServiceScope(), State: "unknown"}
 	load := ""
 	for line := range strings.SplitSeq(string(out), "\n") {
@@ -282,6 +304,8 @@ func (s *Systemd) InspectProcess(ctx context.Context) (Status, error) {
 			status.SubState = value
 		case "Result":
 			status.Result = value
+		case "InvocationID":
+			status.Invocation = value
 		case "ExecMainStatus":
 			exit, err := strconv.Atoi(value)
 			if err != nil || exit < 0 {
@@ -314,6 +338,17 @@ func (s *Systemd) InspectProcess(ctx context.Context) (Status, error) {
 		status.State = "not-found"
 	}
 	status.Active = status.State == "active"
+	// The user bus can reach a service outside the caller's network
+	// namespace. Reject that observation before a configuration transaction
+	// treats an active listener in another namespace as a dormant policy.
+	if status.Active && s.Home != "" {
+		record, _ := ReadInstance(filepath.Join(s.Home, "installation"))
+		if record.Network {
+			if err := tun.VerifyNamespace(status.PID); err != nil {
+				return Status{}, err
+			}
+		}
+	}
 	// ExecMain* can describe the last run even after exit. Only associate its
 	// timestamp with an active, matching current MainPID.
 	mainPID, _ := strconv.Atoi(systemdProperty(out, "ExecMainPID"))
@@ -370,6 +405,14 @@ func (s *Systemd) PrepareIdentity(ctx context.Context) error {
 }
 
 func (s *Systemd) content(ctx context.Context, bin, config, data string) (string, error) {
+	var record InstanceRecord
+	if s.Home != "" {
+		record, _ = ReadInstance(filepath.Join(s.Home, "installation"))
+	}
+	return s.definition(ctx, bin, config, data, record.Network)
+}
+
+func (s *Systemd) definition(ctx context.Context, bin, config, data string, network bool) (string, error) {
 	version, err := s.managerVersion(ctx)
 	if err != nil {
 		return "", err
@@ -384,6 +427,15 @@ func (s *Systemd) content(ctx context.Context, bin, config, data string) (string
 			return "", diag.New("diagnostic.service.dollarPath", "systemd %d requires service paths without a dollar sign ($)", version)
 		}
 		return quoteArg(path)
+	}
+	if network {
+		if s.Home == "" || s.Lifecycle == "" {
+			return "", errors.New("network authorization requires verified service lifecycle hooks")
+		}
+		if s.ServiceScope() == System && version < 229 {
+			return "", errors.New("this systemd does not support ambient CAP_NET_ADMIN")
+		}
+		config = BootPath(filepath.Join(s.Home, "installation"))
 	}
 	paths := []string{bin, config, data}
 	for i := range paths {
@@ -401,7 +453,12 @@ func (s *Systemd) content(ctx context.Context, bin, config, data string) (string
 	} else {
 		content += "StartLimitIntervalSec=60s\nStartLimitBurst=5\n\n[Service]\nType=exec\n"
 	}
-	content += "ExecStart=" + prefix + paths[0] + " -d " + paths[2] + " -f " + paths[1] + "\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=15s\nKillMode=control-group\nStandardOutput=null\nStandardError=null\nUMask=0077\nNoNewPrivileges=true\n"
+	content += "ExecStart=" + prefix + paths[0] + " -d " + paths[2] + " -f " + paths[1] + "\nRestart=on-failure\nRestartSec=2s\nTimeoutStopSec=15s\nKillMode=control-group\nStandardOutput=null\nStandardError=null\nUMask=0077\n"
+	if network && scope == User {
+		content += "NoNewPrivileges=false\n"
+	} else {
+		content += "NoNewPrivileges=true\n"
+	}
 	// Mihomo's launch environment can otherwise override the generated YAML,
 	// including redirecting the authentication-free Unix listener.
 	content += "Environment=CLASH_CONFIG_STRING= CLASH_OVERRIDE_EXTERNAL_UI_DIR= CLASH_OVERRIDE_EXTERNAL_CONTROLLER= CLASH_OVERRIDE_EXTERNAL_CONTROLLER_TLS= CLASH_OVERRIDE_EXTERNAL_CONTROLLER_UNIX= CLASH_OVERRIDE_EXTERNAL_CONTROLLER_PIPE= CLASH_OVERRIDE_EXTERNAL_CONTROLLER_ROUTING_MARK= CLASH_OVERRIDE_SECRET=\n"
@@ -410,12 +467,36 @@ func (s *Systemd) content(ctx context.Context, bin, config, data string) (string
 		target = "multi-user.target"
 		content += "User=" + s.Account() + "\nGroup=" + s.Account() + "\n"
 		// Only the fixed hooks run as root. The core always runs under the
-		// dedicated account, with no capabilities and a read-only system.
+		// dedicated account with a read-only system.
 		if legacy {
-			content += "PermissionsStartOnly=true\nReadOnlyDirectories=/\nProtectHome=true\nPrivateTmp=true\nReadWriteDirectories=" + paths[2] + "\nCapabilityBoundingSet=\n"
+			writable := paths[2]
+			if network && version < 233 {
+				// On systemd 229–232 PermissionsStartOnly skips the UID
+				// change for hooks, but not the read-only mount namespace.
+				// The root hooks atomically publish boot.yaml and status
+				// under Home and coordinate only in the UID 0 slot. DAC
+				// still limits the dedicated core account to runtime.
+				if filepath.Clean(s.Home) == "/" || filepath.Clean(data) != filepath.Join(s.Home, "installation", "runtime") {
+					return "", errors.New("invalid system service runtime directory")
+				}
+				home, err := quote(s.Home)
+				if err != nil {
+					return "", err
+				}
+				writable = home + ` "` + tun.SystemOwnerDirectory + `"`
+			}
+			content += "PermissionsStartOnly=true\nReadOnlyDirectories=/\nProtectHome=true\nPrivateTmp=true\nReadWriteDirectories=" + writable + "\n"
 		} else {
-			content += "ProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + paths[2] + "\nCapabilityBoundingSet=\nAmbientCapabilities=\n"
+			content += "ProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + paths[2] + "\n"
 			prefix = "+:"
+		}
+		if network {
+			content += "CapabilityBoundingSet=CAP_NET_ADMIN\nAmbientCapabilities=CAP_NET_ADMIN\n"
+		} else {
+			content += "CapabilityBoundingSet=\n"
+			if !legacy {
+				content += "AmbientCapabilities=\n"
+			}
 		}
 	}
 	if s.Lifecycle != "" {
@@ -514,26 +595,72 @@ func (s *Systemd) reloadInstalled(ctx context.Context) error {
 	return nil
 }
 
+const unitOwnershipFields = "FragmentPath,DropInPaths,NeedDaemonReload"
+
+// InspectOwned also reports the user manager's linger policy.
+func (s *Systemd) InspectOwned(ctx context.Context, bin, config, data string) (Status, error) {
+	return s.inspectOwned(ctx, bin, config, data, true)
+}
+
+// InspectOwnedProcess checks ownership and process state in one manager
+// reply, without querying autostart policy. The result is a point-in-time observation.
+func (s *Systemd) InspectOwnedProcess(ctx context.Context, bin, config, data string) (Status, error) {
+	return s.inspectOwned(ctx, bin, config, data, false)
+}
+
+func (s *Systemd) inspectOwned(ctx context.Context, bin, config, data string, linger bool) (Status, error) {
+	_, path, err := s.verifyDefinition(ctx, bin, config, data)
+	if err != nil {
+		return Status{}, err
+	}
+	status, out, err := s.showProcess(ctx, true)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := verifyLoadedDefinition(out, path); err != nil {
+		return Status{}, err
+	}
+	if linger {
+		status, err = s.withLinger(ctx, status)
+		if err != nil {
+			return Status{}, err
+		}
+	}
+	// The unit on disk may have changed while either command ran.
+	if _, _, err := s.verifyDefinition(ctx, bin, config, data); err != nil {
+		return Status{}, err
+	}
+	return status, nil
+}
+
 // Verify checks that this installation owns the exact unit definition currently
 // known to the manager. Drop-ins are rejected because they can change ExecStart.
 func (s *Systemd) Verify(ctx context.Context, bin, config, data string) error {
-	name, err := s.unit()
+	name, path, err := s.verifyDefinition(ctx, bin, config, data)
 	if err != nil {
 		return err
 	}
-	expected, err := s.content(ctx, bin, config, data)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(s.UnitDir, name)
-	if err := verifyFile(path, expected); err != nil {
-		return err
-	}
-
-	out, err := s.command(ctx, "systemctl", "--user", "show", name, "--property=FragmentPath,DropInPaths,NeedDaemonReload")
+	out, err := s.command(ctx, "systemctl", "--user", "show", name, "--property="+unitOwnershipFields)
 	if err != nil {
 		return diag.New("diagnostic.service.verifyLoaded", "verify loaded service ownership: %w", err)
 	}
+	return verifyLoadedDefinition(out, path)
+}
+
+func (s *Systemd) verifyDefinition(ctx context.Context, bin, config, data string) (name, path string, err error) {
+	name, err = s.unit()
+	if err != nil {
+		return "", "", err
+	}
+	expected, err := s.content(ctx, bin, config, data)
+	if err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(s.UnitDir, name)
+	return name, path, verifyFile(path, expected)
+}
+
+func verifyLoadedDefinition(out []byte, path string) error {
 	fragment := ""
 	for line := range strings.SplitSeq(string(out), "\n") {
 		key, value, ok := strings.Cut(line, "=")
@@ -733,4 +860,47 @@ func (s *Systemd) SetEnabled(ctx context.Context, enabled bool) error {
 		return diag.New("diagnostic.service.enableConfirm", "systemd did not confirm the requested service activation setting")
 	}
 	return nil
+}
+
+// SetNetwork switches between the two exact definitions of the same unit.
+// Replacing its file leaves the service manager and enablement links intact.
+// It is idempotent so an interrupted authorization can be rolled back safely.
+func (s *Systemd) SetNetwork(ctx context.Context, network bool) error {
+	name, err := s.unit()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.UnitDir, name)
+	base := filepath.Join(s.Home, "installation")
+	definition := func(enabled bool) (string, error) {
+		return s.definition(ctx, BinaryPath(base, enabled), filepath.Join(base, "current", "config.yaml"), filepath.Join(base, "runtime"), enabled)
+	}
+	next, err := definition(network)
+	if err != nil {
+		return err
+	}
+	if err := verifyFile(path, next); err != nil {
+		old, err := definition(!network)
+		if err != nil {
+			return err
+		}
+		if err := verifyFile(path, old); err != nil {
+			return err
+		}
+		if err := store.Replace(path, []byte(next), []byte(old), 0600); err != nil {
+			return err
+		}
+	}
+	s.installedContent = next
+	if err := s.reloadInstalled(ctx); err != nil {
+		return err
+	}
+	if err := verifyFile(path, next); err != nil {
+		return err
+	}
+	out, err := s.command(ctx, "systemctl", "--user", "show", name, "--property="+unitOwnershipFields)
+	if err != nil {
+		return err
+	}
+	return verifyLoadedDefinition(out, path)
 }

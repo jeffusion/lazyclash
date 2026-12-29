@@ -65,9 +65,18 @@ func TestMihomoAdditionalListenerIntegration(t *testing.T) {
 	}
 	httpClient := Client{BaseURL: "http://" + controller, Secret: secret}
 	startIntegrationCore(t, ctx, bin, home, path, httpClient)
-	if err := httpClient.ConfirmProxyPorts(ctx, map[string]int{"mixed-port": 0, "port": opts.HTTPPort, "socks-port": opts.SOCKSPort, "redir-port": 0, "tproxy-port": 0}); err != nil {
-		t.Fatal("core listener status differs from applied configuration", err)
+	waitIntegrationListener(t, ctx, opts.HTTPPort)
+	waitIntegrationListener(t, ctx, opts.SOCKSPort)
+	// TCP can already accept connections while /configs still reports
+	// socks-port as zero. Require the entire report, including disabled
+	// ports, to match within the same startup bound as other probes.
+	ports := map[string]int{
+		"mixed-port": 0, "port": opts.HTTPPort, "socks-port": opts.SOCKSPort,
+		"redir-port": 0, "tproxy-port": 0,
 	}
+	waitIntegrationReady(t, ctx, "proxy port configuration", func(ctx context.Context) bool {
+		return httpClient.ConfirmProxyPorts(ctx, ports) == nil
+	})
 	if bad := (Client{BaseURL: "http://" + controller, Secret: "old"}).Ping(ctx); bad == nil {
 		t.Fatal("controller ignored the API credential")
 	}
@@ -78,13 +87,6 @@ func TestMihomoAdditionalListenerIntegration(t *testing.T) {
 	httpsClient := Client{BaseURL: "https://" + opts.HTTPSAddress, Secret: secret, HTTP: &http.Client{Transport: transport}}
 	if err := httpsClient.Ping(ctx); err != nil {
 		t.Fatal("TLS API did not accept the managed certificate and credential", err)
-	}
-	for _, port := range []int{opts.HTTPPort, opts.SOCKSPort} {
-		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
-		if err != nil {
-			t.Fatal("proxy listener unavailable", err)
-		}
-		_ = conn.Close()
 	}
 	conn, err := net.DialTimeout("unix", filepath.Join(home, "control.sock"), time.Second)
 	if err != nil {

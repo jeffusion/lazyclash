@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/download"
@@ -38,21 +40,27 @@ type App struct {
 	Service                 Services
 	PlatformError           error
 	// Replacements are narrow seams for deterministic business/HTTP tests.
-	Version         func(context.Context, string) (string, error)
-	Validate        func(context.Context, string, string, string) error
-	HTTP            *http.Client
-	controlClient   func(manifest) controller.Client
-	tunNetwork      func(string, string) (tunControl, error)
-	proxyMutations  proxyMutations
-	CheckPorts      func(controller string, mixedPort int) error
-	ProbeProxy      func(context.Context, int) error
-	ProbeUDP        func(int, []int) bool
-	Resolve         func(context.Context, string, download.Config) (release.Info, error)
-	QueryLatest     func(context.Context, mihomo.Channel, download.Config) (string, error)
-	DownloadRelease func(context.Context, string, release.Info, download.Config, func(download.Progress)) error
-	DownloadGeo     func(context.Context, string, string, download.Config, func(download.Progress)) error
-	TestFile        func(context.Context, release.Info, download.Config) error
-	DiskSpace       func(string) (uint64, error)
+	Version          func(context.Context, string) (string, error)
+	Validate         func(context.Context, string, string, string) error
+	HTTP             *http.Client
+	controlClient    func(manifest) controller.Client
+	tunNetwork       func(string, string, bool) (tunControl, error)
+	tunIPv6Available func(context.Context) bool
+	tunDeviceFamily  func(string) (bool, bool)
+	proxyMutations   proxyMutations
+	lastApplied      atomic.Pointer[parsedGeneration]
+	sourceRecheck    atomic.Pointer[sourceRecheck]
+	cancelPollRead   atomic.Pointer[context.CancelFunc]
+	nodeReadUntil    time.Time // Under the instance lock. Carries no data or authority.
+	CheckPorts       func(controller string, mixedPort int) error
+	ProbeProxy       func(context.Context, int) error
+	ProbeUDP         func(int, []int) bool
+	Resolve          func(context.Context, string, download.Config) (release.Info, error)
+	QueryLatest      func(context.Context, mihomo.Channel, download.Config) (string, error)
+	DownloadRelease  func(context.Context, string, release.Info, download.Config, func(download.Progress)) error
+	DownloadGeo      func(context.Context, string, string, download.Config, func(download.Progress)) error
+	TestFile         func(context.Context, release.Info, download.Config) error
+	DiskSpace        func(string) (uint64, error)
 }
 
 func New(home, name string) (*App, error) {
@@ -200,8 +208,34 @@ func (a *App) locked(ctx context.Context, fn func() error) error {
 }
 
 // A repeated uninstall must recognize completion of its original request.
-// Only this entry point holds the account binding lock before the home lock.
 func (a *App) lockedAfterRecovery(ctx context.Context, fn func(removedID string) error) error {
+	return a.withInstanceLocks(ctx, func(needsBinding bool) error {
+		removedID, err := a.recoverRemovalLocked(ctx)
+		if err != nil {
+			return err
+		}
+		if err := a.cleanGeoCandidates(); err != nil {
+			return err
+		}
+		if err := a.recover(ctx); err != nil {
+			return err
+		}
+		if needsBinding {
+			// An existing installation can claim the binding only when its
+			// manifest identifies this service as its owner.
+			if _, _, err := a.load(); err == nil {
+				if err := a.bindUserInstance(); err != nil {
+					return err
+				}
+			}
+		}
+		return fn(removedID)
+	})
+}
+
+// Hold the account binding before the home lock, including for explicit
+// recovery of an interrupted foreground authorization.
+func (a *App) withInstanceLocks(ctx context.Context, fn func(needsBinding bool) error) error {
 	var needsBinding bool
 	if a.userBinding != "" {
 		unlock, err := store.Lock(ctx, a.userBinding)
@@ -220,24 +254,5 @@ func (a *App) lockedAfterRecovery(ctx context.Context, fn func(removedID string)
 		return err
 	}
 	defer unlock()
-	removedID, err := a.recoverRemovalLocked(ctx)
-	if err != nil {
-		return err
-	}
-	if err := a.cleanGeoCandidates(); err != nil {
-		return err
-	}
-	if err := a.recover(ctx); err != nil {
-		return err
-	}
-	if needsBinding {
-		// An existing installation can claim the binding only when its
-		// manifest identifies this service as its owner.
-		if _, _, err := a.load(); err == nil {
-			if err := a.bindUserInstance(); err != nil {
-				return err
-			}
-		}
-	}
-	return fn(removedID)
+	return fn(needsBinding)
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
+	"github.com/nelvko/lazyclash/internal/tui/theme"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
@@ -140,7 +141,7 @@ func (m *Model) renderGeoManager(base string) (string, []layout.Region) {
 		running = g.running
 	}
 	view := settings.GeoView{Locale: m.locale, Files: g.files, Running: running, Busy: m.busy,
-		Method: m.downloads.Saved.Normalized().Method, Spinner: m.spinner.View(), Message: g.result, Failed: g.failed,
+		Method: m.downloads.Saved.Normalized().Method, Spinner: m.decorations.Spinner(m.spinner.View(), theme.Accent), Message: g.result, Failed: g.failed,
 		Auto: m.snapshot.CoreSettings.GeoAutoUpdate == "on", Interval: m.snapshot.CoreSettings.GeoUpdateInterval}
 	if g.readCancel != nil {
 		view.Message, view.Failed = m.tr("geo.reading"), false

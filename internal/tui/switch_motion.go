@@ -41,7 +41,7 @@ func (s switchMotion) position(id string) *float64 {
 }
 
 func (m *Model) animateSwitch(id string, on bool) {
-	if m.lowColor() || m.blurred || m.quitting {
+	if m.lowColor() || m.blurred || m.quitting || m.capabilities.ReducedMotion() {
 		return
 	}
 	to := 0.0
@@ -93,7 +93,7 @@ func (m *Model) syncSwitchMotion() tea.Cmd {
 		// A partially covered control can still have visible cells.
 		m.renderLayout()
 	}
-	if len(s.slides) == 0 || m.lowColor() || m.blurred || m.quitting {
+	if len(s.slides) == 0 || m.lowColor() || m.blurred || m.quitting || m.capabilities.ReducedMotion() {
 		// The frame still owns its locked switch cells until the next layout.
 		s.slides, s.due = nil, time.Time{}
 		return nil
@@ -119,10 +119,10 @@ func (m *Model) syncSwitchMotion() tea.Cmd {
 }
 
 func (m *Model) switchFrameInterval() time.Duration {
-	if m.switchGraphics.available() {
+	if m.graphicalSwitches() {
 		return time.Second / switchImageFPS
 	}
-	if m.switchGlyphs.capsule() {
+	if m.capabilities.CapsuleGlyphs() {
 		return 18 * time.Millisecond
 	}
 	return time.Second / 60
@@ -156,7 +156,7 @@ func (m *Model) advanceSwitchMotion(tick switchTick) tea.Cmd {
 			continue
 		}
 		progress := t * t * (3 - 2*t)
-		if m.switchGraphics.available() || m.switchGlyphs.capsule() {
+		if m.graphicalSwitches() || m.capabilities.CapsuleGlyphs() {
 			progress = capsuleProgress(t)
 		}
 		slide.position = slide.from + (slide.to-slide.from)*progress

@@ -22,8 +22,9 @@ func (m *Model) providerFrame() *providers.Frame {
 	visible := m.providersOpen && !m.listsStale() && m.page == string(kind) && !m.busy && !m.quitting && !m.sidebarOpen &&
 		!m.network.Open && !m.wizard.Open && !m.downloads.Open && m.form == "" && !m.notification.Panel.Open && m.ctx.Err() == nil
 	return &providers.Frame{
-		Icons: m.icons(),
-		Model: &m.providers, Context: m.ctx, Access: providers.AccessFor(m.backend, kind), Locale: m.locale,
+		Decorations: m.decorations,
+		Icons:       m.icons(),
+		Model:       &m.providers, Context: m.ctx, Access: providers.AccessFor(m.backend, kind), Locale: m.locale,
 		Source: providers.Source{
 			ListSource: corestatus.ListSourceOf(&m.snapshot), Profile: m.snapshot.Applied, Version: m.snapshot.RunningVersion,
 		},
@@ -84,7 +85,7 @@ func (m *Model) updateProviders(msg tea.Msg) tea.Cmd {
 		if !m.listsStale() && result.Source == frame.Source {
 			switch result.Kind {
 			case providers.Rules:
-				m.rules.Stop()
+				m.rules.ResetRead()
 			case providers.Proxies:
 				refresh = m.requestCoreRefresh()
 			}
@@ -105,6 +106,8 @@ type providerBatch struct {
 	names     []string
 }
 
+func providerUpdateKey(page string) string { return "provider-update:" + page }
+
 func (m *Model) publishProviderSuccess(kind providers.Kind, name string) {
 	n := &m.notification
 	b := &m.providerBatch
@@ -121,7 +124,7 @@ func (m *Model) publishProviderSuccess(kind providers.Kind, name string) {
 	}
 	// One summary per collection kind. A later batch replaces an earlier one
 	// that is still on screen.
-	key := "provider-update:" + string(kind)
+	key := providerUpdateKey(string(kind))
 	index := slices.IndexFunc(n.Items, func(item notice.Item) bool { return item.Key == key })
 	n.Publish(notice.Item{
 		Operation: b.operation, Key: key, Page: string(kind),

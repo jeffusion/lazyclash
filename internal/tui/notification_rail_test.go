@@ -54,7 +54,7 @@ func TestNotificationRailUsesColorIndependentlyOfCapsuleFont(t *testing.T) {
 	m := ready(&fakeBackend{snapshot: settingsTestSnapshot()})
 	directionCleanup(t, &m)
 	m.noColor, m.colorProfile = false, colorprofile.TrueColor
-	m.switchGlyphs = switchGlyphs{}
+	m.capabilities = textCapabilities(false)
 	if m.dashboardOptions().NotificationStyle != widget.NotificationRail {
 		t.Fatal("a rail does not need private-use glyphs")
 	}

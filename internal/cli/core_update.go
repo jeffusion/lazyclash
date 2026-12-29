@@ -83,6 +83,9 @@ func newUpgradeCommand(backend func() *app.App) *cobra.Command {
 		default:
 			return errors.New(locale.T("core_update.unavailable"))
 		}
+		if check.NetworkAuthorized {
+			fmt.Fprintln(cmd.ErrOrStderr(), locale.T("diagnostic.warning.authorizedReplacement"))
+		}
 		if !yes {
 			fmt.Fprint(cmd.ErrOrStderr(), locale.T("cli.core_update.prompt"))
 			confirmed, err := readConfirmation(cmd.Context(), cmd.InOrStdin())

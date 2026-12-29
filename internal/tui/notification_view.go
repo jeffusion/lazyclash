@@ -27,7 +27,7 @@ func notificationLayout(o dashboardOptions, headerActions ...layout.Region) []no
 		right = 3
 	}
 	rightEdge := o.Width - right
-	// Right-side header actions may be covered, but the title, compact
+	// Most header actions may be covered, but the title, compact
 	// navigation and core status must remain readable.
 	page := "▎ " + pageTitle(o.Page, o.Locale)
 	heading := dashboardHeaderTitle(o, g, page)
@@ -46,7 +46,11 @@ func notificationLayout(o dashboardOptions, headerActions ...layout.Region) []no
 	// A card originally confined to row zero can be wider than the space
 	// beside the title. Keep the title and retry actions clear when moving it.
 	protected := append(inputTargets, layout.Region{Y: g.HeaderY, W: rightEdge - cornerWidth, H: 1})
-	if hasError {
+	// An update can finish just before the user closes a provider panel.
+	// Keep its return target available while the confirmation is visible.
+	providerResult := len(items) == 1 && items[0].Key == providerUpdateKey(o.Page)
+	keepHeader := hasError || providerResult
+	if keepHeader {
 		protected = append(protected, headerActions...)
 	}
 	if cards := notice.Anchored(o.noticeView(), rightEdge, inputTargets, protected); len(cards) > 0 {
@@ -110,9 +114,9 @@ func notificationLayout(o dashboardOptions, headerActions ...layout.Region) []no
 		}
 		x, y, compact = rightEdge-width, 0, true
 	}
-	// A failed operation can be retried from a page header action. Keep the
-	// actual button cells available even when the error outlives this page.
-	if hasError {
+	// Leave room for retry and return actions, including when an error
+	// outlives the page where it occurred.
+	if keepHeader {
 		for _, action := range headerActions {
 			if action.X < x+width && action.X+action.W > x && action.Y >= y && action.Y < bottom {
 				y = max(y, action.Y+action.H)
@@ -130,7 +134,22 @@ func notificationLayout(o dashboardOptions, headerActions ...layout.Region) []no
 		area.X = rightEdge - area.W
 		compact = true
 	}
+	// The separator above the toolbar can use the page width. Avoid
+	// covering the first group's actions with the confirmation's padding.
+	if providerResult && area.Y != g.HeaderY && area.Y < g.ContentY {
+		area.W = max(area.W, g.Width)
+		area.X, area.H, compact = rightEdge-area.W, 1, true
+	}
 	cards := notice.Place(o.noticeView(), area, compact, inputTargets)
+	if providerResult && (len(cards) == 0 || len(cards[0].IDs) == 0) {
+		// A long provider name may need more rows than remain between
+		// the button and search. Prefer a complete result below the toolbar.
+		width := min(notice.MaxWidth, rightEdge)
+		slot := layout.Region{X: rightEdge - width, Y: g.Y, W: width, H: min(o.Height/3, dashboardContentBottom(o)-g.Y)}
+		if more := notice.Place(o.noticeView(), slot, true, protected); len(more) == 1 && len(more[0].IDs) > 0 {
+			return more
+		}
+	}
 	return notice.Inset(o.noticeView(), area, compact, cards, protected)
 }
 
@@ -221,7 +240,7 @@ func notificationInputs(o dashboardOptions, g frame.Geometry) []layout.Region {
 }
 
 func (o dashboardOptions) noticeView() notice.View {
-	return notice.View{Locale: o.Locale, Icons: o.Icons, Focus: o.Focus, Hover: o.Hover, Page: o.Page, Spinner: o.Spinner,
+	return notice.View{Decorations: o.decorations, Locale: o.Locale, Icons: o.Icons, Focus: o.Focus, Hover: o.Hover, Page: o.Page, Spinner: o.Spinner,
 		Busy: o.Busy, PlainButtons: o.PlainButtons, NotificationStyle: o.NotificationStyle, Now: o.Now,
 		Notifications: o.Notifications, Held: o.heldNotice, Bottom: dashboardContentBottom(o)}
 }

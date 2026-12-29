@@ -202,7 +202,7 @@ func (m *Model) renderCustomization(base string) (string, []layout.Region) {
 		}
 		if footerRow > row {
 			edge := widget.InputBorder(c.Page.Focus == customText, m.hover == customText, false)
-			block := layout.Block{Lines: widget.ModalTextarea(&c.Text, inner, footerRow-row, edge)}
+			block := layout.Block{Lines: widget.ModalTextarea(&c.Text, inner, footerRow-row, edge, m.decorations)}
 			if !m.busy {
 				block.Targets = []layout.Region{{ID: customText, W: inner, H: len(block.Lines)}}
 			}

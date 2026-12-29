@@ -27,16 +27,17 @@ func Colors(kind string) Palette {
 	}
 }
 
-func (p Palette) prefix(icons widget.Icons) string {
+func (p Palette) prefix(o View) string {
 	if p.marker == "" {
 		return ""
 	}
-	return theme.Render(icons.Prefix(p.marker), p.Signal, p.Background, false)
+	slot := o.Decorations.Icon(p.marker, o.Icons.Prefix(p.marker), p.Signal)
+	return theme.Render(slot, p.Signal, p.Background, false)
 }
 
 func (p Palette) button(id, label string, kind widget.ButtonKind, width int, o View) string {
 	label = layout.Crop(strings.Trim(label, "[] "), max(1, width-4))
-	options := widget.ButtonOptions{
+	options := widget.ButtonOptions{Decorations: o.Decorations,
 		Kind: kind, Surface: p.Background, TextColor: p.foreground,
 		Focused: o.Focus == id, Hovered: o.Hover == id, Plain: o.PlainButtons,
 	}

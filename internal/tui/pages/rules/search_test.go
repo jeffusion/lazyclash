@@ -1,12 +1,38 @@
 package rules
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/nelvko/lazyclash/internal/i18n"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
 )
+
+func BenchmarkRuleSearch50000(b *testing.B) {
+	m := New(i18n.New(i18n.English))
+	m.Received, m.Snapshot.State = true, "ready"
+	for i := range 50000 {
+		host := "edge"
+		if i%5 == 0 {
+			host = "region"
+		}
+		m.Snapshot.Rules = append(m.Snapshot.Rules, controller.Rule{
+			Index: i, Type: "DomainSuffix", Payload: fmt.Sprintf("%s-%05d.example.invalid", host, i), Proxy: "DIRECT",
+		})
+	}
+	for _, query := range []string{"example", "edge", "region", "0099", "missing", "index:2222"} {
+		b.Run(query, func(b *testing.B) {
+			m.Search.SetValue(query)
+			b.ReportAllocs()
+			for b.Loop() {
+				m.list = nil
+				m.List(false)
+			}
+			b.ReportMetric(float64(len(m.List(false).Rows)), "matched")
+		})
+	}
+}
 
 func TestRuleSearchMatchesOriginalNumbersAndSeparateFields(t *testing.T) {
 	m := New(i18n.New(i18n.English))
@@ -69,5 +95,38 @@ func TestRuleFieldBoundariesAndOriginalIndex(t *testing.T) {
 				t.Fatalf("filter %q: got %v err=%v; want %v", test.query, got, list.MatchErr, test.want)
 			}
 		})
+	}
+}
+
+func TestFilteredRuleTargetsKeepOriginalIndicesAndSource(t *testing.T) {
+	for _, indices := range [][]int{{0, 1, 2, 999}, {999, 2, 1, 0}} {
+		m := New(i18n.New(i18n.English))
+		m.Received, m.Snapshot.State = true, "ready"
+		for i, n := range indices {
+			payload := "keep"
+			if i == 1 {
+				payload = "discard"
+			}
+			m.Snapshot.Rules = append(m.Snapshot.Rules, controller.Rule{Index: n, Payload: payload})
+		}
+		before := slices.Clone(m.Snapshot.Rules)
+		m.Search.SetValue("keep")
+		list := m.List(false)
+		if got := len(list.Rows); got != 3 || !slices.Equal(before, m.Snapshot.Rules) || list.NumberWidth != 4 {
+			t.Fatal("filter mutated the source or changed its number width")
+		}
+		for i, row := range list.Rows {
+			if idx, ok := list.targetPosition(ID(*row)); !ok || idx != i {
+				t.Fatalf("target %q returned %d, %t", ID(*row), idx, ok)
+			}
+			if idx, ok := list.Position(Identity(*row)); !ok || idx != i {
+				t.Fatalf("identity returned %d, %t", idx, ok)
+			}
+		}
+		for _, id := range []string{ID(before[1]), "rule.00", "rule.+0", "0", "rule.", "rule.123456"} {
+			if _, ok := list.targetPosition(id); ok {
+				t.Errorf("invalid target %q resolved", id)
+			}
+		}
 	}
 }

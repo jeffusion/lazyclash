@@ -69,7 +69,7 @@ func (m *Model) startPortDocument(d *modal.Document) []modal.Action {
 	buttons := []modal.Action{{ID: "ports.cancel", Label: m.tr("ports.cancel")}}
 	switch p.Step {
 	case "starting":
-		d.Line(m.spinner.View() + " " + m.progressLabel(m.message))
+		d.Working(m.spinner.View(), m.progressLabel(m.message))
 	case "edit":
 		d.Field("ports.mixed", widget.InputLabel{
 			Text: m.tr("network.terminalConfig.port"), Required: true, Tooltip: layout.Tooltip{MessageKey: "access.portRange"},

@@ -11,6 +11,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
@@ -78,13 +79,15 @@ func TestSwitchGraphicsWithoutGlyphs(t *testing.T) {
 			check(3.0/16, false)
 			m = finishSwitchMotion(t, m)
 			m, _ = update(m, tea.ImageSupportMsg{})
-			if len(m.View().Images) != 0 || m.switchGlyphs.capsule() {
+			if len(m.View().Images) != 0 || m.capabilities.CapsuleGlyphs() {
 				t.Fatal("losing graphics must restore the pixel fallback")
 			}
 			m, _ = update(m, tea.EnvMsg{"TERM=xterm-ghostty", "LAZYCLASH_SWITCH_STYLE=pixel"})
 			m, _ = update(m, kitty)
-			if len(m.View().Images) != 0 {
-				t.Fatal("explicit pixel style must ignore graphics reports")
+			for _, img := range m.View().Images {
+				if img.X == hit.X+hit.W-4 && img.Y == hit.Y && img.Width == 4 {
+					t.Fatal("explicit pixel style must ignore graphics reports for switches")
+				}
 			}
 		})
 	}
@@ -92,17 +95,17 @@ func TestSwitchGraphicsWithoutGlyphs(t *testing.T) {
 
 func TestSwitchImageCapabilitiesAndClipping(t *testing.T) {
 	pos := .375
-	face := (widget.Switch{}).View(widget.SwitchOptions{Capsule: true, Position: &pos})
+	d := new(widget.Decorations)
+	face := (widget.Switch{}).View(widget.SwitchOptions{Decorations: d, Capsule: true, Position: &pos})
 	makeModel := func() Model {
 		m := Model{width: 20, height: 4, colorProfile: colorprofile.ANSI256}
 		m, _ = update(m, tea.EnvMsg{"TERM=xterm-256color"})
-		m.screen = "\nCaption\n  开关" + face + "\n"
-		m.targets = []layout.Region{{ID: "switch", X: 2, Y: 1, W: 16, H: 2, Switch: true}}
-		m.switchMotion.slides = []switchSlide{{id: "switch", position: pos}}
+		m.screen, m.painted = d.Resolve("\nCaption\n  开关" + face + "\n")
 		return m
 	}
 	set := func(m Model, protocol tea.ImageProtocol, height int) Model {
-		m, _ = update(m, tea.ImageSupportMsg{Protocol: protocol, CellWidth: 12, CellHeight: height})
+		// Keep the synthetic two-line switch instead of laying out a new page.
+		m.capabilities.Update(tea.ImageSupportMsg{Protocol: protocol, CellWidth: 12, CellHeight: height})
 		return m
 	}
 	check := func(m Model, visible bool) {
@@ -113,7 +116,7 @@ func TestSwitchImageCapabilitiesAndClipping(t *testing.T) {
 				t.Fatalf("incorrect placement: %v", view.Images)
 			}
 		} else if len(view.Images) > 0 {
-			t.Fatalf("expected text fallback for %+v, got %v", m.switchGraphics, view.Images)
+			t.Fatalf("expected text fallback for %+v, got %v", m.capabilities, view.Images)
 		}
 	}
 	m := makeModel()
@@ -122,7 +125,7 @@ func TestSwitchImageCapabilitiesAndClipping(t *testing.T) {
 	check(set(m, tea.ImageProtocolITerm2, 24), false)
 	check(set(m, tea.ImageProtocolSixel, 24), false)
 	check(set(m, tea.ImageProtocolKitty, 24), true)
-	m, _ = update(m, tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeReset})
+	m.capabilities.Update(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeReset})
 	check(set(m, tea.ImageProtocolITerm2, 24), true)
 	check(set(m, tea.ImageProtocolSixel, 25), false)
 	check(set(m, tea.ImageProtocolKitty, 0), false)
@@ -139,18 +142,20 @@ func TestSwitchImageCapabilitiesAndClipping(t *testing.T) {
 	m.colorProfile = colorprofile.ANSI
 	check(m, false)
 	m.colorProfile = colorprofile.TrueColor
-	m.screen = strings.Replace(m.screen, face, layout.Crop(face, 5), 1)
+	m.screen, m.painted = d.Resolve("\nCaption\n  开关" + layout.Crop(face, 5) + "\n")
 	check(m, false)
 	m = makeModel()
 	m = set(m, tea.ImageProtocolKitty, 24)
-	m.targets[0].Switch = false
+	m.screen, m.painted = d.Resolve(m.screen) // matching text without a mark is ordinary text
 	check(m, false)
-	m.targets[0].Switch = true
-	m.switchGraphics.requested = false
+	m = makeModel()
+	m.capabilities = textCapabilities(false)
 	check(m, false)
 }
 
-func TestSwitchFilterRejectsImplausibleMeasurements(t *testing.T) {
+func TestImageFilterRejectsImplausibleMeasurements(t *testing.T) {
+	filterImageSize := terminal.ImageSizeFilter()
+	filterImageSize(nil, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m := Model{width: 80, height: 24}
 	for _, msg := range []tea.Msg{uv.CellSizeEvent{Width: 11, Height: 21}, uv.PixelSizeEvent{Width: 880, Height: 504}, tea.WindowSizeMsg{Width: 80, Height: 24}} {
 		if filterImageSize(m, msg) != msg {

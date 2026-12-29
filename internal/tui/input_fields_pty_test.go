@@ -169,7 +169,7 @@ func (m inputFieldsPTY) Init() tea.Cmd  { return textinput.Blink }
 func (m inputFieldsPTY) View() tea.View { return m.model.View() }
 func (m inputFieldsPTY) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.model.Update(msg)
-	m.model = next.(Model)
+	m.model = *next.(*Model)
 	m.writeState()
 	return m, cmd
 }

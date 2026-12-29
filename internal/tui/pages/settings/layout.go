@@ -86,7 +86,7 @@ func (o Options) layout(width int) Page {
 			}
 		} else {
 			rows = []cardRow{{left: Interface(o, leftWidth), right: Core(o, rightWidth)}}
-			// A desktop proxy may still need releasing after core removal.
+			// The user can turn off the desktop proxy without a core.
 			if network := NetworkCard(o, leftWidth); len(network.Lines) != 0 {
 				rows = append(rows, cardRow{left: network})
 			}

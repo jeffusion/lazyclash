@@ -11,12 +11,14 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
-// A two-button confirmation shows the entire warning and both actions or
-// neither action. The caller owns the fallback notice and the operation.
-func Confirmation(width, height int, title string, details []string, cancel, confirm widget.ButtonSpec) layout.Block {
+// Confirmation shows the entire warning and all actions or neither.
+// The caller owns the fallback notice and the operation.
+func Confirmation(width, height int, title string, details []string, actions ...widget.ButtonSpec) layout.Block {
 	inner := width - 2*widget.DialogPadding
-	if inner < max(cancel.Width(), confirm.Width()) {
-		return layout.Block{}
+	for _, action := range actions {
+		if inner < action.Width() {
+			return layout.Block{}
+		}
 	}
 	b := layout.Block{Lines: strings.Split(layout.Wrap(title, inner), "\n")}
 	b.Blank()
@@ -24,7 +26,7 @@ func Confirmation(width, height int, title string, details []string, cancel, con
 		b.Lines = append(b.Lines, strings.Split(layout.Wrap(detail, inner), "\n")...)
 	}
 	b.Blank()
-	b.Append(widget.FooterButtons(inner, cancel, confirm))
+	b.Append(widget.FooterButtons(inner, actions...))
 	if len(b.Lines)+2 > height {
 		return layout.Block{}
 	}

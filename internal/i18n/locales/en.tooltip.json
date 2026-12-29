@@ -15,6 +15,5 @@
   "tooltip.cancelTask": "Cancel task",
   "tooltip.latestLogs": "Jump to latest",
   "tooltip.shortcut": "? Info",
-  "tooltip.editShortcut": "F1 Info",
   "tooltip.dismiss": "Esc Close info"
 }

@@ -62,6 +62,117 @@ func TestInspectReportsProcessIdentityAndRejectsInvalidPID(t *testing.T) {
 	}
 }
 
+func TestInspectOwnedReadsOneManagerReply(t *testing.T) {
+	for _, scope := range []Scope{User, System} {
+		for _, version := range []int64{219, 252} {
+			t.Run(string(scope)+"/"+strconv.FormatInt(version, 10), func(t *testing.T) {
+				s, _ := testManager(t)
+				s.Scope = scope
+				s.version.Store(version)
+				unit := filepath.Join(s.UnitDir, s.Name+".service")
+				body, err := s.content(t.Context(), "/bin/core", "/config", "/data")
+				testutil.NoError(t, err)
+				testutil.NoError(t, os.WriteFile(unit, []byte(body), 0600))
+				var queries, sessions int
+				s.run = func(_ context.Context, cmd string, args ...string) ([]byte, error) {
+					if cmd == "loginctl" {
+						sessions++
+						return []byte("Linger=yes\n"), nil
+					}
+					queries++
+					if cmd != "systemctl" || (args[0] == "--user") != (scope == User) {
+						t.Fatalf("wrong manager: %s %v", cmd, args)
+					}
+					fields := args[len(args)-1]
+					if !strings.Contains(fields, "FragmentPath,DropInPaths,NeedDaemonReload") || !strings.Contains(fields, "ExecMainStartTimestampMonotonic") || strings.Contains(fields, "NRestarts") != (version >= 235) {
+						t.Fatalf("wrong properties: %s", fields)
+					}
+					response := "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\nMainPID=42\nFragmentPath=" + unit + "\nDropInPaths=\nNeedDaemonReload=no\n"
+					if version >= 235 {
+						response += "NRestarts=3\n"
+					}
+					return []byte(response), nil
+				}
+				got, err := s.InspectOwned(t.Context(), "/bin/core", "/config", "/data")
+				testutil.NoError(t, err)
+				want := Status{Scope: scope, State: "active", Active: true, Enabled: true, EnableState: "enabled", PID: 42, LingerKnown: scope == User, Linger: scope == User}
+				if version >= 235 {
+					want.Restarts = 3
+				}
+				wantSessions := 0
+				if scope == User {
+					wantSessions = 1
+				}
+				if got != want || queries != 1 || sessions != wantSessions {
+					t.Fatalf("status=%+v queries=%d sessions=%d", got, queries, sessions)
+				}
+				queries, sessions = 0, 0
+				got, err = s.InspectOwnedProcess(t.Context(), "/bin/core", "/config", "/data")
+				testutil.NoError(t, err)
+				want.Linger, want.LingerKnown = false, false
+				if got != want || queries != 1 || sessions != 0 {
+					t.Fatalf("process only: status=%+v queries=%d sessions=%d", got, queries, sessions)
+				}
+			})
+		}
+	}
+}
+
+func TestInspectOwnedRejectsUnverifiedProcess(t *testing.T) {
+	for _, tc := range []string{"edited", "symlink", "changed during query", "different unit", "missing path", "reload", "drop-in", "invalid PID", "offline", "cancel during linger"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s, _ := testManager(t)
+			unit := filepath.Join(s.UnitDir, s.Name+".service")
+			body, err := s.content(ctx, "/bin/core", "/config", "/data")
+			testutil.NoError(t, err)
+			testutil.NoError(t, os.WriteFile(unit, []byte(body), 0600))
+			edit := func() { testutil.NoError(t, os.WriteFile(unit, []byte(body+"# edit\n"), 0600)) }
+			switch tc {
+			case "edited":
+				edit()
+			case "symlink":
+				testutil.NoError(t, os.Rename(unit, unit+".real"))
+				testutil.NoError(t, os.Symlink(unit+".real", unit))
+			}
+			s.run = func(_ context.Context, cmd string, _ ...string) ([]byte, error) {
+				if cmd == "loginctl" {
+					if tc == "cancel during linger" {
+						cancel()
+					}
+					return []byte("Linger=yes\n"), nil
+				}
+				process := "LoadState=loaded\nActiveState=active\nMainPID=42\n"
+				ownership := "FragmentPath=" + unit + "\n"
+				switch tc {
+				case "edited", "symlink":
+					t.Fatal("queried manager before checking the unit")
+				case "changed during query":
+					edit()
+				case "different unit":
+					ownership = "FragmentPath=/elsewhere\n"
+				case "missing path":
+					ownership = ""
+				case "reload":
+					ownership += "NeedDaemonReload=yes\n"
+				case "drop-in":
+					ownership += "DropInPaths=/etc/override.conf\n"
+				case "invalid PID":
+					process = "LoadState=loaded\nActiveState=active\nMainPID=-1\n"
+				case "offline":
+					return nil, errors.New("offline")
+				}
+				return []byte(process + ownership), nil
+			}
+			got, err := s.InspectOwned(ctx, "/bin/core", "/config", "/data")
+			if err == nil || got != (Status{}) {
+				t.Fatalf("unverified status=%+v err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestInstallIsAtomicAndDoesNotEnable(t *testing.T) {
 	s, calls := testManager(t)
 	testutil.NoError(t, s.Install(context.Background(), "/tmp/my bin/mihomo", "/tmp/config.yaml", "/tmp/data"))

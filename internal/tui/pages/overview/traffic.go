@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"image"
 	"strconv"
 	"strings"
 
@@ -82,7 +83,7 @@ func overviewTrafficCard(o View, width int) cardBlock {
 	if showMetrics && o.ViewportHeight > 0 {
 		height = min(height, max(2, o.ViewportHeight-fixedRows-len(readings)))
 	}
-	lines := overviewTrafficChart(o, inner, height)
+	plot, lines := trafficPlot(o, inner, height)
 	if strings.Contains(lines[height], trafficChartGapMark) {
 		// The key is optional and never adds a row.
 		heading = overviewTrafficHeading(o, inner, status, true)
@@ -100,7 +101,13 @@ func overviewTrafficCard(o View, width int) cardBlock {
 	}
 	body := overviewTextBlock(lines, inner)
 	body.Append(notes)
-	return overviewPanel(o, width, heading, body, nil)
+	card := overviewPanel(o, width, heading, body, nil)
+	// Keep the axis labels, time row and readings outside the image.
+	if width >= 4 && len(o.TrafficHistory) > 0 {
+		plot.Bounds = image.Rect(plot.geometry.axis, 0, inner, height).Add(card.bodyOrigin)
+		card.plot = &plot
+	}
+	return card
 }
 
 func overviewTrafficHeading(o View, inner int, status string, hasGap bool) layout.Block {

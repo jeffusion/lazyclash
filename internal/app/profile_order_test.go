@@ -94,3 +94,22 @@ func TestRelocateProfileOrderFollowsImportsAndDeletes(t *testing.T) {
 		t.Fatalf("profile order after importing a new subscription = %v, error = %v", snapshot.Profiles, err)
 	}
 }
+
+func TestSavedProfilePositionMatchesLibrary(t *testing.T) {
+	a, _ := installedApp(t)
+	source := fixtureFile(t, "position.yaml", []byte("rules: ['MATCH,DIRECT']"))
+	var ids []string
+	for _, name := range []string{"first", "second", "third", "after drag"} {
+		if len(ids) == 3 {
+			testutil.NoError(t, a.RelocateProfile(t.Context(), ids[0], ids[2], true))
+		}
+		saved, err := a.SaveProfile(t.Context(), ProfileDraft{Name: name, Address: source})
+		testutil.NoError(t, err)
+		snapshot, err := a.Snapshot(t.Context())
+		testutil.NoError(t, err)
+		ids = snapshot.Profiles
+		if want := slices.Index(ids, saved.ID); saved.Position != want {
+			t.Fatalf("%q position = %d, want %d", name, saved.Position, want)
+		}
+	}
+}

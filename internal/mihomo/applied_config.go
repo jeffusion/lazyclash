@@ -10,6 +10,8 @@ type AppliedConfig struct {
 	Mode        string
 	General     GeneralSettings
 	TUN         bool
+	TUNIPv4Only bool
+	TUNImpact   TUNImpact
 }
 
 // ReadAppliedConfig uses the saved mode and general settings where specified.
@@ -34,11 +36,11 @@ func ReadAppliedConfig(raw []byte, mode string, general GeneralSettings) (Applie
 	if err != nil {
 		return AppliedConfig{}, err
 	}
-	tun, err := configTUN(cfg)
+	tun, ipv4Only, err := configTUN(cfg)
 	if err != nil {
 		return AppliedConfig{}, err
 	}
-	applied := AppliedConfig{ProxyUsers: users, AccessRules: rules, Mode: mode, General: general, TUN: tun}
+	applied := AppliedConfig{ProxyUsers: users, AccessRules: rules, Mode: mode, General: general, TUN: tun, TUNIPv4Only: ipv4Only, TUNImpact: tunImpact(stringMapping(cfg["tun"]))}
 	applied.DNSPolicies = appliedDNSPolicies(cfg)
 	for _, row := range applied.DNSPolicies {
 		applied.DNSDomains = append(applied.DNSDomains, row.Domain)

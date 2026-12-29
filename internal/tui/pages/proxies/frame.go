@@ -17,6 +17,7 @@ type Frame struct {
 	Icons        widget.Icons
 	Shape        widget.Shape
 	PointerFocus widget.PointerFocus
+	WheelGrid    *BodyLayout // Shared only by wheel events awaiting the same paint.
 	*Model
 	Context                                              context.Context
 	Snapshot                                             app.Snapshot
@@ -38,6 +39,7 @@ type Frame struct {
 	Scroll                                               int
 	SnapshotReady, SnapshotStale, CoreIdle, HasCoreEmpty bool
 	Busy, Quitting, Dim, Plain, Monochrome               bool
+	ScaledText                                           bool
 	SidebarOpen, MenuOpen, RevealBlocked                 bool
 
 	Bookmark        Bookmark
@@ -72,7 +74,7 @@ func (m *Frame) localizeError(err error) string { return layout.Clean(m.Locale.E
 func (m *Frame) actionHelp(label string) string { return m.tr("navigation.controls.activate", label) }
 
 func (m *Frame) buttonOptions(id, surface string) widget.ButtonOptions {
-	return widget.ButtonOptions{Kind: widget.ButtonSecondary, Surface: surface, Focused: m.PointerFocus.Keyboard(m.Focus) == id,
+	return widget.ButtonOptions{Decorations: m.Shape.Decorations, Kind: widget.ButtonSecondary, Surface: surface, Focused: m.PointerFocus.Keyboard(m.Focus) == id,
 		Hovered: m.Hover == id, Plain: m.Plain, Dim: m.Dim}
 }
 

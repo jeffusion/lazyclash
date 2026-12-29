@@ -15,6 +15,7 @@ func (m *Model) openAbout() tea.Cmd {
 	m.tooltip.dismiss()
 	m.about = about.New(m.locale, m.effectiveTheme(), m.colorProfile, m.noColor)
 	m.about.EnableUpdates()
+	m.about.UseTerminal(m.capabilities)
 	_, cmd := m.about.Handle(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 	return cmd
 }

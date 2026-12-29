@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nelvko/lazyclash/internal/prefs"
+	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
@@ -105,7 +106,7 @@ type nodeLayout struct {
 	card, delay, reference         layout.Region
 	delayLabel, delayColor         string
 	referenceLabel                 string
-	nameWidth, metaWidth           int
+	titleWidth, metaWidth          int
 	delayEnabled, referenceEnabled bool
 	testIcon, delayPending         bool
 }
@@ -120,8 +121,8 @@ func (m *Frame) layoutNode(gi, ni, width, padding int) nodeLayout {
 	right := width - rightPad
 	contentWidth := max(0, right-NodeInset)
 	nodeLayout := nodeLayout{
-		card:      layout.Region{ID: fmt.Sprintf("node.%d.%d", gi, ni), W: width, H: CardHeight(padding), TitleRow: uint8(padding + 1)},
-		nameWidth: contentWidth, metaWidth: contentWidth,
+		card:       layout.Region{ID: fmt.Sprintf("node.%d.%d", gi, ni), W: width, H: CardHeight(padding), TitleRow: uint8(padding + 1)},
+		titleWidth: contentWidth, metaWidth: contentWidth,
 	}
 	if contentWidth < 2 {
 		return nodeLayout
@@ -147,11 +148,14 @@ func (m *Frame) layoutNode(gi, ni, width, padding int) nodeLayout {
 	if switching {
 		value, color, testIcon = m.tr("proxies.switching"), theme.Accent, false
 	}
-	nodeLayout.testIcon = testIcon && ansi.StringWidth(value) <= contentWidth/2
+	if testIcon && ansi.StringWidth(value) > contentWidth/2 {
+		value, testIcon = "", false
+	}
+	nodeLayout.testIcon = testIcon
 	nodeLayout.delayColor = color
 	half := padding + 1
 	var start int
-	nodeLayout.delayLabel, nodeLayout.nameWidth, start = layoutAction(value)
+	nodeLayout.delayLabel, nodeLayout.titleWidth, start = layoutAction(value)
 	nodeLayout.delay = layout.Region{
 		ID: fmt.Sprintf("proxies.delay.%d.%d", gi, ni), X: start, W: width - start,
 		H: half, TitleRow: uint8(half),
@@ -180,7 +184,38 @@ func (m *Frame) layoutNode(gi, ni, width, padding int) nodeLayout {
 	return nodeLayout
 }
 
+func (n *nodeLayout) title(name, groupType, metaColor, surface string) string {
+	const gap = "  "
+	nameWidth := n.titleWidth
+	suffix := ""
+	if groupType != "" {
+		// Keep the type whole when at least four cells (or the full short
+		// name) remain. A very narrow card gives the name priority.
+		room := nameWidth - len(gap) - ansi.StringWidth(groupType)
+		if room >= min(4, ansi.StringWidth(name)) {
+			nameWidth = room
+			suffix = theme.Render(gap+groupType, metaColor, surface, false)
+		}
+	}
+	shown := layout.Crop(name, nameWidth)
+	if shown != "" && shown != name {
+		y := int(n.card.TitleRow) - 1
+		n.card.Tooltip = layout.Tooltip{
+			Owner: n.card.ID, Text: name,
+			TextAnchor: image.Rect(NodeInset, y, NodeInset+ansi.StringWidth(shown), y+1),
+		}
+	}
+	label := lipgloss.NewStyle().Bold(true).Render(shown) + suffix
+	return theme.Render(layout.Pad(label, n.titleWidth), theme.Foreground, surface, false)
+}
+
 func (m *Frame) Node(gi, ni, width int) layout.Block {
+	return m.node(gi, ni, width, false)
+}
+
+// A bottom edge in the shared spacer is decorative. Keep the hit regions
+// and both text rows inside the original card.
+func (m *Frame) node(gi, ni, width int, extendBottom bool) layout.Block {
 	padding := m.CardPadding()
 	g := m.Snapshot.Groups[gi]
 	node := g.All[ni]
@@ -190,109 +225,156 @@ func (m *Frame) Node(gi, ni, width int) layout.Block {
 		nodeLayout.delay.Tooltip = layout.Tooltip{Owner: id, Text: m.delayHistoryTooltip(nodeLayout.history)}
 	}
 	selected := g.Now == node && g.Type != "LoadBalance" && g.Type != "Relay"
-	hovered := m.Hover == id
+	bodyHovered := m.Hover == id
+	// Both inline actions count as card hover without raising the surface.
+	cardHovered := CardFocus(m.Hover) == id
+	focused := CardFocus(m.PointerFocus.Keyboard(m.Focus)) == id
 	dark := m.Theme == prefs.ThemeDark
 	surface := theme.GridCardBackground
 	if selected {
 		surface = theme.ProxyNodeSelectedBackground
-	} else if hovered {
+	} else if bodyHovered {
 		surface = theme.Raised
 		if !dark {
 			surface = theme.ButtonHoverBackground
 		}
 	}
-	emphasized := dark && (selected || hovered)
-	focused := CardFocus(m.PointerFocus.Keyboard(m.Focus)) == id
+	emphasized := dark && (selected || bodyHovered)
 	prefix := proxyFocusMarker(focused)
-	rail, railColor, railSurface := " ", theme.Accent, surface
+	centered := padding > 0 && m.ScaledText && !m.Dim
+	rail := widget.NoRail
 	if selected {
-		rail = "▌"
-		if padding > 0 {
-			// Paint the inner half against the card while retaining the plain-text marker.
-			railColor, railSurface = theme.Background, theme.Accent
+		rail = widget.RailLeft
+		// A right rail can end in a quadrant without needing a third
+		// color in the compact grid's half-row spacer.
+		textOnly := m.Shape.Decorations == nil && !m.Plain && !m.Dim
+		if padding > 0 || (textOnly && m.Height > denseMaxHeight) {
+			rail = widget.RailRight
 		}
 	}
-	edge := theme.Render(rail, railColor, railSurface, false)
-	actionIcon := func(target layout.Region, label string, enabled bool, color string) string {
-		if enabled && m.Hover == target.ID {
-			color = theme.Accent
-		}
-		return theme.Render(layout.Pad(label, target.W), color, surface, false)
-	}
+	edge := rail.Cell(surface)
 	delayColor := proxyNodeForeground(nodeLayout.delayColor, emphasized)
 	if !nodeLayout.testIcon && nodeLayout.delayEnabled && !nodeLayout.delayPending && m.Hover == nodeLayout.delay.ID && !m.Plain && !m.Dim {
 		nodeLayout.delayLabel = lipgloss.NewStyle().Bold(true).Render(nodeLayout.delayLabel)
 	}
-	name, nameWidth := layout.Clean(node), nodeLayout.nameWidth
-	if nameWidth > 0 && ansi.StringWidth(name) > nameWidth {
-		nodeLayout.card.Tooltip = layout.Tooltip{
-			Owner: id, Text: name,
-			TextAnchor: image.Rect(NodeInset, padding, NodeInset+nameWidth, padding+1),
-		}
-	}
-	nameLabel := lipgloss.NewStyle().Bold(true).Render(layout.Crop(name, nameWidth))
-	line := edge + theme.Render(prefix, theme.Focus, surface, false) + theme.Render(layout.Pad(nameLabel, nameWidth), theme.Foreground, surface, false)
-	if nodeLayout.testIcon {
-		line += actionIcon(nodeLayout.delay, nodeLayout.delayLabel, nodeLayout.delayEnabled, theme.Muted)
-	} else if nodeLayout.delayLabel != "" {
-		line += theme.Render(nodeLayout.delayLabel, delayColor, surface, false)
-	}
 	metaColor := proxyNodeForeground(theme.Muted, emphasized)
-	metadata, currentMember := m.NodeMeta(g.Name, node)
-	label := layout.Clean(metadata)
-	if currentMember != "" {
-		label += theme.Render(layout.Clean(currentMember), proxyNodeForeground(theme.ProxyCurrentMember, emphasized), surface, false)
-	}
-	meta := edge + theme.Render(" "+layout.Pad(label, nodeLayout.metaWidth), metaColor, surface, false)
-	if nodeLayout.reference.W > 0 {
-		arrowColor := theme.Muted
-		if nodeLayout.referenceEnabled && m.PointerFocus.Keyboard(m.Focus) == id {
-			arrowColor = theme.Foreground
+	groupType, detail, isMember := m.nodeMeta(g.Name, node)
+	line := edge + theme.Render(prefix, theme.Focus, surface, false) + nodeLayout.title(layout.Clean(node), groupType, metaColor, surface)
+	if nodeLayout.testIcon {
+		if focused || cardHovered {
+			color := theme.Muted
+			if nodeLayout.delayEnabled && m.Hover == nodeLayout.delay.ID {
+				color = theme.Accent
+			}
+			slot := layout.Pad(nodeLayout.delayLabel, nodeLayout.delay.W)
+			icon := m.Shape.Decorations.Icon(strings.TrimSpace(nodeLayout.delayLabel), slot, color)
+			line += theme.Render(icon, color, surface, false)
 		}
-		meta += actionIcon(nodeLayout.reference, nodeLayout.referenceLabel, nodeLayout.referenceEnabled, arrowColor)
+	} else if nodeLayout.delayLabel != "" {
+		label := nodeLayout.delayLabel
+		if nodeLayout.delayPending {
+			label = m.Shape.Decorations.SpinnerPrefix(label, m.Spinner, delayColor)
+		}
+		line += theme.Render(label, delayColor, surface, false)
 	}
-	b := layout.Block{Lines: make([]string, CardHeight(padding))}
+	if isMember {
+		metaColor = proxyNodeForeground(theme.ProxyCurrentMember, emphasized)
+	}
+	arrowColor := theme.ProxyReferenceArrow
+	switch {
+	case nodeLayout.referenceEnabled && m.Hover == nodeLayout.reference.ID:
+		arrowColor = theme.Accent
+	case nodeLayout.referenceEnabled && focused:
+		arrowColor = theme.Foreground
+	case cardHovered:
+		arrowColor = theme.Muted
+	}
+	meta, foot := nodeLayout.metadata(m.Shape.Decorations, detail, metaColor, arrowColor, surface, centered)
+	height := CardHeight(padding)
+	if extendBottom {
+		height++
+	}
+	b := layout.Block{Lines: make([]string, height)}
 	b.Lines[padding] = theme.Render(layout.Pad(line, width), theme.Foreground, surface, false)
-	b.Lines[padding+1] = theme.Render(layout.Pad(meta, width), theme.Foreground, surface, false)
-	if padding > 0 {
-		b.Lines[0], b.Lines[len(b.Lines)-1] = proxyCardEdges(width, surface, selected, m.Dim)
+	b.Lines[padding+1] = theme.Render(layout.Pad(edge+meta, width), theme.Foreground, surface, false)
+	switch {
+	case padding > 0 && m.Dim:
+		// The monochrome backdrop turns block characters into solid text.
+		blank := strings.Repeat(" ", width)
+		b.Lines[0], b.Lines[len(b.Lines)-1] = blank, blank
+	case padding > 0:
+		b.Lines[0] = m.Shape.Decorations.GridTop(width, surface, rail)
+		if centered {
+			// OSC 66 moves the second line halfway into the last row.
+			last := theme.Render(layout.Pad(edge+foot, width), theme.Foreground, surface, false)
+			b.Lines[padding+2] = m.Shape.Decorations.GridBottom(last, width, surface, rail)
+		} else {
+			b.Lines[padding+2] = m.Shape.Decorations.GridRowGap(width, surface, rail)
+		}
+	case !m.Dim && !m.Plain:
+		b.Lines[0] = m.Shape.Decorations.CompactGridRow(b.Lines[0], surface, selected, true)
+		if extendBottom {
+			b.Lines[2] = m.Shape.Decorations.GridRowGap(width, surface, rail)
+		} else {
+			b.Lines[1] = m.Shape.Decorations.CompactGridRow(b.Lines[1], surface, selected, false)
+		}
 	}
+	b.Targets = nodeLayout.targets(width)
+	return b
+}
+
+// The last two rows remain one interaction area. Include the insets so
+// odd-length runs can use a spare column without shifting the text or icon.
+func (n *nodeLayout) metadata(d *widget.Decorations, detail, color, arrowColor, surface string, centered bool) (string, string) {
+	label := " " + layout.Pad(layout.Clean(detail), n.metaWidth)
+	slot := layout.Pad(n.referenceLabel, n.reference.W)
+	var foot string
+	if centered {
+		if slot == "" {
+			label += " "
+		} else if len(slot) >= 3 && slot[0] == ' ' && slot[len(slot)-1] == ' ' {
+			// Keep the arrow centered in its original five-column target.
+			label += " "
+			slot = slot[1 : len(slot)-1]
+		}
+		label, foot = terminal.CenteredText(label)
+	}
+	meta := theme.Render(label, color, surface, false)
+	if slot != "" {
+		glyph := strings.TrimSpace(n.referenceLabel)
+		if centered {
+			top, bottom := terminal.CenteredText(slot)
+			top, bottom = d.CenteredIcon(glyph, top, bottom, arrowColor)
+			slot, foot = top, foot+bottom
+		} else {
+			slot = d.Icon(glyph, slot, arrowColor)
+		}
+		meta += theme.Render(slot, arrowColor, surface, false)
+	}
+	return meta, foot
+}
+
+func (n *nodeLayout) targets(width int) []layout.Region {
 	// Keep the primary region first for keyboard navigation. The remaining
 	// cells select the card, except for the two inline actions.
-	b.Targets = append(b.Targets, nodeLayout.card)
+	targets := make([]layout.Region, 1, 4)
+	targets[0] = n.card
 	// The lower right remains selectable on ordinary nodes. An unavailable
 	// action keeps its own cells inert instead of falling through to selection.
-	half := padding + 1
+	half := n.card.H / 2
 	addAction := func(action layout.Region, y int, enabled bool) {
 		end := width
 		if action.W > 0 {
 			end = action.X
 		}
-		if x := nodeLayout.card.W; x < end {
-			b.Targets = append(b.Targets, layout.Region{ID: id, X: x, Y: y, W: end - x, H: half, PointerOnly: true})
+		if x := n.card.W; x < end {
+			targets = append(targets, layout.Region{ID: n.card.ID, X: x, Y: y, W: end - x, H: half, PointerOnly: true})
 		}
 		if enabled {
-			b.Targets = append(b.Targets, action)
+			targets = append(targets, action)
 		}
 	}
-	addAction(nodeLayout.delay, 0, nodeLayout.delayEnabled)
-	addAction(nodeLayout.reference, half, nodeLayout.referenceEnabled)
-	return b
-}
-
-func proxyCardEdges(width int, surface string, selected, dimmed bool) (top, bottom string) {
-	if dimmed {
-		// The monochrome backdrop would turn the shaped edges into solid text.
-		blank := strings.Repeat(" ", width)
-		return blank, blank
-	}
-	// Mirror the face and its half-width rail around the two text rows.
-	if selected && width > 0 {
-		top = theme.Render("▗", theme.Accent, theme.Background, false)
-		bottom = theme.Render("▝", theme.Accent, theme.Background, false)
-		width--
-	}
-	top += theme.Render(strings.Repeat("▄", width), surface, theme.Background, false)
-	bottom += theme.Render(strings.Repeat("▀", width), surface, theme.Background, false)
-	return top, bottom
+	addAction(n.delay, 0, n.delayEnabled)
+	addAction(n.reference, half, n.referenceEnabled)
+	return targets
 }

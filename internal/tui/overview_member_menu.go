@@ -15,8 +15,11 @@ import (
 // Keep the directory that supplied the visible options until the user decides.
 // A subsequent snapshot may reuse the same names for a different provider.
 type routeMemberMenu struct {
-	group     controller.Group
-	directory app.Snapshot
+	group           controller.Group
+	directory       app.Snapshot
+	choices         *proxyClickView
+	retry, offerAck bool
+	ack             layout.Region
 }
 
 func isRoutePicker(id string) bool {

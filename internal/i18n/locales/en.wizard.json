@@ -1,8 +1,8 @@
 {
-  "wizard.verification.no_signature": "No independent upstream digest or signature is verified.",
-  "wizard.verification.download": "HTTPS downloads use TLS. Installation checks full gzip decompression, archive integrity and the executable version.",
+  "wizard.verification.no_signature": "The archive SHA-256 comes from a pinned release or the direct GitHub API. There is no signature check.",
+  "wizard.verification.download": "HTTPS downloads use TLS. Installation verifies SHA-256, full gzip decompression, archive integrity and the executable version.",
   "wizard.verification": "Validation",
-  "wizard.local.verification": "Local executable; its version is checked with -v.",
+  "wizard.local.verification": "Local executable checked with -v. Custom builds need explicit administrator approval for TUN.",
   "wizard.manage.title": "Mihomo",
   "wizard.manual_install": "Change version…",
   "wizard.download_install": "Download and install",
@@ -111,7 +111,7 @@
   "wizard.disk_space": "Free disk space",
   "wizard.disk_unknown": "Unknown; could not reliably determine",
   "wizard.permissions": "Permissions",
-  "wizard.permissions_current": "Current user; no privilege elevation",
+  "wizard.permissions_current": "Current user, no privilege elevation",
   "wizard.download_source": "Download method",
   "wizard.connection_proxy": "Connection proxy",
   "wizard.binary_source": "Binary source",
@@ -241,5 +241,7 @@
   "ports.replaceKey": "The old API key will stop working. Update clients that use it.",
   "ports.portChange": "%s → %s. Update the port in manually configured clients.",
   "ports.bindChange": "New connections will use %s.",
-  "ports.updateCredentials": "Update the credentials on clients using this account."
+  "ports.updateCredentials": "Update the credentials on clients using this account.",
+  "wizard.permissions_authorized": "The replacement needs administrator approval for CAP_NET_ADMIN.",
+  "wizard.authorized_boundary": "Keeps your TUN choice. The running core restarts after verification. A stopped core stays stopped."
 }

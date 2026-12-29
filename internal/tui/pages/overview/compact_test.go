@@ -49,7 +49,7 @@ func TestCompactOverviewFirstScreen(t *testing.T) {
 			}
 			first := ansi.Strip(strings.Join(p.Lines[:o.ViewportHeight], "\n"))
 			for _, text := range []string{tr("settings.userService"), tr("dashboard.status.running"), tr("dashboard.core.stop"),
-				profile, terminal, tr("dashboard.network.virtualNIC"), "↓ 4.0 KB/s", "↑ 2.0 KB/s"} {
+				profile, terminal, tr("dashboard.network.tun"), "↓ 4.0 KB/s", "↑ 2.0 KB/s"} {
 				if !strings.Contains(first, text) {
 					t.Fatalf("%s/%d: missing %q on first screen:\n%s", language, width, text, first)
 				}
@@ -94,7 +94,7 @@ func TestCompactOverviewFirstScreen(t *testing.T) {
 func TestCompactCoreKeepsRatesAndControlsInPlaceAsHoursGrow(t *testing.T) {
 	for _, lang := range []string{i18n.Chinese, i18n.English} {
 		o := compactOverviewFixture()
-		o.Locale, o.Shape, o.ViewportHeight = i18n.New(lang), widget.ShapeCapsule, 20
+		o.Locale, o.Shape, o.ViewportHeight = i18n.New(lang), widget.Shape{Capsule: true}, 20
 		o.Snapshot.Service.PID, o.Runtime.Service.PID = 42, 42
 		o.Snapshot.Service.StartedAt = o.Now.Add(-time.Hour)
 		before := o.Page(76) // 80 columns including page margins.

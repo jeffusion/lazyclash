@@ -187,6 +187,18 @@ func TestTerminalSwitchNeedsAnObservedRequestToRecoverFromShellErrors(t *testing
 	if target, ok := o.networkView().TerminalStatus().Toggle.Intent(); !ok || target {
 		t.Fatal("a failed shell acknowledgment should still allow cancelling a known request")
 	}
+	// A failed off has a saved off intent, but the shell still owns the
+	// variables. Retrying must not enable the proxy or start a stopped core.
+	o.Snapshot.TerminalProxy = shellproxy.Status{State: "error", Loaded: true, Revision: 8, Managed: true, HookConfirmed: true}
+	for _, active := range []bool{true, false} {
+		o.Snapshot.Service.Active = active
+		if !active {
+			o.Snapshot.Service.State = "inactive"
+		}
+		if target, ok := o.networkView().TerminalStatus().Toggle.Intent(); !ok || target {
+			t.Fatalf("failed off must offer another off, active=%t", active)
+		}
+	}
 }
 
 func TestTerminalAuthAllowsSavedAccountsAndKeepsWaitingCancellable(t *testing.T) {
@@ -315,6 +327,42 @@ func TestTerminalActivationExitResult(t *testing.T) {
 			}
 			if m.quitting == strings.Contains(tc.action, "cancel") || m.exitResult != tc.want {
 				t.Fatalf("quitting=%t, exit result=%+v, want %+v", m.quitting, m.exitResult, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminalActivationCopyRetainsRequestAndChecksRevision(t *testing.T) {
+	for _, mode := range []string{"enter", "click", "stale"} {
+		t.Run(mode, func(t *testing.T) {
+			b := hostTUNBackend()
+			const command = "source '/home/a b/bash.sh'"
+			b.snapshot.TerminalProxy = shellproxy.Status{State: "pending", Pending: true, Desired: true, Revision: 7, ActivationCommand: command}
+			m := ready(b)
+			defer m.stopRuntime()
+			m.notification.operation.Page = m.page
+			m.offerTerminalActivation()
+			m.layout()
+			var cmd tea.Cmd
+			switch mode {
+			case "enter":
+				m, _ = update(m, shiftTab())
+				if m.terminalPrompt.focus != "terminalPrompt.copy" {
+					t.Fatal("reverse traversal missed copy")
+				}
+				m, cmd = update(m, special(tea.KeyEnter))
+			case "click":
+				m, cmd = clickTarget(t, m, "terminalPrompt.copy")
+			case "stale":
+				m.snapshot.TerminalProxy.Revision++
+				cmd = m.terminalPromptAction("terminalPrompt.copy")
+				if cmd != nil {
+					t.Fatal("copied an obsolete activation")
+				}
+				return
+			}
+			if cmd == nil || actionCmd(t, cmd)() != tea.SetClipboard(command)() || m.quitting || m.form != "" || !m.snapshot.TerminalProxy.Pending || m.busy {
+				t.Fatal("copy changed or cancelled the pending activation")
 			}
 		})
 	}

@@ -119,6 +119,15 @@ func TestLateValidationNoticeKeepsAReasonMissingFromTheCurrentCard(t *testing.T)
 	}
 }
 
+// A colored notification has a rail in its first padding cell on every row.
+func notificationTextRows(content string) []string {
+	rows := strings.Split(ansi.Strip(content), "\n")
+	for i, row := range rows {
+		rows[i] = strings.TrimPrefix(row, "▎")
+	}
+	return rows
+}
+
 func TestSubscriptionToolbarLeavesRoomForUpdateNotifications(t *testing.T) {
 	for _, size := range [][2]int{{160, 45}, {139, 38}, {120, 32}, {80, 24}, {40, 24}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
@@ -145,7 +154,7 @@ func TestSubscriptionToolbarLeavesRoomForUpdateNotifications(t *testing.T) {
 						t.Errorf("the report should begin directly below the toolbar on row %d, got %d", wantY, card.Bounds.Y)
 					}
 				}
-				rows := strings.Split(ansi.Strip(card.Content), "\n")
+				rows := notificationTextRows(card.Content)
 				if len(card.IDs) != 1 || hasAction(card.Targets, "notification.details.1") ||
 					strings.TrimSpace(rows[0]+rows[len(rows)-1]) != "" {
 					t.Errorf("%s should show its full text and vertical padding, got %+v:\n%s", item.Kind, card.Bounds, strings.Join(rows, "\n"))
@@ -208,7 +217,7 @@ func TestSubscriptionUpdateKeepsPaddingAfterScrollingPastToolbar(t *testing.T) {
 		t.Fatal("expected the active update to show one progress card")
 	}
 	card := m.notification.Overlays[0]
-	rows := strings.Split(ansi.Strip(card.Content), "\n")
+	rows := notificationTextRows(card.Content)
 	if len(rows) != 4 || strings.TrimSpace(rows[0]+rows[len(rows)-1]) != "" ||
 		!hasAction(card.Targets, "notification.cancel.1") || !hasAction(card.Targets, "notification.close.1") {
 		t.Fatalf("missing padding or actions on the scrolled progress card:\n%s", strings.Join(rows, "\n"))

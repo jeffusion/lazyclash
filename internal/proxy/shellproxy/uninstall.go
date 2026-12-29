@@ -78,10 +78,9 @@ func (m *Manager) requestDetach() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !r.Detach || r.Revision != ticket.Revision {
+		if r.Action != requestDetach || r.Revision != ticket.Revision {
 			r.Revision = ticket.Revision
-			r.Enabled = false
-			r.Detach = true
+			r.Action, r.Port = requestDetach, 0
 			if err := atomicFile(filepath.Join(m.sessionDir(ticket.SessionID), "request"), requestBytes(r)); err != nil {
 				return "", err
 			}
@@ -97,9 +96,8 @@ func (m *Manager) requestDetach() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		r.Revision++
-		r.Enabled = false
-		r.Detach = true
+		r.Revision = nextRevision(r.Revision)
+		r.Action, r.Port = requestDetach, 0
 		ticket := uninstallTicket{SessionID: record.SessionID, Owner: owner, Revision: r.Revision, RequestedAt: time.Now().UTC()}
 		if err = jsonFile(m.uninstallTicketPath(record.SessionID), ticket); err != nil {
 			return "", err
@@ -126,10 +124,10 @@ func (m *Manager) uninstallReady(id string) (bool, error) {
 	if err := readJSON(m.uninstallTicketPath(id), &ticket); err != nil {
 		return false, err
 	}
-	if ticket.SessionID != id || ticket.Revision == 0 {
-		return false, fmt.Errorf("invalid uninstall ticket")
+	if err := m.checkUninstallTicket(id, ticket); err != nil {
+		return false, err
 	}
-	if !m.isOwnerAlive(ticket.Owner) {
+	if m.ownerState(ticket.Owner) == ownerGone {
 		return true, nil
 	}
 	r, err := m.readRequest(id)
@@ -143,7 +141,7 @@ func (m *Manager) uninstallReady(id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return r.Detach && r.Revision == ticket.Revision && ack.Revision == r.Revision && !ack.Enabled && ack.Detached && ack.Error == 0, nil
+	return r.Action == requestDetach && r.Revision == ticket.Revision && ack.Revision == r.Revision && !ack.Enabled && ack.Detached && ack.Error == 0, nil
 }
 
 // noteUninstallFailure keeps a bounded diagnostic for a later status/retry.
@@ -161,8 +159,8 @@ func (m *Manager) noteUninstallFailure(id string, cause error) error {
 	if err = readJSON(m.uninstallTicketPath(id), &ticket); err != nil {
 		return err
 	}
-	if ticket.SessionID != id || ticket.Revision == 0 {
-		return fmt.Errorf("invalid uninstall ticket")
+	if err := m.checkUninstallTicket(id, ticket); err != nil {
+		return err
 	}
 	if cause == nil {
 		ticket.Reason = ""
@@ -177,6 +175,29 @@ func (m *Manager) noteUninstallFailure(id string, cause error) error {
 
 func (m *Manager) uninstallTicketPath(id string) string {
 	return filepath.Join(m.StateDir, "metadata", "uninstall-"+id+".json")
+}
+
+// A retry can outlive the exported session marker. Check the ticket against
+// the original session before rewriting a request or accepting a dead owner.
+func (m *Manager) checkUninstallTicket(id string, ticket uninstallTicket) error {
+	if ticket.SessionID != id || !validRevision(ticket.Revision) {
+		return fmt.Errorf("invalid uninstall ticket")
+	}
+	dir := m.sessionDir(id)
+	var record ownerRecord
+	if err := readJSON(filepath.Join(dir, "owner.json"), &record); err != nil {
+		// GC may already have removed the entire session after the shell exited.
+		if os.IsNotExist(err) && m.ownerState(ticket.Owner) == ownerGone {
+			if _, err := os.Lstat(dir); os.IsNotExist(err) {
+				return nil
+			}
+		}
+		return fmt.Errorf("cannot verify session for pending uninstall")
+	}
+	if record.SessionID != id || record.Owner != ticket.Owner {
+		return fmt.Errorf("invalid uninstall session owner")
+	}
+	return nil
 }
 
 func (m *Manager) findUninstallTicket(owner Identity) (uninstallTicket, error) {
@@ -196,11 +217,8 @@ func (m *Manager) findUninstallTicket(owner Identity) (uninstallTicket, error) {
 		if err := readJSON(m.uninstallTicketPath(id), &ticket); err != nil {
 			return uninstallTicket{}, err
 		}
-		if ticket.SessionID != id || ticket.Revision == 0 {
-			return uninstallTicket{}, fmt.Errorf("invalid uninstall ticket")
-		}
 		if ticket.Owner == owner {
-			return ticket, nil
+			return ticket, m.checkUninstallTicket(id, ticket)
 		}
 	}
 	return uninstallTicket{}, os.ErrNotExist

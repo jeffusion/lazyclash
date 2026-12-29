@@ -29,6 +29,7 @@ type Tab struct {
 
 // Tabs lays out labels and enabled hit regions for a page-owned selection and focus.
 type Tabs struct {
+	Decorations                *Decorations
 	Items                      []Tab
 	Selected, Focused, Hovered string
 	PointerFocus               PointerFocus
@@ -166,6 +167,16 @@ func (t Tabs) renderLayout(l tabsLayout) layout.Block {
 
 func (t Tabs) indicator(l tabsLayout, surface string, x, width int) string {
 	stroke := theme.Render(strings.Repeat(tabUnderline, width), theme.Accent, surface, t.Dim)
+	if width > 0 && !t.Dim && !t.Plain {
+		// Reuse the rounded stroke painter, keeping the original text rail
+		// on each side and preserving the selected label's measured width.
+		line := Progress{Style: progressUnderline, Width: width, FullColor: theme.Accent, EmptyColor: theme.Accent, Surface: surface}
+		m := Meter{Progress: line, Fraction: 1}
+		if t.Variant == LineTabs && len(l.rows) == 1 {
+			m.tab = tabMark{group: t.Items[0].ID, selected: t.Selected, offset: x, width: l.width}
+		}
+		stroke = t.Decorations.meter(m, stroke)
+	}
 	if t.Variant == MinimalTabs {
 		return strings.Repeat(" ", x) + stroke
 	}

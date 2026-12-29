@@ -41,6 +41,9 @@ type Status struct {
 	LingerKnown   bool
 	PID           int
 	SupervisorPID int `json:"supervisor_pid,omitempty"`
+	// Invocation is the manager's private identifier for one launch. It is
+	// used to match a successful stop to the exact TUN reservation.
+	Invocation string `json:"-"`
 	// StartTimestampMonotonic identifies the current core process in
 	// microseconds since boot. StartedAt anchors uptime to the local clock.
 	StartTimestampMonotonic uint64    `json:"-"`

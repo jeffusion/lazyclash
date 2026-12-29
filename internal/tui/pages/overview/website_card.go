@@ -157,7 +157,8 @@ func (o View) paintWebsiteDropArrow(card *layout.Block, width int, surface strin
 					break
 				}
 			}
-			widget.PaintGridDropArrow(card, width, name, websiteDropPrefix+drag.neighbor.URL, drag.direction, surface, o.Dim)
+			controls := widget.ControlState{Icons: o.Icons, Surface: surface, Dim: o.Dim, Decorations: o.Shape.Decorations}
+			controls.PaintGridDropArrow(card, width, name, websiteDropPrefix+drag.neighbor.URL, drag.direction)
 			return
 		}
 	}
@@ -179,6 +180,9 @@ func overviewWebsiteHeading(o View, width int) layout.Block {
 		options := o.buttonOptions(button.id, widget.ButtonInlineIcon, theme.Panel)
 		options.Width, options.Disabled = 3, !button.enabled
 		options.Busy = button.id == all.id && batchPending
+		if options.Busy {
+			options.SpinnerColor = theme.ProxyNodeEmphasizedBlue
+		}
 		return widget.Button(" "+button.label, options)
 	}
 	addFace, allFace := iconFace(add), iconFace(all)
@@ -268,7 +272,7 @@ func (o View) websiteCell(site prefs.Website, width int, background string, valu
 	hovered := !o.websiteDrag.active() && !o.Busy && o.Hover == dragID && len(o.websites) > 1
 	marker := ""
 	if inset == gripWidth {
-		marker = o.Icons.DragGrip(source, hovered, background, o.Dim)
+		marker = o.Icons.DragGrip(o.Shape.Decorations, gripWidth, source, hovered, background, o.Dim)
 	}
 	if !showResult && o.PointerFocus.Keyboard(o.Focus) == id && marker == "" && inset > 0 {
 		marker = strings.Repeat(" ", max(0, inset-2)) + theme.Render(widget.IconFocus, theme.Focus, background, o.Dim)
@@ -346,7 +350,25 @@ func (o View) websiteCell(site prefs.Website, width int, background string, valu
 	if o.PointerFocus.Keyboard(o.Focus) == id && start > 0 {
 		face = layout.Pad(face, focusX) + theme.Render(widget.IconFocus, theme.Focus, background, o.Dim)
 	}
-	line := layout.Pad(face, start) + theme.Render(value, color, background, o.Dim)
+	painted := value
+	paintX := start
+	if testIcon && value == status {
+		painted = o.Shape.Decorations.Icon(widget.IconTest, value, color)
+	} else if o.websiteTests.rows[site.URL].pending() && !o.Dim && o.Icons == widget.GraphicIcons && o.Shape.Decorations != nil {
+		// Borrow only unused padding. The original text position and hit
+		// target below are independent of the graphic and keyboard marker.
+		// Match the column parity so a one-cell spinner stays centered
+		// where a two-cell action icon used to be.
+		if (!centered || (width-valueWidth)%2 == 0) && ansi.StringWidth(face) < start {
+			painted = " " + painted
+			paintX--
+		}
+		if start+valueWidth < width {
+			painted += " "
+		}
+		painted = o.Shape.Decorations.Spinner(painted, color)
+	}
+	line := layout.Pad(face, paintX) + theme.Render(painted, color, background, o.Dim)
 	b.Lines[y] = theme.Render(layout.Pad(line, width), theme.Foreground, background, o.Dim)
 	if !o.Busy && valueWidth > 0 {
 		hit := layout.Region{ID: id, X: start, Y: y, W: valueWidth, H: 1}

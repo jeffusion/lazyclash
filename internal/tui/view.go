@@ -3,6 +3,7 @@ package tui
 import (
 	"slices"
 	"strings"
+	"sync"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -10,6 +11,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/tui/internal/frame"
 	"github.com/nelvko/lazyclash/internal/tui/internal/notice"
+	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/connections"
 	"github.com/nelvko/lazyclash/internal/tui/pages/proxies"
@@ -20,6 +22,13 @@ import (
 )
 
 func (m *Model) resize(v tea.WindowSizeMsg) tea.Cmd {
+	m.rememberProxyLayout(v)
+	if m.proxyScroll != nil && (m.width != v.Width || m.height != v.Height) {
+		// The old row numbers no longer describe this geometry. Wait
+		// for the resized view before accepting a remote node click.
+		m.clearProxyScroll()
+		m.proxyScroll = &proxyScrollViews{}
+	}
 	oldHeight := m.height
 	m.overview.CancelDrag()
 	m.cancelProfileDrag()
@@ -65,7 +74,7 @@ func (m *Model) populatePageBody(o *dashboardOptions) frame.Geometry {
 	if o.InlineInstall {
 		card := m.inlineInstallCard(*o, g.Width)
 		o.Body.Block = card.Block
-		o.installClock = card.Clock
+		o.installCard = &card
 		if m.inlineInstallState().Step == core.Source && !core.CompactSetup(g.Width, m.width, g.Height) {
 			// Preserve the status badge if the card's heading scrolls away.
 			scroll, _ := o.Body.Viewport(o.Scroll, g.Height)
@@ -122,8 +131,28 @@ func (m *Model) layout()       { m.renderFrame(true) }
 func (m *Model) renderLayout() { m.renderFrame(false) }
 
 func (m *Model) renderFrame(repairFocus bool) {
+	m.openingPaint.painted()
 	if m.page == "connections" && m.connections.Frame == nil {
-		defer m.beginConnectionFrame()()
+		m.connections.Frame = &connections.Frame{}
+		defer func() { m.connections.Frame = nil }()
+	}
+	// Focus repair can cache a complete overview for this draw.
+	// Text and graphics share one set of layout marks. Only image-capable
+	// terminals receive the image decorations used by the other controls.
+	m.marks, m.decorations = nil, nil
+	images := m.capabilities.CanRenderImages()
+	if !m.lowColor() && (m.capabilities.CapsuleGlyphs() || images) {
+		m.marks = &widget.Decorations{SquareSwitches: m.pixelSwitches, ReducedMotion: m.capabilities.ReducedMotion()}
+	}
+	if m.marks != nil && images {
+		m.decorations = m.marks
+		if m.icons() == widget.GraphicIcons {
+			if m.busy {
+				m.decorations.BusyFrame = m.spinner.View()
+			}
+			m.iconSet = m.iconSet.ForCell(m.capabilities.CellSize())
+			m.decorations.Icons = m.iconSet
+		}
 	}
 	cache := &dashboardFrame{}
 	if repairFocus {
@@ -132,13 +161,14 @@ func (m *Model) renderFrame(repairFocus bool) {
 	m.prepareFrame()
 	o := m.navigationOptions()
 	o.tooltips = &m.tooltip
+	m.sidebar.rates = [2]string{}
 	o.Sidebar = &m.sidebar
 	o.settingsPointerFocus = m.settings.PointerFocus
 	// Lay out the expanded controls before deriving their keyboard hints.
 	p := &m.notification.Panel
 	var expanded string
 	if p.Open {
-		expanded, _ = p.Render(m.notification.Items, m.width, m.height, notice.View{Locale: m.locale, PlainButtons: m.lowColor(), Icons: m.icons()})
+		expanded, _ = p.Render(m.notification.Items, m.width, m.height, notice.View{Decorations: m.decorations, Locale: m.locale, PlainButtons: m.lowColor(), Icons: m.icons()})
 	}
 	o.Scroll = m.scroll
 	_, _, o.EditingInput = m.activeInputField()
@@ -147,7 +177,7 @@ func (m *Model) renderFrame(repairFocus bool) {
 	o.Header = m.pageHeader()
 	// Switches and charts need both cell colors. Shade the complete page
 	// once so nested labels and gaps keep the same background as their card.
-	shade := modal && !m.lowColor() && (o.Page == "overview" || o.Page == "settings")
+	shade := modal && !m.lowColor() && (m.decorations != nil || o.Page == "overview" || o.Page == "settings")
 	o.Dim = modal && !shade
 	if modal && o.Page == "settings" {
 		// Hide row highlights without changing the focus restored on dismissal.
@@ -169,6 +199,28 @@ func (m *Model) renderFrame(repairFocus bool) {
 	}
 	base, hits, total, notifications := drawDashboardFrame(o, cache)
 	m.notification.layoutWidth, m.notification.layoutHeight, m.notification.layoutPage = m.width, m.height, m.page
+	var behind pageBackdrop
+	if m.dialogLayerOpen() {
+		// Capture the page before the dialog replaces cells. The dialog and
+		// its notifications resolve their own marks after all overlays.
+		if m.about != nil && m.form == clientUpdateForm {
+			// Use the same frozen frame as the standalone page, including
+			// its footer. The dashboard underneath is fully obscured.
+			art := m.about.View()
+			base, behind.images = art.Content, art.Images
+		} else {
+			base, behind.controls = m.marks.Resolve(base)
+		}
+		behind.screen, behind.targets, behind.shade = base, hits, shade
+		if m.decorations != nil && m.contentLayer() == layerMirrorGuide && m.downloads.Open {
+			// Compose the editor and page before applying one common veil.
+			base, _ = m.renderWizard(base)
+			parent := &dialogBackdrop{bounds: m.dialogBounds}
+			base, parent.controls = m.marks.Resolve(base)
+			parent.screen, behind.parent = base, parent
+			m.dialogBounds = layout.Region{}
+		}
+	}
 	if shade {
 		base = theme.ShadeBackdrop(base, m.colorProfile, o.EffectiveTheme == prefs.ThemeLight)
 	} else if modal {
@@ -201,6 +253,10 @@ func (m *Model) renderFrame(repairFocus bool) {
 		}
 	}
 	m.renderOverlay(base, &o)
+	if parent := behind.parent; parent != nil {
+		parent.front = m.dialogBounds
+		m.coverDialog(parent.bounds) // Notifications avoid both dialogs.
+	}
 	if m.dialogLayerOpen() {
 		if len(m.targets) == 0 {
 			// A resize notice replaced the dialog; its scoped results end.
@@ -246,7 +302,28 @@ func (m *Model) renderFrame(repairFocus bool) {
 		m.renderLayout()
 		return
 	}
+	underTooltip := m.screen
 	m.paintTooltip(&o, g, cache)
+	m.screen, m.painted = m.marks.Resolve(m.screen)
+	m.marks, m.decorations = nil, nil
+	cards := cache.overview.Cards
+	var chart layout.Region
+	switch {
+	case m.page == "settings":
+		cards = cache.settings.Sections
+	case o.installCard != nil:
+		cards = o.installCard.Panels()
+		chart = o.installCard.Chart
+	case overviewSetupVisible(o):
+		cards = nil
+	}
+	m.chartImage = m.placeChart(cache.overview.Plot, chart, g)
+	m.surfaces = m.surfaceImages(g, cards, base, underTooltip, behind)
+	m.pictures.Assign(m.surfaces)
+	key := m.canvasKey(m.screen)
+	if m.canvas == nil || m.canvas.key != key {
+		m.canvas = &preparedCanvas{key: key, content: sync.OnceValue(key.render)}
+	}
 }
 
 func (m *Model) prepareFrame() {
@@ -277,11 +354,16 @@ func (m *Model) renderOverlay(base string, o *dashboardOptions) {
 	switch m.contentLayer() {
 	case layerNetwork:
 		m.screen, m.targets = m.renderNetwork(base)
+		if m.menu.IsOpen() {
+			m.reanchorMenu(m.targets)
+			m.screen = m.renderMenu(m.screen, m.modalHeight())
+		}
 	case layerWizard:
 		m.screen, m.targets = m.renderWizard(base)
 	case layerMirrorGuide:
-		if m.downloads.Open {
+		if m.downloads.Open && m.decorations == nil {
 			base, _ = m.renderWizard(base)
+			base, _ = m.marks.Resolve(base)
 			base = theme.ShadeBackdrop(base, m.colorProfile, o.EffectiveTheme == prefs.ThemeLight)
 		}
 		m.screen, m.targets = m.renderMirrorGuide(base)
@@ -307,9 +389,6 @@ func (m *Model) renderOverlay(base string, o *dashboardOptions) {
 		case "website-editor":
 			m.screen, m.targets = m.renderWebsiteEditor(base)
 		case clientUpdateForm:
-			if m.about != nil {
-				base = theme.ShadeBackdrop(m.about.View().Content, m.colorProfile, o.EffectiveTheme == prefs.ThemeLight)
-			}
 			m.screen, m.targets = m.renderClientUpdate(base)
 		case terminalForm:
 			m.screen, m.targets = m.renderTerminalPrompt(base)
@@ -336,21 +415,61 @@ func (m *Model) renderOverlay(base string, o *dashboardOptions) {
 	}
 }
 
-func (m Model) View() tea.View {
-	if m.about != nil && m.form != clientUpdateForm {
-		return m.about.View()
-	}
+// Bubble Tea requests a view even for background events and pointer motion
+// that leave the screen alone. Only the cell text is shared by model copies.
+// Cursor, images and transient notices are still resolved on each call.
+type preparedCanvas struct {
+	key     canvasKey
+	content func() string
+}
+
+type canvasKey struct {
+	screen, background string
+	profile            colorprofile.Profile
+	light              bool
+}
+
+func (m *Model) canvasKey(screen string) canvasKey {
 	profile := m.colorProfile
 	if m.noColor {
 		profile = colorprofile.ASCII
 	}
+	return canvasKey{screen, m.canvasBackground(), profile, m.effectiveTheme() == prefs.ThemeLight}
+}
+
+func (k canvasKey) render() string {
+	return terminal.PrepareCenteredText(theme.Adapt(theme.Canvas(k.screen, k.background), k.profile, k.light))
+}
+
+func (m Model) View() tea.View {
+	if m.outputPace.TrackScroll() && m.capabilities.Remote() {
+		m.outputPace.OpeningGrid((m.page == "overview" || m.page == "proxies") && !m.quitting)
+	}
+	if m.setupLanguageFrame != nil {
+		return *m.setupLanguageFrame
+	}
+	if m.about != nil && m.form != clientUpdateForm {
+		return m.about.View()
+	}
 	// Style the canvas cells only. View's foreground/background properties emit
 	// OSC 10/11 and change the terminal's default palette, which we do not own.
-	light := m.effectiveTheme() == prefs.ThemeLight
-	screen, noticeY := m.ctrlCNotice(m.arrivalScreen())
-	view := tea.NewView(theme.Adapt(theme.Render(screen, theme.Foreground, m.canvasBackground(), false), profile, light))
-	view.Images = m.switchImages(screen, light)
-	view.KeyboardEnhancements.ReportEventTypes = true
+	base := m.arrivalScreen()
+	screen, noticeY := m.ctrlCNotice(base)
+	key := m.canvasKey(screen)
+	var content string
+	if m.canvas != nil && m.canvas.key == key {
+		content = m.canvas.content()
+	} else {
+		content = key.render()
+	}
+	view := tea.NewView(content)
+	if m.proxyScroll != nil && !m.quitting {
+		m.outputPace.TagScroll(&view, m.proxyScroll.last)
+	}
+	if base == m.screen {
+		view.Images = m.appendGraphics(view.Images, key.light, noticeY)
+	}
+	view.KeyboardEnhancements = terminal.KeyboardEnhancements()
 	view.ReportFocus = true // Blurring disarms a pending Ctrl+C confirmation.
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeAllMotion
@@ -359,7 +478,7 @@ func (m Model) View() tea.View {
 		if view.Cursor.Position.Y >= noticeY {
 			view.Cursor = nil
 		} else {
-			view.Cursor.Color = theme.ForegroundForProfile(view.Cursor.Color, profile, light)
+			view.Cursor.Color = theme.ForegroundForProfile(view.Cursor.Color, key.profile, key.light)
 		}
 	}
 	return view

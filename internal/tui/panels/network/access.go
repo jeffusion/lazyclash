@@ -71,11 +71,14 @@ func (p *Model) FirstField() string {
 	if p.Kind == DNSOverrideID && p.Core.tab != basicID {
 		return p.Core.tab
 	}
+	if p.Kind == "tun" {
+		return "tun.field.device"
+	}
 	if p.Core != nil {
 		return CoreEnabledID
 	}
 	if p.Kind == "terminal" {
-		return "terminal.ports"
+		return "terminal.default"
 	}
 	if p.Kind == "rules" {
 		return AllowedNetworksID
@@ -96,6 +99,9 @@ func (p *Model) FirstField() string {
 }
 
 func (p *Model) Field(id string) *textinput.Model {
+	if p.Kind == "tun" && id == TUNInput && p.TUN.Editing != "" && len(p.TUN.Choices()) == 0 {
+		return &p.TUN.Input
+	}
 	if p.Core != nil && !p.Core.Enabled {
 		return nil
 	}

@@ -198,7 +198,7 @@ func TestMarianaSidebarCurrentHoverAndFocusAreIndependent(t *testing.T) {
 		t.Fatal("current page lost its sidebar highlight or bold label")
 	}
 	labelTail := func(label string) string {
-		left := (frame.SidebarWidth - ansi.StringWidth(label)) / 2
+		left := (frame.SidebarWidth - ansi.StringWidth(label) + 1) / 2
 		return layout.Pad(label, frame.SidebarWidth-1-left)
 	}
 	if !strings.Contains(screen, theme.Render(labelTail("Rules"), theme.Foreground, theme.SidebarBackground, false)) {

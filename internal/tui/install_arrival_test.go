@@ -65,6 +65,54 @@ func TestInstallArrivalStartupOrder(t *testing.T) {
 	}
 }
 
+func TestInstallArrivalVersionBeforeTerminal(t *testing.T) {
+	size := tea.WindowSizeMsg{Width: 120, Height: 32}
+	color := tea.ColorProfileMsg{Profile: colorprofile.TrueColor}
+	for _, tc := range []struct {
+		late             string
+		early, remaining []tea.Msg
+	}{
+		{"size", []tea.Msg{color}, []tea.Msg{size}},
+		{"color", []tea.Msg{size}, []tea.Msg{color}},
+		{"both", nil, []tea.Msg{size, color}},
+	} {
+		for _, offline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/offline=%v", tc.late, offline), func(t *testing.T) {
+				m := newInstallTestModel(t)
+				m, _ = update(m, m.snapshotCmd(m.id, m.opCtx, true)(), tc.early...)
+				version := inlineVersionMsg{ctx: m.inlineVersionCtx}
+				action := "setup.install"
+				if offline {
+					version.err = errors.New("offline")
+					action = "setup.resolve"
+				} else {
+					version.check.LatestVersion = "v1.19.33"
+				}
+				m, _ = update(m, version)
+				if m.arrivalScreen() != m.screen || m.installFillsScreen() || m.focus != action || !m.targetVisible(action) {
+					t.Fatalf("form unavailable before terminal report: %+v, focus %s", m.arrival, m.focus)
+				}
+				for _, msg := range tc.remaining {
+					m, _ = update(m, msg)
+				}
+				if !m.installFillsScreen() || m.focus != action || !m.targetVisible(action) || m.busy || m.wizard.InstallRequested {
+					t.Fatalf("wrong arrival: %+v, focus %s", m.arrival, m.focus)
+				}
+			})
+		}
+	}
+}
+
+func TestInstallArrivalLateReportRespectsInput(t *testing.T) {
+	m := newInstallTestModel(t)
+	m, _ = update(m, tea.WindowSizeMsg{Width: 120, Height: 32}, m.snapshotCmd(m.id, m.opCtx, true)())
+	m, _ = update(m, inlineVersionMsg{ctx: m.inlineVersionCtx, err: errors.New("offline")})
+	m, _ = update(m, key("3"), tea.ColorProfileMsg{Profile: colorprofile.TrueColor})
+	if m.page != "profiles" || m.arrival.phase != arrivalOff {
+		t.Fatalf("late report took over navigation: %s, %+v", m.page, m.arrival)
+	}
+}
+
 func TestInstallArrivalFirstFrameIsStaticAndInteractive(t *testing.T) {
 	for _, size := range [][2]int{{60, 20}, {80, 24}, {95, 32}, {96, 30}, {96, 31}, {111, 31}, {112, 31}, {112, 38}, {120, 18}, {120, 32}, {160, 45}, {160, 54}, {239, 54}} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {

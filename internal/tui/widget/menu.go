@@ -25,6 +25,17 @@ type MenuResult struct {
 	Closed bool
 }
 
+// MenuFrame describes the visible popup, including a joined trigger.
+// Bounds() deliberately continues to cover only the list for input.
+type MenuFrame struct {
+	Bounds                          layout.Region
+	Edge                            string
+	Divider                         int // relative row of a joined trigger's rule, zero if absent
+	ScrollY, Visible, Offset, Total int
+}
+
+func (m Menu) Frame() MenuFrame { return m.frame }
+
 // Menu owns popup presentation and input. Its caller resolves returned IDs
 // against the current application state before committing a value or action.
 type Menu struct {
@@ -36,6 +47,7 @@ type Menu struct {
 	hovered              int // Selects keep pointer feedback separate from the Enter target.
 	x, y                 int
 	bounds               layout.Region
+	frame                MenuFrame
 	framed               bool // Side borders also exclude the scrollbar from option hits.
 	anchor               layout.Region
 	iconAnchor           bool
@@ -71,6 +83,66 @@ func (m Menu) OptionRegion(index int) layout.Region {
 		padding = 1
 	}
 	return layout.Region{X: m.bounds.X + padding, Y: m.optionY + row, W: m.bounds.W - 2*padding, H: 1}
+}
+
+// Compact searchable menus have a fixed number of visible rows. Apply
+// every wheel step, including turns at a boundary, between slow paints.
+// Expanded names need fresh geometry to decide which area scrolls.
+func (m *Menu) StepWheel(w tea.MouseWheelMsg) bool {
+	if !m.open || m.search == nil || m.optionCount < 1 || !m.bounds.Contains(w.X, w.Y) ||
+		w.Button != tea.MouseWheelDown && w.Button != tea.MouseWheelUp ||
+		m.selector.measured > m.Icons.labelColumns(m.bounds.W-2) {
+		return false
+	}
+	m.Mouse(w)
+	m.revealSelection(m.optionCount)
+	return true
+}
+
+func (m *Menu) revealSelection(visible int) {
+	m.offset = min(m.offset, max(0, len(m.items)-visible))
+	if m.selected >= 0 {
+		m.offset = min(m.offset, m.selected)
+		m.offset = max(m.offset, m.selected-visible+1)
+	}
+}
+
+// OptionTargets returns only visible actions, including the expanded
+// label of a long option. The search field, border and rail never choose.
+func (m Menu) OptionTargets() []layout.Region {
+	if !m.open || m.optionCount == 0 {
+		return nil
+	}
+	rows := make([]layout.Region, 0, m.optionCount+1)
+	for i := m.offset; i < min(m.offset+m.optionCount, len(m.items)); i++ {
+		if m.items[i].DisabledReason != "" {
+			continue
+		}
+		r := m.OptionRegion(i)
+		r.ID = m.items[i].ID
+		rows = append(rows, r)
+	}
+	if len(m.detail.lines) > 0 && !m.detail.inline {
+		r := m.OptionRegion(m.selected)
+		r.ID = m.SelectedItem().ID
+		r.Y, r.H = m.detail.y, len(m.detail.lines)
+		rows = append(rows, r)
+	}
+	return rows
+}
+
+// ChooseID applies a click from an earlier paint only if the option is
+// still enabled in the current, possibly filtered list.
+func (m *Menu) ChooseID(id string) MenuResult {
+	if m.open && id != "" {
+		for i, item := range m.items {
+			if item.ID == id && item.DisabledReason == "" {
+				m.selected = i
+				return m.choose()
+			}
+		}
+	}
+	return MenuResult{}
 }
 
 var menuKeys = struct{ up, down, first, last, activate, close bubbleskey.Binding }{
@@ -338,6 +410,13 @@ func (item MenuItem) Text() string {
 }
 
 func (m *Menu) View(base string, width, height, contentBottom int, strongIconFrame bool) string {
+	return m.Render(base, width, height, contentBottom, strongIconFrame, nil)
+}
+
+// Render uses the current layout pass for menu icons. The menu persists
+// across frames and must never retain the pass or its image positions.
+func (m *Menu) Render(base string, width, height, contentBottom int, strongIconFrame bool, d *Decorations) string {
+	m.frame = MenuFrame{}
 	if !m.open {
 		return base
 	}
@@ -360,13 +439,13 @@ func (m *Menu) View(base string, width, height, contentBottom int, strongIconFra
 		// Align the surface beside the icon and keep the same action column
 		// while it flips across the trigger or the viewport edge.
 		for _, item := range m.items {
-			longest = max(longest, ansi.StringWidth(m.itemText(item)))
+			longest = max(longest, ansi.StringWidth(m.itemText(item, nil, "")))
 		}
 		x = m.anchor.X + min(2, max(0, m.anchor.W-1))
 		menuWidth = min(width, longest+7)
 	default:
 		for _, item := range m.items {
-			menuWidth = max(menuWidth, ansi.StringWidth(m.itemText(item))+4)
+			menuWidth = max(menuWidth, ansi.StringWidth(m.itemText(item, nil, ""))+4)
 		}
 		menuWidth = min(width, max(18, min(48, menuWidth)))
 	}
@@ -426,11 +505,7 @@ func (m *Menu) View(base string, width, height, contentBottom int, strongIconFra
 	visible := m.layoutDetail(inner, contentRows, longest)
 	detailLines := m.detail.block(inner, above)
 	menuHeight := searchRows + visible + 2*capRows + len(detailLines)
-	m.offset = min(m.offset, max(0, len(m.items)-visible))
-	if m.selected >= 0 {
-		m.offset = min(m.offset, m.selected)
-		m.offset = max(m.offset, m.selected-visible+1)
-	}
+	m.revealSelection(visible)
 	y := m.y
 	if m.IsAnchored() {
 		y = anchorBottom
@@ -475,9 +550,9 @@ func (m *Menu) View(base string, width, height, contentBottom int, strongIconFra
 					continue
 				}
 			}
-			line = m.Icons.SelectOptionRow(item, inner, i == m.selected, i == m.hovered, 0)
+			line = m.Icons.SelectOptionRow(d, item, inner, i == m.selected, i == m.hovered, 0)
 		} else {
-			line = m.actionMenuRow(item, inner, i == m.selected)
+			line = m.actionMenuRow(d, item, inner, i == m.selected)
 		}
 		body = append(body, line)
 	}
@@ -515,19 +590,39 @@ func (m *Menu) View(base string, width, height, contentBottom int, strongIconFra
 	}
 	drawY := m.bounds.Y
 	if capRows > 0 && m.selector != nil && m.search == nil {
-		lines, drawY = m.joinTrigger(base, lines, above, available, edge)
+		lines, drawY = m.joinTrigger(base, lines, above, available, edge, d)
+	}
+	m.frame.Bounds = layout.Region{X: m.bounds.X, Y: drawY, W: menuWidth, H: len(lines)}
+	// Retain the text outline when a compressed trigger shares the
+	// corner row or scroll arrows occupy the top or bottom rule.
+	if capRows > 0 && (len(lines) == m.bounds.H || len(lines) == m.bounds.H+2) &&
+		(m.selector != nil || m.offset == 0 && visible == len(m.items)) {
+		m.frame.Edge = edge
+		if len(lines) > m.bounds.H {
+			m.frame.Divider = m.bounds.Y - drawY
+			if above {
+				m.frame.Divider = m.bounds.H - 1
+			}
+		}
+		if len(rail) > 0 {
+			m.frame.ScrollY, m.frame.Visible, m.frame.Offset, m.frame.Total = m.optionY, visible, m.offset, len(m.items)
+		}
 	}
 	return layout.Overlay(base, strings.Join(lines, "\n"), m.bounds.X, drawY, width, height)
 }
 
-func (m Menu) itemText(item MenuItem) string {
+func (m Menu) itemText(item MenuItem, d *Decorations, foreground string) string {
 	if item.Icon == "" {
 		return item.Text()
+	}
+	if m.Icons == GraphicIcons {
+		icon := layout.Pad(item.Icon, max(2, ansi.StringWidth(item.Icon)))
+		return d.Icon(item.Icon, icon, foreground) + " " + item.Text()
 	}
 	return m.Icons.Prefix(item.Icon) + item.Text()
 }
 
-func (m Menu) actionMenuRow(item MenuItem, width int, active bool) string {
+func (m Menu) actionMenuRow(d *Decorations, item MenuItem, width int, active bool) string {
 	prefix, foreground, background := "  ", theme.Foreground, theme.Raised
 	if item.Danger {
 		foreground = theme.Error
@@ -537,7 +632,7 @@ func (m Menu) actionMenuRow(item MenuItem, width int, active bool) string {
 	} else if active {
 		prefix, background = IconFocus+" ", theme.SelectionBackground
 	}
-	content := layout.Pad(prefix+m.itemText(item), width)
+	content := layout.Pad(prefix+m.itemText(item, d, foreground), width)
 	markerWidth := min(2, ansi.StringWidth(content))
 	return theme.Render(ansi.Cut(content, 0, markerWidth), theme.Focus, background, false) + theme.Render(ansi.Cut(content, markerWidth, ansi.StringWidth(content)), foreground, background, false)
 }

@@ -578,7 +578,7 @@ func TestUninstallWaitsForForeignPendingSourceThenRetries(t *testing.T) {
 	owner := Identity{UID: os.Getuid(), PID: 12345, Start: "321", BootID: "test-boot", TTY: 9, Shell: "bash", PIDNamespace: "test-ns"}
 	m.caller = func() (Identity, error) { return owner, nil }
 	m.attachCaller = func(string, int) (Identity, error) { return owner, nil }
-	m.alive = func(Identity) bool { return true }
+	m.liveness = func(Identity) ownerState { return ownerLive }
 	clearSessionMarker(t)
 	testutil.NoError(t, m.Install("bash"))
 	testutil.NoError(t, m.Set(true, Endpoint{Namespace: "test-instance", Host: "127.0.0.1", Port: 7890}))
@@ -598,12 +598,13 @@ func TestUninstallWaitsForForeignPendingSourceThenRetries(t *testing.T) {
 	request, err := m.readRequest(attachment.SessionID)
 	testutil.NoError(t, err)
 	ackState(t, m, attachment.SessionID, request, false)
-	testutil.NoError(t, m.FinalizeAttach(attachment.SessionID))
+	// The hook can succeed on a later prompt after a transient credential
+	// error. That prompt writes its receipt without another _finalize call.
 	if err := m.removeInstallation(); err != nil {
 		t.Fatal("retry after foreign activation failed:", err)
 	}
 	requestAfter, err := m.readRequest(attachment.SessionID)
-	if err != nil || requestAfter != request || !requestAfter.Enabled {
+	if err != nil || requestAfter != request || !requestAfter.enabled() {
 		t.Fatalf("cleanup changed other terminal's active request: %+v %v", requestAfter, err)
 	}
 }

@@ -234,21 +234,21 @@ func canonicalInterval(value string) string {
 }
 
 // WithGeneralSettings updates the deployed YAML even when its original inputs
-// are unavailable. Host TUN still requires IPv6 while it is active.
-func WithGeneralSettings(raw []byte, s GeneralSettings, tun bool) ([]byte, error) {
+// are unavailable.
+func WithGeneralSettings(raw []byte, s GeneralSettings) ([]byte, error) {
 	cfg, err := decodeConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.apply(cfg, s.fields(tun)); err != nil {
+	if err := s.apply(cfg, s.fields()); err != nil {
 		return nil, err
 	}
 	return cfg.encode()
 }
 
-func (s GeneralSettings) fields(tun bool) map[string]any {
+func (s GeneralSettings) fields() map[string]any {
 	cfg := make(map[string]any)
-	cfg[ipv6Key] = tun || s.IPv6 == "on"
+	cfg[ipv6Key] = s.IPv6 == "on"
 	cfg["unified-delay"] = s.UnifiedDelay == "on"
 	cfg["tcp-concurrent"] = s.TCPConcurrent == "on"
 	cfg["disable-keep-alive"] = s.DisableKeepAlive == "on"

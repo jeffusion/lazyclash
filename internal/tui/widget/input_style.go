@@ -27,6 +27,26 @@ func StyleInput(input *textinput.Model, background string, invalid bool) {
 	input.SetStyles(s)
 }
 
+// FieldFrame reserves only the border cells. The text editor, selection,
+// cursor, trailing actions and their hit regions stay in the text layer.
+type FieldFrame struct {
+	X, Y, Width, Height int
+	Surface, Edge       string
+}
+
+// Mark only the top rule. This avoids nesting layout marks around the
+// editing row, which may contain other controls.
+func (d *Decorations) InputFrame(lines []string, width int, edge, surface string) []string {
+	rows := InputFrame(lines, width, edge, surface)
+	if d != nil && width >= 4 && len(rows) >= 3 {
+		h := len(rows)
+		rows[0] = d.mark(rows[0], func(out *Painted, x, y int) {
+			out.Frames = append(out.Frames, FieldFrame{x, y, width, h, surface, edge})
+		})
+	}
+	return rows
+}
+
 func InputFrame(lines []string, width int, edge, surface string) []string {
 	if width < 4 {
 		var out []string

@@ -25,6 +25,7 @@ const (
 )
 
 const (
+	IconsAuto  = "auto"
 	IconsBasic = "basic"
 	IconsNerd  = "nerd"
 )
@@ -98,7 +99,7 @@ type Values struct {
 }
 
 func defaults() Values {
-	return Values{Network: download.Config{Method: download.MethodDirect}, Theme: ThemeDark, IconStyle: IconsBasic, StartPage: StartPageOverview}
+	return Values{Network: download.Config{Method: download.MethodDirect}, Theme: ThemeDark, IconStyle: IconsAuto, StartPage: StartPageOverview}
 }
 
 // ReadAppearance reads only display preferences so help and About work without
@@ -134,7 +135,7 @@ func Read(dir string) (Values, []byte, error) {
 		p.Theme = ThemeDark
 	}
 	if !ValidIconStyle(p.IconStyle) {
-		p.IconStyle = IconsBasic
+		p.IconStyle = IconsAuto
 	}
 	if !slices.Contains(StartPages(), p.StartPage) {
 		p.StartPage = StartPageOverview
@@ -177,29 +178,60 @@ func validateInstallMirror(prefix string) error {
 // without a pending hint may include a deliberate choice of direct downloads.
 // The caller holds the instance lock. An empty prefix consumes the hint.
 func SetFirstInstallMirror(ctx context.Context, dir, prefix string) error {
-	p, old, err := Read(dir)
-	if err != nil || (old != nil && p.FirstInstallMirror == "") || p.FirstInstallMirror == prefix {
-		return err
+	if prefix == "" {
+		// A direct install without a bootstrap hint need not create the
+		// settings directory or wait for another preference edit.
+		if p, _, err := Read(dir); err != nil || p.FirstInstallMirror == "" {
+			return err
+		}
 	}
-	if err := validateInstallMirror(prefix); err != nil {
-		return err
-	}
-	p.FirstInstallMirror = prefix
-	return Write(ctx, dir, p, old)
+	return update(ctx, dir, func(p *Values, exists bool) (bool, error) {
+		if (exists && p.FirstInstallMirror == "") || p.FirstInstallMirror == prefix {
+			return false, nil
+		}
+		if err := validateInstallMirror(prefix); err != nil {
+			return false, err
+		}
+		p.FirstInstallMirror = prefix
+		return true, nil
+	})
 }
 
-// Write publishes an edit based on the previously read bytes. The caller must
-// hold the instance lock, or use Edit for a standalone preference change.
-func Write(ctx context.Context, dir string, p Values, old []byte) error {
+// Edit coordinates an instance preference with other management operations.
+func Edit(ctx context.Context, home, dir string, edit func(*Values) error) error {
+	unlock, err := store.Lock(ctx, home)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return EditFile(ctx, dir, func(p *Values) (bool, error) { return true, edit(p) })
+}
+
+// EditFile serializes the entire read, edit and atomic replacement under
+// settings.lock. Return false to leave the file alone. Callers that also need
+// the instance lock must acquire it first. Never call back into the instance
+// while editing: different data homes can share a settings directory.
+func EditFile(ctx context.Context, dir string, edit func(*Values) (bool, error)) error {
+	return update(ctx, dir, func(p *Values, _ bool) (bool, error) { return edit(p) })
+}
+
+func update(ctx context.Context, dir string, edit func(p *Values, exists bool) (bool, error)) error {
 	unlock, err := store.LockFile(ctx, dir, LockFilename)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return write(dir, p, old)
-}
-
-func write(dir string, p Values, old []byte) error {
+	p, old, err := Read(dir)
+	if err != nil {
+		return err
+	}
+	changed, err := edit(&p, old != nil)
+	if err != nil || !changed {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	raw, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
@@ -207,34 +239,8 @@ func write(dir string, p Values, old []byte) error {
 	return store.Replace(filepath.Join(dir, Filename), raw, old, 0600)
 }
 
-// Edit holds the instance lock across a read, edit and atomic publication.
-func Edit(ctx context.Context, home, dir string, edit func(*Values) error) error {
-	unlock, err := store.Lock(ctx, home)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	// Separate data homes can share one XDG configuration directory.
-	unlockSettings, err := store.LockFile(ctx, dir, LockFilename)
-	if err != nil {
-		return err
-	}
-	defer unlockSettings()
-	p, old, err := Read(dir)
-	if err != nil {
-		return err
-	}
-	if err := edit(&p); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return write(dir, p, old)
-}
-
 func ValidIconStyle(style string) bool {
-	return style == IconsBasic || style == IconsNerd
+	return style == IconsAuto || style == IconsBasic || style == IconsNerd
 }
 
 func ValidTheme(theme string) bool {

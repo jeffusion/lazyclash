@@ -130,17 +130,24 @@ func TestBuiltinManagerStatusAndDoctor(t *testing.T) {
 
 func TestTUNStatusReportsRoutingScopeAndLostSession(t *testing.T) {
 	locale := i18n.New(i18n.English)
-	for _, scope := range []string{"uid", "host"} {
+	for _, scope := range []string{"user", "system"} {
 		s := app.Snapshot{Installed: true, TUN: true, TUNActual: new(true),
 			Service:      service.Status{State: "active", Active: true, PID: 70},
-			Capabilities: app.Capabilities{TUNScope: scope}}
+			Capabilities: app.Capabilities{Scope: scope, TUNScope: "host"}}
 		var summary, doctor bytes.Buffer
 		label := "Host TUN"
-		if scope == "uid" {
-			label = "User TUN"
-		}
 		if err := printStatus(&summary, locale, "lazyclash-test", s); err != nil || !strings.Contains(summary.String(), label+"  "+locale.T("dashboard.network.on")) {
 			t.Fatal("TUN scope missing", summary.String(), err)
+		}
+		only := locale.T("network.tunConfig.ipv4Only")
+		if strings.Contains(summary.String(), only) {
+			t.Fatal("dual-stack TUN reported as IPv4 only")
+		}
+		summary.Reset()
+		s.TUNIPv4Only = true
+		testutil.NoError(t, printStatus(&summary, locale, "lazyclash-test", s))
+		if !strings.Contains(summary.String(), label+"  "+locale.T("dashboard.network.on")+" · "+only) {
+			t.Fatal("IPv4-only TUN status missing", summary.String())
 		}
 		s.TUNActual, s.TUNError = new(false), "missing routing session"
 		if err := diagnose(&doctor, locale, s); err == nil || !strings.Contains(err.Error(), s.TUNError) {
@@ -171,6 +178,9 @@ func TestTerminalProxyStatusNextSteps(t *testing.T) {
 		check("unsupported", l.T("cli.terminal.manual"))
 		s.TerminalProxy.CanStartBash = true
 		check("unsupported", l.T("dashboard.network.temporary"), l.T("cli.terminal.temporary"))
+		s.TerminalProxy.External = true
+		check("unsupported", l.T("terminal.state.external"), l.T("cli.terminal.temporary"))
+		s.TerminalProxy.External = false
 		s.TerminalPortIssue = app.TerminalProbeFailed
 		check("unsupported", l.T("network.manualConfig.probeFailed"))
 		if status, hint := terminalStatus(l, s); strings.Contains(status, l.T("dashboard.network.temporary")) || hint == l.T("cli.terminal.temporary") {

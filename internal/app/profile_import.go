@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type ProfileImportResult struct {
 // should activate it. The private guard binds that decision to the saved state.
 type ProfileSaveResult struct {
 	ProfileInfo
+	Position     int // Zero-based index in the committed library order.
 	AutoActivate bool
 	// SourceRejected means reading or validating the source failed before
 	// any write was attempted. The caller can keep its current observation.
@@ -139,7 +141,11 @@ func (a *App) SaveProfile(ctx context.Context, draft ProfileDraft) (ProfileSaveR
 		if err := a.library().Save(lib, old); err != nil {
 			return err
 		}
-		result = ProfileSaveResult{ProfileInfo: info, AutoActivate: selectFirst}
+		result = ProfileSaveResult{
+			ProfileInfo:  info,
+			Position:     slices.Index(lib.OrderedProfileIDs(), id),
+			AutoActivate: selectFirst,
+		}
 		result.guard = result.importGuard(m.ID, target, lib.Profiles[id])
 		return nil
 	})

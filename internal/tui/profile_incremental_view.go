@@ -130,6 +130,6 @@ func (m *Model) overrideView() overrides.View {
 	return overrides.View{
 		Workspace: &c.Workspace, Wide: m.customizationWide(), Locale: m.locale, Expanded: expanded, HideScrollbars: m.hideScrollbars,
 		LocalDiff: c.localDiff.LocalDiff, Saving: m.busy && m.job == "profile.customization.save",
-		ControlState: widget.ControlState{Icons: m.icons(), PointerFocus: m.dialogPointer, Focus: c.Page.Focus, Hover: m.hover, Surface: modalBackground, Plain: m.lowColor(), Disabled: m.busy || m.quitting || m.form != customizationForm},
+		ControlState: widget.ControlState{Decorations: m.decorations, Icons: m.icons(), PointerFocus: m.dialogPointer, Focus: c.Page.Focus, Hover: m.hover, Surface: modalBackground, Plain: m.lowColor(), Disabled: m.busy || m.quitting || m.form != customizationForm},
 	}
 }

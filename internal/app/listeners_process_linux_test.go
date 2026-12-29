@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -11,11 +12,69 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/mihomo"
+	"github.com/nelvko/lazyclash/internal/process"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
+
+func TestPatchedDesktopRejectsStaleEvidence(t *testing.T) {
+	// The installed image must stay running under its new name. A system
+	// sleep command can be a wrapper that exits or execs another image.
+	if os.Getenv("LAZYCLASH_TEST_LISTENER_CORE") == "1" {
+		time.Sleep(time.Minute)
+		return
+	}
+	ctx := t.Context()
+	a, svc := testApp(t)
+	exe, err := os.Executable()
+	testutil.NoError(t, err)
+	testutil.NoError(t, installTestCore(ctx, a, exe))
+	bin, config, _ := a.paths()
+	core := exec.Command(bin, "-test.run=^"+t.Name()+"$")
+	core.Env = append(os.Environ(), "LAZYCLASH_TEST_LISTENER_CORE=1")
+	testutil.NoError(t, core.Start())
+	t.Cleanup(func() {
+		_ = core.Process.Kill()
+		_ = core.Wait()
+	})
+	status := service.Status{Active: true, State: "active", PID: core.Process.Pid, StartTimestampMonotonic: 1}
+	current := status
+	a.Service = monitorService{Services: svc, inspect: func(context.Context) (service.Status, error) {
+		return current, nil
+	}}
+	m, installed, err := a.loadCurrent()
+	testutil.NoError(t, err)
+	tx := stageFixtureGeneration(t, a)
+	testutil.NoError(t, tx.publish())
+	check := func(want string) {
+		t.Helper()
+		_, err := tx.patchedSystemListener(ctx, m, installed.binary, status)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %q, got %v", want, err)
+		}
+	}
+	// The confirmed PATCH alone cannot authorize the desktop. Read back
+	// the live access rules from the same process after commit.
+	serveConfigReadback(a, `{"mode":"rule","tun":{"enable":false},"mixed-port":12345,"bind-address":"*","allow-lan":false,"lan-allowed-ips":[],"lan-disallowed-ips":[]}`)
+	check("exclude 127.0.0.1")
+	current.StartTimestampMonotonic++
+	check("service changed")
+	current = status
+	testutil.NoError(t, os.Rename(bin, bin+".old"))
+	testutil.NoError(t, os.WriteFile(bin, []byte("replacement"), 0700))
+	check("binary was modified")
+	testutil.NoError(t, os.Rename(bin+".old", bin))
+	m, installed, err = a.loadCurrent()
+	testutil.NoError(t, err)
+	if tx.files.Stamp == "" || !process.RunsVerifiedExecutable(status.PID, bin, installed.binary) {
+		t.Fatal("restored executable and committed generation must qualify for the listener fast path")
+	}
+	testutil.NoError(t, os.WriteFile(config, []byte("changed"), 0600))
+	check("target changed")
+}
 
 func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -43,7 +102,7 @@ func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 		}
 		testutil.NoError(t, err)
 		defer foreign.Close()
-		if err := checkRuntimePorts(t.Context(), current, RuntimeSettings{MixedPort: port}, running); err != nil {
+		if err := (&App{}).checkRuntimePorts(t.Context(), current, RuntimeSettings{MixedPort: port}, running); err != nil {
 			t.Fatalf("IPv6-only socket blocked IPv4 handoff: %v", err)
 		}
 	})
@@ -53,11 +112,11 @@ func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 		"tproxy": {ListenerOptions: mihomo.ListenerOptions{TProxyPort: port}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := checkRuntimePorts(t.Context(), current, next, running); err != nil {
+			if err := (&App{}).checkRuntimePorts(t.Context(), current, next, running); err != nil {
 				t.Fatalf("managed Redir UDP prevented port transfer: %v", err)
 			}
 			var occupied *occupiedListener
-			if err := checkRuntimePorts(t.Context(), current, next, service.Status{Active: true, PID: os.Getpid()}); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
+			if err := (&App{}).checkRuntimePorts(t.Context(), current, next, service.Status{Active: true, PID: os.Getpid()}); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
 				t.Fatalf("foreign UDP bind was not reported: %v", err)
 			}
 		})
@@ -67,7 +126,7 @@ func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 	defer foreign.Close()
 	widened := RuntimeSettings{ListenerOptions: mihomo.ListenerOptions{AllowLAN: true}, MixedPort: port}
 	var occupied *occupiedListener
-	if err := checkRuntimePorts(t.Context(), current, widened, running); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
+	if err := (&App{}).checkRuntimePorts(t.Context(), current, widened, running); !errors.As(err, &occupied) || occupied.endpoint.Network != "udp" {
 		t.Fatalf("managed Redir UDP masked another process's bind on the new wildcard: %v", err)
 	}
 }

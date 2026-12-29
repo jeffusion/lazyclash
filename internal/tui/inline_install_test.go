@@ -954,6 +954,7 @@ func TestInlinePresentationRetainsSidebarAndFitsTerminal(t *testing.T) {
 }
 
 func TestInlineInstallTextUsesAvailableWidthAndControlsStayCompact(t *testing.T) {
+	usePlainInstallCard(t)
 	for _, tc := range []struct{ width, textX, textWidth int }{
 		{160, 24, 131}, // Sidebar visible.
 		{48, 4, 40},    // Compact header, with room for an interactive form.

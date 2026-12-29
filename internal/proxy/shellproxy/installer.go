@@ -25,6 +25,9 @@ import (
 //go:embed scripts/bash.sh scripts/zsh.sh scripts/fish.fish
 var integrationScripts embed.FS
 
+//go:embed scripts/sync.sh
+var sharedPrompt string
+
 const installReceiptVersion = 1
 
 // A journal holds both versions of each startup file, base64-encoded.
@@ -290,8 +293,9 @@ func integrationTemplate(filename string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	hash := sha256.Sum256([]byte(string(script) + "\x00" + proxy.Bypass))
-	return string(script), fmt.Sprintf("# lazyclash hook %x\n", hash), nil
+	template := strings.ReplaceAll(string(script), "@LAZYCLASH_SYNC@", sharedPrompt)
+	hash := sha256.Sum256([]byte(template + "\x00" + proxy.Bypass))
+	return template, fmt.Sprintf("# lazyclash hook %x\n", hash), nil
 }
 
 func renderIntegrationScript(filename, shell, executable string) ([]byte, error) {
@@ -707,6 +711,8 @@ func (m *Manager) removeInstallation() error {
 		return err
 	}
 	defer unlockState()
+	// A later prompt may have acknowledged a first source after _finalize.
+	m.gcLocked()
 	if err := m.preservePendingActivation(); err != nil {
 		return err
 	}
@@ -753,7 +759,7 @@ func (m *Manager) preservePendingActivation() error {
 		if err := readJSON(filepath.Join(m.StateDir, "pending", entry.Name()), &pending); err != nil {
 			return fmt.Errorf("cannot verify another terminal's pending activation; preserving initialization files: %w", err)
 		}
-		if pendingNeedsIntegration(pending, now, m.isOwnerAlive(pending.Owner)) {
+		if pendingNeedsIntegration(pending, now, m.ownerState(pending.Owner) != ownerGone) {
 			return ErrUninstallPending
 		}
 	}

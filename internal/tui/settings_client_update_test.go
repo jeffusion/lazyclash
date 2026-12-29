@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"image"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,8 +12,10 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/download"
 	"github.com/nelvko/lazyclash/internal/i18n"
+	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/selfupdate"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
+	"github.com/nelvko/lazyclash/internal/tui/theme"
 )
 
 func clientUpdateTestModel(t *testing.T, width, height int) Model {
@@ -22,6 +26,77 @@ func clientUpdateTestModel(t *testing.T, width, height int) Model {
 	m.layout()
 	m.revealContentFocus()
 	return m
+}
+
+func TestGraphicalReleaseNotesKeepCurrentArtwork(t *testing.T) {
+	m := graphicalDashboard(t)
+	m.width, m.height = 132, 36
+	m.layout()
+	m.clientUpdate.check = func(context.Context, string, download.Config) selfupdate.Result {
+		return selfupdate.Result{Status: selfupdate.Newer, Latest: "v1.1.0", Notes: "A small update", URL: "https://github.com/lazyclash/lazyclash/releases/tag/v1.1.0"}
+	}
+	m.openAbout()
+	art := m.about.View()
+	if len(art.Images) == 0 {
+		t.Fatal("missing artwork")
+	}
+	m, cmd := update(m, key("u"))
+	m, _ = update(m, cmd())
+	if m.form != clientUpdateForm || !m.showsBackdrop() {
+		t.Fatal("missing release notes")
+	}
+	checkGraphicGeometry(t, &m)
+	// The upper left tile is outside the dialog. Its pixels must come
+	// from the frozen scene, with no icons or charts from the dashboard.
+	first := art.Images[0]
+	want := theme.ShadeImage(first.Image, m.colorProfile, m.effectiveTheme() == prefs.ThemeLight)
+	if !slices.ContainsFunc(m.View().Images, func(img tea.Image) bool {
+		return img.Image == want && img.X == first.X && img.Y == first.Y && !visibleImageBox(img).Overlaps(regionBox(m.dialogBounds))
+	}) || m.chartImage.Image != nil || strings.Contains(m.screen, "▀") {
+		t.Fatal("release notes replaced the illustration")
+	}
+	cell := m.capabilities.CellSize()
+	pixel := func(layers []tea.Image, at image.Point, shade bool) [4]uint32 {
+		t.Helper()
+		for _, img := range layers {
+			if !image.Pt(at.X/cell.X, at.Y/cell.Y).In(visibleImageBox(img)) {
+				continue
+			}
+			src := img.Image
+			if shade {
+				src = theme.ShadeImage(src, m.colorProfile, m.effectiveTheme() == prefs.ThemeLight)
+			}
+			pt := at.Sub(image.Pt(img.X*cell.X, img.Y*cell.Y)).Add(src.Bounds().Min)
+			r, g, b, a := src.At(pt.X, pt.Y).RGBA()
+			return [4]uint32{r, g, b, a}
+		}
+		t.Fatalf("missing image at %v", at)
+		return [4]uint32{}
+	}
+	// The extreme pixels of the rounded edge belong to the illustration.
+	box := regionBox(m.dialogBounds)
+	for _, x := range []int{box.Min.X * cell.X, box.Max.X*cell.X - 1} {
+		for _, y := range []int{box.Min.Y * cell.Y, box.Max.Y*cell.Y - 1} {
+			at := image.Pt(x, y)
+			if got, want := pixel(m.View().Images, at, false), pixel(art.Images, at, true); got != want {
+				t.Fatalf("corner %v: got %v, want underlying illustration %v", at, got, want)
+			}
+		}
+	}
+	for _, size := range []image.Point{{80, 24}, {40, 16}, {132, 36}} {
+		m, _ = update(m, tea.WindowSizeMsg{Width: size.X, Height: size.Y})
+		checkGraphicGeometry(t, &m)
+	}
+	m, _ = update(m, tea.ImageSupportMsg{})
+	if len(m.View().Images) != 0 || !strings.Contains(m.screen, "▀") {
+		t.Fatal("the covered artwork did not return to text")
+	}
+	m, _ = update(m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 21})
+	checkGraphicGeometry(t, &m)
+	m, _ = update(m, special(tea.KeyEscape))
+	if m.about == nil || m.form != "" || len(m.View().Images) == 0 {
+		t.Fatal("dismissal did not restore the original page")
+	}
 }
 
 func TestAboutClientUpdateManualNewer(t *testing.T) {

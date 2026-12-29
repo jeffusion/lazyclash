@@ -64,23 +64,19 @@ func (m *Model) prepareArrival() {
 	a := &m.arrival
 	switch a.phase {
 	case arrivalPending:
-		if !a.loaded {
-			return
-		}
-		if !a.sized || !a.colored {
-			// A ready form or an error must remain reachable even if the
-			// terminal never reports its capabilities.
-			if m.inlineVersionCtx == nil {
-				a.phase = arrivalOff
-			}
+		// A fast version lookup or an offline error can precede either
+		// terminal report. The regular form stays usable in the meantime.
+		// Input cancels the pending layout before it can move a control.
+		if !a.loaded || !a.sized || !a.colored {
 			return
 		}
 		a.phase = arrivalOff
 		s := &m.snapshot
+		initialFocus := m.focus == "setup.install" || m.focus == "setup.resolve" && m.wizard.FailedKind == "install-check"
 		if !m.snapshotReady || m.snapshotStale || s.Installed || s.HasRun ||
 			profileview.HasSaved(s.Profiles) || m.page != "overview" || !m.wizard.Inline ||
 			m.wizard.Step != core.Source || m.wizard.LocalMode || m.installPlatformUnavailable() ||
-			m.focus != "setup.install" || m.blurred || m.quitting || m.inputLayer() != layerPage ||
+			!initialFocus || m.blurred || m.quitting || m.inputLayer() != layerPage ||
 			!m.canFillInstallScreen() {
 			return
 		}

@@ -24,7 +24,7 @@ rules: ["MATCH,DIRECT"]
 	opts.ProxyUsers = []string{"user:fixture"}
 	opts.AccessRules = &AccessRules{LANAllowedIPs: "192.0.2.0/24"}
 	opts.Listeners.CertificatePath, opts.Listeners.PrivateKeyPath = "server.pem", "server.key"
-	opts.ServiceName = "lazyclash-test"
+
 	for _, tun := range []bool{false, true} {
 		opts.TUN = tun
 		deployed, err := Build(opts)
@@ -51,7 +51,7 @@ func TestBuildAndEffectiveListenersRejectIndependentTUN(t *testing.T) {
 		"listeners: [{1: extra, type: tun}]",
 	} {
 		opts := buildOptions(source)
-		opts.TUN, opts.ServiceName = true, "lazyclash-test"
+		opts.TUN = true
 		for _, rewrite := range []func(BuildOptions) ([]byte, error){Build, EffectiveListeners} {
 			var d *diag.Error
 			if _, err := rewrite(opts); !errors.As(err, &d) || d.Code != "diagnostic.config.tunListener" {

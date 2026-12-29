@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, ProxyHandler, Request
 
@@ -47,7 +47,20 @@ with tempfile.TemporaryDirectory() as profile, subprocess.Popen(
         print("Chromium", started["capabilities"]["browserVersion"], "using one WebDriver tab", file=sys.stderr)
         print("ready", flush=True)
         for uri in sys.stdin:
-            api(session + "/url", {"url": uri.strip()})
+            try:
+                api(session + "/url", {"url": uri.strip()})
+            except HTTPError as exc:
+                # The old listener can close before Chromium sees the new port.
+                # Report this attempt. The Go probe owns the deadline and retries.
+                if exc.code != 500:
+                    raise
+                with exc:
+                    failure = json.load(exc)["value"]
+                if (failure.get("error") != "unknown error" or
+                        "net::ERR_PROXY_CONNECTION_FAILED" not in failure.get("message", "").split()):
+                    raise
+                print("request-failed", flush=True)
+                continue
             body = api(session + "/execute/sync", {"script": "return document.body.innerText.trim()", "args": []})
             print(body if body in ("first", "second", "direct", urlsplit(uri.strip()).path) else "request-failed", flush=True)
     finally:

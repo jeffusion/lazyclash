@@ -289,7 +289,7 @@ func (m *Frame) SearchBlock(width int) layout.Block {
 	if SearchInputWidth(width) < ansi.StringWidth(input.Placeholder) {
 		input.Placeholder = m.tr("proxies.search_short")
 	}
-	b := widget.Input(input, widget.InputOptions{
+	b := widget.Input(input, widget.InputOptions{Decorations: m.Shape.Decorations,
 		ID: "proxies.search", Icons: m.Icons, ClearID: "proxies.clear", Surface: theme.Background,
 		Width: field, Focused: m.Focus == "proxies.search",
 		Hovered: m.Hover == "proxies.search", Disabled: m.Busy || m.Quitting, Compact: m.SearchRows() == 1,

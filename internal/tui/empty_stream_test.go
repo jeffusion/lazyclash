@@ -11,6 +11,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/i18n"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
+	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/logs"
 )
 
@@ -88,7 +89,7 @@ func TestConnectionsEmptyStatesDistinguishSourceFailuresFromFilters(t *testing.T
 				for _, size := range [][2]int{{160, 45}, {80, 24}, {60, 18}, {40, 16}} {
 					m.width, m.height = size[0], size[1]
 					body, targets := m.connectionsBody(dashboardBodyWidth(m.dashboardOptions()))
-					assertStreamEmptyCentered(t, body, dashboardBodyWidth(m.dashboardOptions()), 0)
+					assertStreamEmptyCentered(t, body, targets, dashboardBodyWidth(m.dashboardOptions()), 0)
 					if test.action == "conn.retry" && size[0] >= 80 {
 						m.layout()
 						retry := findTarget(t, m, test.action)
@@ -147,7 +148,7 @@ func TestLogsEmptyStatesKeepFailureAndPauseMeaning(t *testing.T) {
 					if status, _ := m.logs.Status(m.logViewport()); status != "" || (m.logs.Reading().Paused || m.logs.Reading().Browsing) {
 						footerRows = 1
 					}
-					assertStreamEmptyCentered(t, body, dashboardBodyWidth(m.dashboardOptions()), footerRows)
+					assertStreamEmptyCentered(t, body, targets, dashboardBodyWidth(m.dashboardOptions()), footerRows)
 					if test.name == "paused-empty" {
 						m.layout()
 						if strings.Count(ansi.Strip(m.screen), state.Title) != 1 || m.pageHeader().summary != "" || !hasAction(m.targets, "logs.latest") || !hasAction(m.focusTargets(), "logs.follow") {
@@ -227,7 +228,7 @@ func TestConnectionSortingTracksLiveSamplesAndOfflineHistory(t *testing.T) {
 	}
 }
 
-func assertStreamEmptyCentered(t *testing.T, body string, width, suffix int) {
+func assertStreamEmptyCentered(t *testing.T, body string, targets []layout.Region, width, suffix int) {
 	t.Helper()
 	lines := strings.Split(ansi.Strip(body), "\n")
 	lines = lines[:len(lines)-suffix]
@@ -241,7 +242,15 @@ func assertStreamEmptyCentered(t *testing.T, body string, width, suffix int) {
 		}
 		last = i
 		left := len(line) - len(strings.TrimLeft(line, " "))
-		right := width - left - ansi.StringWidth(strings.TrimSpace(line))
+		// The trailing cells of a colored inline action are part of its
+		// visible background even though stripping ANSI leaves spaces.
+		end := left + ansi.StringWidth(strings.TrimSpace(line))
+		for _, hit := range targets {
+			if hit.Y == i {
+				end = max(end, hit.X+hit.W)
+			}
+		}
+		right := width - end
 		if difference := left - right; i == first && (difference < -1 || difference > 1) {
 			t.Fatalf("empty row is not centered: %q", line)
 		}

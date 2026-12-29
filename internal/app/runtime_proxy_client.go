@@ -20,15 +20,15 @@ func (a *App) runtimeProxyClient(ctx context.Context) (*http.Client, error) {
 	err := a.locked(ctx, func() error {
 		var state RuntimeSnapshot
 		var err error
-		state, client, _, err = a.inspectRuntimeLocked(ctx)
+		state, m, err = a.runtimeManifestLocked(ctx)
 		if err != nil {
 			return err
 		}
 		if state.State != "ready" {
 			return runtimeError(state)
 		}
-		m, _, err = a.load()
-		return err
+		client = a.client(m, state.Service.PID)
+		return nil
 	})
 	if err != nil {
 		return nil, err

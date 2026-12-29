@@ -74,7 +74,8 @@ def open_search(terminal, proxy, words, method, *, group=None):
 
 def paste_query(terminal, value):
     terminal.paste(value)
-    terminal.wait(value)
+    # The same text may already be visible in the unfiltered directory.
+    terminal.wait("│ " + value)
     terminal.settle()
 
 
@@ -120,9 +121,9 @@ def clear_no_matches(terminal, preview, output, words, args, clear, artifact, *,
     x, y = clear
     terminal.key(b"\r")
     terminal.key(b"\t")
+    terminal.wait(words["navigation.proxies.action.clear"])
     terminal.settle()
     assert terminal.screen.cells[y][x - 1:x + 1] == ["›", "x"], "Tab did not focus the inline clear control"
-    terminal.wait(words["navigation.proxies.action.clear"])
     preview.capture(terminal, output, artifact, args)
     terminal.key(b"\r")
     terminal.wait_absent(words["proxies.search_no_members_match" if group else "proxies.search_no_match"])
@@ -138,17 +139,18 @@ def collapsed_directory(terminal, proxy, preview, output, words, args):
     preview.capture(terminal, output, "directory-idle", args)
 
     terminal.key(b"\x14")
+    terminal.wait_absent(words["dashboard.footer.hideHints"])
     terminal.settle()
     before = view_context(terminal, proxy, words)
-    assert words["dashboard.footer.hideHints"] not in terminal.screen.text(), "footer is still visible"
     open_search(terminal, proxy, words, "slash")
     paste_query(terminal, "YouTube")
     escape_restores(terminal, proxy, words, before, "YouTube without footer")
     terminal.key(b"\x14")
     terminal.wait(words["dashboard.footer.hideHints"])
 
-    terminal.resize(40, 16)
-    terminal.settle()
+    # Esc must restore the resized directory. A clipped copy of the
+    # previous screen is not a valid reference for the new geometry.
+    proxy.resize_directory(terminal, 40, 16, 2)
     before = view_context(terminal, proxy, words)
     open_search(terminal, proxy, words, "slash")
     query = "q1stio"
@@ -158,8 +160,7 @@ def collapsed_directory(terminal, proxy, preview, output, words, args):
     proxy.group_header(terminal, "PROXY")
     escape_restores(terminal, proxy, words, before, query)
 
-    terminal.resize(80, 24)
-    terminal.settle()
+    proxy.resize_directory(terminal, 80, 24, 2)
     before = view_context(terminal, proxy, words)
     open_search(terminal, proxy, words, "slash")
     paste_query(terminal, "US 01")
@@ -174,15 +175,17 @@ def collapsed_directory(terminal, proxy, preview, output, words, args):
 
 
 def expanded_restoration(terminal, proxy, preview, output, words, args):
-    terminal.resize(160, 40)
-    terminal.settle()
+    proxy.resize_directory(terminal, 160, 40, 3)
     proxy.open_group(terminal, "PROXY")
     proxy.open_group(terminal, "AUTO")
     auto_y = proxy.group_header(terminal, "AUTO")[1]
     terminal.key(b"\x1b[F")
+    # Record the view to restore only after End has moved the groups.
+    terminal.wait_until(lambda: proxy.group_disclosure(terminal, "AUTO") is not None
+                        and proxy.group_header(terminal, "AUTO")[1] < auto_y,
+                        "End did not scroll toward the last group", timeout=4, interval=0.03, read_first=False)
     terminal.settle()
     before = view_context(terminal, proxy, words)
-    assert proxy.group_header(terminal, "AUTO")[1] < auto_y, "restoration fixture did not scroll toward the last group"
     last_group = visible_groups(terminal, proxy)[-1]
     assert re.search(r"›\s*" + re.escape(last_group) + r"\b", proxy.group_header(terminal, last_group)[3]), "End did not focus the last group"
     preview.capture(terminal, output, "before-search-scrolled", args)
@@ -205,9 +208,10 @@ def expanded_restoration(terminal, proxy, preview, output, words, args):
     paste_query(terminal, "YouTube")
     assert visible_groups(terminal, proxy) == ["YouTube"], "group-name search retained unrelated groups"
     terminal.key(b"\r")
+    terminal.wait_until(lambda: re.search(r"›\s*YouTube\b", terminal.screen.text()),
+                        "Enter did not focus the matching group", timeout=4, interval=0.03, read_first=False)
     terminal.settle()
     assert "YouTube" in terminal.screen.text(), "Enter discarded group search results"
-    assert re.search(r"›\s*YouTube\b", terminal.screen.text()), "Enter did not focus the matching group"
     preview.capture(terminal, output, "group-name-results", args)
     escape_restores(terminal, proxy, words, before, "YouTube")
     preview.capture(terminal, output, "group-results-escape-restored", args)
@@ -218,8 +222,7 @@ def expanded_restoration(terminal, proxy, preview, output, words, args):
     preview.capture(terminal, output, "node-name-editing", args)
     escape_restores(terminal, proxy, words, before, "hk 02")
     preview.capture(terminal, output, "node-editing-escape-restored", args)
-    terminal.key(b"\x1b[H")
-    terminal.settle()
+    proxy.focus_first_group(terminal)
     for name in ("PROXY", "AUTO"):
         assert proxy.group_header(terminal, name)[3].rstrip().endswith(proxy.DISCLOSURE_EXPANDED), "Esc lost the saved expansion of " + name
     preview.capture(terminal, output, "expansions-restored", args)
@@ -248,20 +251,17 @@ def run_suite(args, parser, preview, proxy):
         words = proxy.labels(language)
         terminal = proxy.fixture_terminal(preview, args.binary, report, language, "truecolor")
         try:
-            terminal.wait("PTY example")
-            terminal.key(b"2")
-            terminal.wait("PROXY")
+            proxy.enter_proxies(terminal)
             terminal.settle()
             collapsed_directory(terminal, proxy, preview, output, words, args)
             expanded_restoration(terminal, proxy, preview, output, words, args)
             proxy.open_group(terminal, "AUTO")
             terminal.key(b"\x1b[B")
             terminal.key(b"\x1b[C")
-            terminal.settle()
-            assert re.search(r"›\s*HK 02", terminal.screen.text()), "direction keys did not focus the group's current node"
+            proxy.wait_candidate_focus(terminal, "HK 02", "direction keys did not focus the group's current node")
             for index, (width, height) in enumerate(((160, 40), (80, 24), (60, 18), (120, 18), (160, 40))):
-                terminal.resize(width, height)
-                terminal.settle()
+                terminal.resize_until(width, height, lambda: proxy.provider_aligned(terminal, words),
+                                      "proxy header did not reflow before search")
                 narrow = width < proxy.SIDEBAR_MIN_WIDTH
                 if width == 80:
                     terminal.key(b"\x1b")
@@ -272,8 +272,7 @@ def run_suite(args, parser, preview, proxy):
                 if narrow:
                     terminal.wait("← AUTO")
                     assert words["proxies.search_group"] % "AUTO" not in terminal.screen.text(), "duplicate member title"
-                terminal.key(b"\x1b[H")
-                terminal.settle()
+                proxy.focus_first_group(terminal, "AUTO" if narrow else "PROXY")
                 before = view_context(terminal, proxy, words)
                 first = visible_groups(terminal, proxy)[0]
                 group = "AUTO" if narrow else None
@@ -291,9 +290,8 @@ def run_suite(args, parser, preview, proxy):
                 if group:
                     assert visible_groups(terminal, proxy) == [group], "search left the active group"
                 terminal.key(b"\r")
-                terminal.settle()
+                proxy.wait_candidate_focus(terminal, "HK 02", "Enter did not focus the matching node")
                 assert "hk 02" in terminal.screen.text(), "Enter discarded node search results"
-                assert re.search(r"›\s*HK 02\b", terminal.screen.text()), "Enter did not focus the matching node"
                 preview.capture(terminal, output, "search-%dx%d" % (width, height), args)
                 escape_restores(terminal, proxy, words, before, "hk 02")
                 preview.capture(terminal, output, "results-restored-%dx%d" % (width, height), args)
@@ -313,8 +311,8 @@ def run_suite(args, parser, preview, proxy):
                 preview.capture(terminal, output, "members-%dx%d" % (width, height), args)
                 if width == 80:
                     terminal.key(b"\x1b")
+                    terminal.wait("← PROXY")
                     terminal.settle()
-                    assert "← PROXY" in terminal.screen.text(), "search cancellation lost the original reference history"
                     assert "US 01" in proxy.candidate_order(terminal), "reference Back did not restore the original PROXY members"
                     terminal.key(b"\x1b")
                     terminal.settle()

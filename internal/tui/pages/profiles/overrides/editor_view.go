@@ -114,7 +114,7 @@ func (v View) field(id, key, value string, fields widget.FieldLayout) layout.Blo
 	head := layout.Block{Lines: strings.Split(layout.Wrap(marker+label, fields.Offset+fieldWidth), "\n")}
 	if choice, choices := c.choice(id); choice != nil || id == MembersID {
 		expanded := v.Expanded == id
-		options := widget.ButtonOptions{
+		options := widget.ButtonOptions{Decorations: v.Decorations,
 			Surface: theme.ModalBackground, Hovered: v.Hover == id, Disabled: v.Disabled || len(choices) == 0, Plain: v.Plain,
 		}
 		if id == MembersID {
@@ -179,10 +179,7 @@ func (v View) picker(fields widget.FieldLayout) layout.Block {
 	e.memberTop = min(max(0, e.memberIndex-4, e.memberTop), e.memberIndex)
 	for i := e.memberTop; i < min(len(names), e.memberTop+5); i++ {
 		name := names[i]
-		check := "[ ] "
-		if slices.Contains(e.Members, name) {
-			check = "[x] "
-		}
+		checked := slices.Contains(e.Members, name)
 		id := MemberPrefix + name
 		label := layout.Clean(name)
 		bg, prefix := theme.Panel, "  "
@@ -192,6 +189,11 @@ func (v View) picker(fields widget.FieldLayout) layout.Block {
 		} else if v.Hover == id {
 			bg = theme.ButtonHoverBackground
 		}
+		color := theme.Muted
+		if checked || v.Hover == id {
+			color = theme.Accent
+		}
+		check := v.Decorations.ChoicePrefix(widget.Checkbox(checked), color)
 		block.Append(layout.Block{
 			Lines:   []string{theme.Render(layout.Pad(prefix+check+label, width), theme.Foreground, bg, false)},
 			Targets: []layout.Region{{ID: id, W: width, H: 1}},

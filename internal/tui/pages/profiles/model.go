@@ -39,7 +39,8 @@ func (p *Model) Source() string {
 }
 
 type View struct {
-	Icons widget.Icons
+	Decorations *widget.Decorations
+	Icons       widget.Icons
 	*Model
 	Snapshot                                                                  app.Snapshot
 	Locale                                                                    i18n.Localizer
@@ -67,7 +68,7 @@ const InputMaxWidth = 72
 
 func (m View) empty(width, height int, state widget.EmptyStateOptions) layout.Block {
 	state.Disabled = state.Disabled || m.Quitting
-	opts := widget.ButtonOptions{Kind: widget.ButtonSecondary, Surface: state.Surface,
+	opts := widget.ButtonOptions{Decorations: m.Decorations, Kind: widget.ButtonSecondary, Surface: state.Surface,
 		Focused: m.Focus == state.ActionID, Hovered: m.Hover == state.ActionID, Plain: m.Plain, Dim: m.Dim, Disabled: m.Busy}
 	return widget.EmptyState(width, height, state, opts)
 }

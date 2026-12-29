@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/service"
@@ -143,6 +145,78 @@ func TestObservedSelectionPinsProviderMember(t *testing.T) {
 			if err := a.SelectObserved(t.Context(), next.ProxySelection("Choice", "Same")); err != nil || writes != 1 {
 				t.Fatalf("fresh member unavailable: %v, PUT=%d", err, writes)
 			}
+		})
+	}
+}
+
+func TestSlowPollYieldsToNodeCommit(t *testing.T) {
+	for _, cancelRead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%v", cancelRead), func(t *testing.T) {
+			a, svc := installedApp(t)
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				return service.Status{State: "active", Active: true, PID: 42, StartTimestampMonotonic: 500}, ctx.Err()
+			}}
+			synctest.Test(t, func(t *testing.T) {
+				preparing := make(chan struct{})
+				resume := make(chan struct{})
+				now := "First"
+				a.HTTP.Transport = fixtureTransport(func(req *http.Request) (*http.Response, error) {
+					switch req.Method + " " + req.URL.Path {
+					case "GET /proxies":
+						if now == "First" {
+							close(preparing)
+							select {
+							case <-resume:
+							case <-req.Context().Done():
+								return nil, req.Context().Err()
+							}
+						}
+						return proxyTestResponse(req, fmt.Sprintf(`{"proxies":{"Choice":{"type":"Selector","now":"%s","all":["First","Next"]}}}`, now)), nil
+					case "PUT /proxies/Choice":
+						now = "Next"
+						return proxyTestResponse(req, ""), nil
+					default:
+						return nil, fmt.Errorf("unexpected controller path %s", req.URL.Path)
+					}
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- a.Select(ctx, "Choice", "Next") }()
+				<-preparing
+				start := time.Now()
+				poll := make(chan error, 1)
+				var observed time.Time
+				go func() {
+					poll <- a.lockedRuntimePoll(t.Context(), 2*time.Second, func(context.Context) error {
+						observed = time.Now()
+						time.Sleep(3 * time.Second)
+						return nil
+					})
+				}()
+				time.Sleep(300 * time.Millisecond)
+				if cancelRead {
+					cancel()
+				} else {
+					close(resume)
+				}
+				err := <-done
+				wait := time.Since(start)
+				testutil.NoError(t, <-poll)
+				if wait != 300*time.Millisecond || observed.Sub(start) != wait {
+					t.Fatalf("selection returned after %v, slow poll started after %v", wait, observed.Sub(start))
+				}
+				if cancelRead {
+					if err == nil || now != "First" {
+						t.Fatal("cancelled read changed the selection")
+					}
+				} else {
+					testutil.NoError(t, err)
+					if now != "Next" {
+						t.Fatal("missing selection")
+					}
+				}
+			})
 		})
 	}
 }

@@ -25,5 +25,5 @@ func callerIdentity() (Identity, error) {
 }
 func launcherShell() (int, uint64, bool)           { return 0, 0, false }
 func attachIdentity(string, int) (Identity, error) { return callerIdentity() }
-func ownerAlive(Identity) bool                     { return false }
+func ownerLiveness(Identity) ownerState            { return ownerUnknown }
 func owned(os.FileInfo) bool                       { return true }

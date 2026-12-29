@@ -49,7 +49,8 @@ const (
 	EditSourceCustom        EditSource = "custom"
 	EditSourceSettings      EditSource = "settings"
 	EditSourceTUN           EditSource = "tun"
-	EditSourceTUNDefault    EditSource = "tun-default"
+	EditSourceAutomatic     EditSource = "automatic"
+	EditSourceNative        EditSource = "native"
 )
 
 type RulePosition string
@@ -101,6 +102,8 @@ type ConfigEditView struct {
 	Notices          []EditNotice
 	Managed          []string // Sorted authored override paths superseded by policy.
 	Ownership        map[string]FieldOwnership
+	TUNFields        map[string]any // Effective TUN values for the private, on-demand preview.
+	TUNRestore       TUNRestore     // Temporary adjustments for a deployed generation.
 
 	outboundReferences map[string][]OutboundReference
 }

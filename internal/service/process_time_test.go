@@ -59,15 +59,16 @@ func TestInspectBindsProcessStartToActiveCurrentPIDInTheExistingQuery(t *testing
 					return []byte("Linger=yes\n"), nil
 				}
 				queries++
-				if !slices.Contains(args, "--property=LoadState,ActiveState,SubState,MainPID,ExecMainPID,ExecMainStartTimestampMonotonic,Result,ExecMainStatus,NRestarts,UnitFileState") {
+				if !slices.Contains(args, "--property=LoadState,ActiveState,SubState,MainPID,ExecMainPID,ExecMainStartTimestampMonotonic,Result,ExecMainStatus,InvocationID,NRestarts,UnitFileState") {
 					t.Fatalf("start time was not part of the existing status query: %v", args)
 				}
 				return []byte(strings.Join([]string{"LoadState=loaded", "ActiveState=" + tc.state,
-					"MainPID=" + tc.pid, "ExecMainPID=" + tc.mainPID, "ExecMainStartTimestampMonotonic=" + tc.start}, "\n")), nil
+					"MainPID=" + tc.pid, "ExecMainPID=" + tc.mainPID, "ExecMainStartTimestampMonotonic=" + tc.start,
+					"InvocationID=0123456789abcdef0123456789abcdef"}, "\n")), nil
 			}
 			before := time.Now()
 			status, err := s.Inspect(t.Context())
-			if err != nil || queries != 1 || status.State != tc.state {
+			if err != nil || queries != 1 || status.State != tc.state || status.Invocation != "0123456789abcdef0123456789abcdef" {
 				t.Fatalf("timing metadata changed service inspection: %+v / %v / %d queries", status, err, queries)
 			}
 			_, _, clockErr := processClock()

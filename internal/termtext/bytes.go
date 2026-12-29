@@ -1,12 +1,33 @@
 package termtext
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 var binaryUnits = [...]string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 // Bytes formats a size in binary units.
 func Bytes[T int64 | uint64](n T) string {
 	return formatBytes(n, binaryUnits[:])
+}
+
+// CompactBytes keeps a binary size within four cells, including the
+// unit. A value that rounds to four digits needs the next unit.
+func CompactBytes(n int64) string {
+	if n < 0 {
+		return "--"
+	}
+	v, i := float64(n), 0
+	for v >= 999.5 {
+		v /= 1024
+		i++
+	}
+	unit := binaryUnits[i][:1]
+	if v < 10 && i != 0 {
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", v), ".0") + unit
+	}
+	return fmt.Sprintf("%.0f%s", v, unit)
 }
 
 // BytesUpToGiB keeps large free-space and installation sizes in the same unit.

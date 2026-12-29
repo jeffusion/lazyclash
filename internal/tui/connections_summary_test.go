@@ -132,3 +132,41 @@ func TestConnectionsHeaderTotalsAndTabsRemainBoundedAcrossSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionsHeaderTotalsStayAlignedAcrossUnitChanges(t *testing.T) {
+	for _, lang := range []string{i18n.English, i18n.Chinese} {
+		m := totalsFixture(t, lang)
+		for _, width := range []int{40, 55, 70, 80, 120, 160} {
+			m, _ = update(m, tea.WindowSizeMsg{Width: width, Height: 24})
+			var first [4]int
+			for i, pair := range [][2]int64{
+				{2 << 30, 128 << 20}, {3<<30 + 128<<20, 1000 << 20},
+				{1024<<30 - 1, 1023<<20 + 512<<10}, {4 << 30, 1 << 30}, {0, 0},
+			} {
+				snapshot := m.runtime.snapshot.Connections
+				snapshot.DownloadTotal, snapshot.UploadTotal = pair[0], pair[1]
+				m.layout()
+				pause, closeAll := findTarget(t, m, "conn.pause"), findTarget(t, m, "conn.close-all")
+				line := ansi.Strip(strings.Split(m.screen, "\n")[pause.Y])
+				if width == 40 && (!strings.Contains(line, m.tr("connections.pause")) || !strings.Contains(line, m.tr("connections.close_all"))) {
+					t.Fatalf("40-column header lost button labels in %q", line)
+				}
+				position := func(key, arrow string) int {
+					for _, label := range []string{m.tr(key), arrow} {
+						if prefix, _, found := strings.Cut(line, label); found {
+							return ansi.StringWidth(prefix)
+						}
+					}
+					t.Fatalf("%s/%d lost %s in %q", lang, width, key, line)
+					return -1
+				}
+				got := [4]int{position("connections.summary_download", "↓"), position("connections.summary_upload", "↑"), pause.X, closeAll.X}
+				if i == 0 {
+					first = got
+				} else if got != first {
+					t.Fatalf("%s/%d moved counts or actions from %v to %v", lang, width, first, got)
+				}
+			}
+		}
+	}
+}

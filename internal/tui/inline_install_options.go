@@ -75,7 +75,7 @@ func (m *Model) installSourceForm(width int, inline bool) core.SourceForm {
 		Model: &m.wizard, Menu: &m.menu, Locale: m.locale, Width: width, Inline: inline,
 		Checking:  m.inlineVersionCtx != nil || m.job == "check-update",
 		LocalOnly: m.snapshot.ReleaseDownloadDiagnostic != nil,
-		Controls: widget.ControlState{
+		Controls: widget.ControlState{Decorations: m.decorations,
 			Icons: m.icons(), Hover: m.hover, Plain: m.lowColor(),
 			Disabled: m.quitting || m.busy && (!inline || m.job != "check-update"),
 		},

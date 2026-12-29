@@ -115,7 +115,9 @@ func TestRuntimeUnavailableStatesNeverContactController(t *testing.T) {
 }
 
 func TestStopWouldDisconnectRequiresActiveConnections(t *testing.T) {
-	a, _ := runningApp(t)
+	a, svc := runningApp(t)
+	probe := &startInspector{preferenceService: &preferenceService{fakeService: svc}}
+	a.Service = probe
 	var calls atomic.Int32
 	monitorFixture(t, a, func(w http.ResponseWriter, r *http.Request) {
 		switch calls.Add(1) {
@@ -131,6 +133,27 @@ func TestStopWouldDisconnectRequiresActiveConnections(t *testing.T) {
 		if got := a.StopWouldDisconnect(t.Context()); got != want {
 			t.Fatalf("connection probe %d returned %v", calls.Load(), got)
 		}
+	}
+	if probe.full != 0 || probe.process != 3 || probe.verified != 3 {
+		t.Fatalf("stop warning: %d process, %d full, %d verified", probe.process, probe.full, probe.verified)
+	}
+}
+
+func TestStopWarningStillChecksConnectionsAfterSlowInspection(t *testing.T) {
+	a, svc := runningApp(t)
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		select {
+		case <-time.After(550 * time.Millisecond):
+			return service.Status{State: "active", Active: true, PID: 101}, nil
+		case <-ctx.Done():
+			return service.Status{}, ctx.Err()
+		}
+	}}
+	monitorFixture(t, a, func(w http.ResponseWriter, r *http.Request) {
+		monitorResponse(w, r, controller.ConnectionSnapshot{Connections: []controller.Connection{monitorConnection(monitorConnectionID)}})
+	})
+	if !a.StopWouldDisconnect(t.Context()) {
+		t.Fatal("service inspection consumed the controller's connection probe timeout")
 	}
 }
 

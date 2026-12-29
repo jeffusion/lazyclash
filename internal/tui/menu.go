@@ -10,6 +10,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/overview"
 	"github.com/nelvko/lazyclash/internal/tui/panels/core"
+	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
@@ -29,6 +30,9 @@ func (m *Model) applyMenuResult(result widget.MenuResult) tea.Cmd {
 		return nil
 	case m.ownsLogMenu():
 		return m.logsLevelMenuResult(result)
+	case m.menu.Anchor().ID == network.TerminalFormatID:
+		m.applyTerminalFormat(result)
+		return nil
 	case m.menu.Anchor().ID == core.SourceID:
 		if result.Closed && m.replacementSourceMenuAvailable() && result.Action != "" {
 			m.hover = ""
@@ -98,6 +102,12 @@ func (m *Model) reconcileMenu() {
 		}
 	case m.ownsLogMenu():
 		m.reconcileLogsLevelMenu()
+	case m.menu.SelectOpen(network.TerminalFormatID):
+		if !m.canChooseTerminalFormat() {
+			m.menu.Dismiss()
+		} else {
+			m.terminalEnvironment().FormatSelect(m.icons()).Sync(&m.menu)
+		}
 	case m.menu.SelectOpen(core.SourceID):
 		if !m.replacementSourceMenuAvailable() {
 			m.menu.Dismiss()
@@ -148,7 +158,7 @@ func (m *Model) dismissMenu() {
 		m.hover = ""
 		return
 	}
-	if m.form == "profile-delete" || m.page == "settings" || m.routeMenuOpen() || m.menu.SelectOpen(core.SourceID) {
+	if m.form == "profile-delete" || m.page == "settings" || m.routeMenuOpen() || m.menu.SelectOpen(core.SourceID) || m.menu.SelectOpen(network.TerminalFormatID) {
 		m.menu.Dismiss()
 		return
 	}
@@ -203,5 +213,9 @@ func (m *Model) reanchorMenu(targets []layout.Region) {
 func (m *Model) renderMenu(base string, contentBottom int) string {
 	m.menu.Icons = m.icons()
 	m.menu.HideScrollbars = m.hideScrollbars
-	return m.menu.View(base, m.width, m.height, contentBottom, m.monochrome() || m.effectiveTheme() == prefs.ThemeLight)
+	base = m.menu.Render(base, m.width, m.height, contentBottom, m.monochrome() || m.effectiveTheme() == prefs.ThemeLight, m.decorations)
+	if m.routeMembers != nil && m.capabilities.Remote() && m.outputPace.TrackScroll() {
+		base = m.trackMemberChoices(base)
+	}
+	return base
 }

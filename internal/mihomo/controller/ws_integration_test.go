@@ -68,6 +68,7 @@ func TestMihomoWebSocketIntegration(t *testing.T) {
 	_ = mixedReservation.Close()
 	coreClient := Client{UnixSocket: filepath.Join(home, mihomo.ControlSocketName), Secret: secret}
 	startIntegrationCore(t, ctx, bin, home, config, coreClient)
+	waitIntegrationListener(t, ctx, mixedPort)
 
 	// Count handshakes for each direct socket stream. Reconnecting every frame
 	// would still yield rates, but must fail this assertion.
@@ -109,11 +110,11 @@ func TestMihomoWebSocketIntegration(t *testing.T) {
 	trafficCtx, stopTraffic := context.WithCancel(ctx)
 	defer stopTraffic()
 	request, _ := http.NewRequestWithContext(trafficCtx, http.MethodGet, local.URL, nil)
-	response, err := trafficClient.Do(request)
-	if err != nil {
-		t.Fatal("cannot generate local HTTP proxy traffic")
-	}
+	response := integrationProxyGET(t, trafficClient, request)
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("local HTTP proxy traffic returned HTTP %d", response.StatusCode)
+	}
 	trafficDone := make(chan struct{})
 	go func() { _, _ = io.Copy(io.Discard, response.Body); close(trafficDone) }()
 

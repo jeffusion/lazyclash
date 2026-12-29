@@ -39,9 +39,10 @@
   "settings.themeSaved": "主题已保存",
   "settings.iconStyle": "图标样式",
   "settings.chooseIconStyle": "选择图标样式",
+  "settings.iconStyle.auto": "自动（高清）",
   "settings.iconStyle.basic": "基础",
   "settings.iconStyle.nerd": "Nerd Fonts",
-  "settings.iconStyle.tooltip": "基础图标无需额外字体。\n选择 Nerd Fonts 可先预览图标是否清晰、对齐。\n缺少图标时，请在本地终端设置补充字体。",
+  "settings.iconStyle.tooltip": "自动模式优先使用内置高清图标。\n终端不支持图形时，自动使用基础符号。\n选择 Nerd Fonts 可预览本地字体效果。",
   "settings.iconStyle.preview": "Nerd Fonts 图标预览",
   "settings.iconStyle.config": "配置",
   "settings.iconStyle.locate": "定位",
@@ -73,8 +74,8 @@
   "settings.network": "代理设置",
   "settings.mihomo": "内核配置",
   "settings.ipv6": "IPv6",
-  "settings.ipv6.tooltip": "控制内核的 IPv6 支持。开启 TUN 时强制启用 IPv6。\nipv6",
-  "settings.tunIPv6On": "开启（TUN 强制）",
+  "settings.ipv6TUN": "重启内核时将重新创建虚拟网卡和路由。",
+  "settings.ipv6.tooltip": "控制内核的 IPv6 支持。虚拟网卡会在创建前自动检测 IPv6 出口。需要重启时会先请你确认。\nipv6",
   "settings.unifiedDelay": "统一延迟",
   "settings.logLevel": "日志级别",
   "settings.tcpConcurrent": "TCP 并发",
@@ -183,5 +184,6 @@
   "settings.tcpConcurrent.tooltip": "同时连接域名解析出的所有 IP，使用最先连接成功的地址。\ntcp-concurrent",
   "settings.tab.access.compact": "端口",
   "settings.tab.network.compact": "连接/DNS",
-  "settings.tab.resources.compact": "运行"
+  "settings.tab.resources.compact": "运行",
+  "settings.removeGrant": "同时撤销本实例的虚拟网卡授权，普通用户需通过 sudo 确认。自行启动的副本可能仍持有权限，直到进程退出。"
 }

@@ -220,7 +220,7 @@ func TestInstallGuideSeparatesGeoDataTracksWithoutMovingActions(t *testing.T) {
 				m := readyInstallGuide()
 				m.locale = i18n.New(lang)
 				m.width, m.height = size[0], size[1]
-				m.switchGlyphs = switchGlyphs{left: true, right: true}
+				m.capabilities = textCapabilities(true)
 				m.wizard.Plan = app.InstallPlan{Release: testRelease(), Operation: "install"}
 				_ = m.runCoreInstall()
 				defer m.cancel()

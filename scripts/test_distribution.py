@@ -44,6 +44,40 @@ class DistributionTests(unittest.TestCase):
         self.candidate.write_text(generated)
         self.current.write_text(generated.replace('version "0.3.0"', 'version "0.2.1"'))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux offline install")
+    def test_offline_readmes_verify_only_the_selected_archive(self):
+        assets = sorted(self.base.glob("lazyclash_v*_linux_*64.gz"))
+        checksums = [f"{sha256(asset.read_bytes()).hexdigest()}  {asset.name}\n" for asset in assets]
+        sums = self.base / "lazyclash_v0.3.0_SHA256SUMS"
+        installed = self.base / ".local/bin/lazyclash"
+        amd64, arm64 = assets
+        original, other = amd64.read_bytes(), arm64.read_bytes()
+        for readme in ("README.md", "README.en.md"):
+            with self.subTest(readme=readme):
+                blocks = (project / readme).read_text().split("```sh\n")[1:]
+                script, = [b.split("```", 1)[0] for b in blocks if "sha256sum" in b.split("```", 1)[0]]
+
+                def install():
+                    return subprocess.run(["sh", "-c", script], cwd=self.base, capture_output=True,
+                                          env={**os.environ, "HOME": str(self.base)})
+
+                sums.write_text("".join(checksums))
+                self.assertNotEqual(install().returncode, 0)  # Ambiguous architecture.
+                arm64.unlink()
+                amd64.write_bytes(gzip.compress(b"unexpected binary"))
+                self.assertNotEqual(install().returncode, 0)
+                amd64.write_bytes(original)
+                sums.write_text(checksums[1])
+                self.assertNotEqual(install().returncode, 0)
+                self.assertFalse(installed.exists())
+                sums.write_text("".join(checksums))
+                result = install()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(installed.read_bytes(), b"amd64")
+                self.assertTrue(os.access(installed, os.X_OK))
+                installed.unlink()
+                arm64.write_bytes(other)
+
     def test_release_metadata_contains_only_version_and_binary_digests(self):
         prepare = [sys.executable, project / "scripts/prepare-release.py"]
         subprocess.run([*prepare, "v0.3.0"], cwd=self.base, check=True)

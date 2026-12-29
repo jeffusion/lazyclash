@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/store"
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
@@ -42,6 +43,52 @@ func TestGenerationRetentionRepeatedChangesKeepOnlyLatestPair(t *testing.T) {
 		if got := profileGenerationNames(t, a); !slices.Equal(got, want) {
 			t.Fatalf("change %d: retained %v, want %v", i+1, got, want)
 		}
+	}
+}
+
+func TestGenerationRetentionAcrossNetworkGrantAndRevocation(t *testing.T) {
+	a, _ := installedApp(t)
+	addFixtureProfile(t, a, "active")
+	base := filepath.Join(a.Home, "installation")
+	record, err := service.ReadInstance(base)
+	testutil.NoError(t, err)
+	m, current, err := a.load()
+	testutil.NoError(t, err)
+	cfg := read(t, filepath.Join(base, current, "config.yaml"))
+	for _, granted := range []bool{true, false} {
+		tx, err := a.stageApply(retentionTarget(t, a), m, cfg, nil)
+		testutil.NoError(t, err)
+		testutil.NoError(t, tx.publish())
+		// Simulate the registration change during a successful permission
+		// transaction. The previous generation still belongs to this install.
+		record.Network = granted
+		raw, err := json.Marshal(record)
+		testutil.NoError(t, err)
+		write(t, filepath.Join(base, service.InstanceFile), raw)
+		a.retainGenerations(tx.Old, tx.files)
+		got := generationReport(t, a)
+		if got.Count != 2 || got.Current != 1 || got.History != 1 || got.SourceCopies != 2 || got.Incomplete {
+			t.Fatalf("network grant %t: %+v", granted, got)
+		}
+		history, _, err := a.readGenerationHistory(base, record)
+		testutil.NoError(t, err)
+		if history.Current != tx.New || len(history.Entries) != 2 || history.Entries[tx.Old].Stamp == "" {
+			t.Fatalf("network grant %t lost the last committed pair", granted)
+		}
+	}
+	other := record
+	other.ID = "abcdefabcdefabcdefabcdef"
+	if _, _, err := a.readGenerationHistory(base, other); err == nil {
+		t.Fatal("accepted receipts from a different installation")
+	}
+	other = record
+	if record.Backend == service.BuiltinBackend {
+		other.Backend = service.SystemdBackend
+	} else {
+		other.Backend = service.BuiltinBackend
+	}
+	if _, _, err := a.readGenerationHistory(base, other); err == nil {
+		t.Fatal("accepted receipts from a different manager")
 	}
 }
 
@@ -195,7 +242,7 @@ func TestGenerationRetentionRequiresSettledCommit(t *testing.T) {
 	// an inner transaction may act on behalf of the last pending journal.
 	history := filepath.Join(base, generationHistoryFile)
 	before := read(t, history)
-	for _, name := range []string{applyJournalName, coreJournalName, installJournalName, removalJournalName, profileEditJournalName, profileSourceEditJournalName} {
+	for _, name := range []string{applyJournalName, coreJournalName, installJournalName, removalJournalName, permissionJournalName, profileEditJournalName, profileSourceEditJournalName} {
 		path := filepath.Join(a.Home, name)
 		write(t, path, []byte("interrupted"))
 		a.retainGenerations(tx.Old, tx.files)

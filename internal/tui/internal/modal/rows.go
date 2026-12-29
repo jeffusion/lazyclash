@@ -82,6 +82,8 @@ func (r Rows) Choice(d *Document, id, label, focus, prefix, suffix string) {
 			icon = theme.Accent
 		}
 	}
+	prefix = d.Decorations.ChoicePrefix(prefix, icon)
+	suffix = d.Decorations.Icon(strings.TrimSpace(suffix), suffix, icon)
 	left := marker + theme.Render(prefix, icon, bg, false)
 	right := theme.Render(suffix, icon, bg, false)
 	inset := ansi.StringWidth(left)
@@ -104,6 +106,11 @@ func (d *Document) controlRow(id string, y int) {
 	d.Targets = append(d.Targets, layout.Region{ID: id, Y: y, W: d.Width, H: len(d.Lines) - y, ControlRow: true})
 }
 
+func (r Rows) TooltipLabel(tip layout.Tooltip, label, surface string, width int) layout.Block {
+	s := widget.ControlState{Icons: r.Icons, Hover: r.Hover, Surface: surface, Decorations: r.SwitchStyle.Decorations, Plain: r.Plain}
+	return s.TooltipLabel(tip, label, width, true)
+}
+
 func (r Rows) Switch(id, label string, width int, control widget.Switch, focus string, tip layout.Tooltip) layout.Block {
 	surface := theme.ModalBackground
 	if control.Enabled() {
@@ -118,7 +125,7 @@ func (r Rows) Switch(id, label string, width int, control widget.Switch, focus s
 	faceWidth := ansi.StringWidth(face)
 	var block layout.Block
 	if tip.Text != "" {
-		block = r.Icons.TooltipLabel(tip, label, surface, width, r.Hover, false, true)
+		block = r.TooltipLabel(tip, label, surface, width)
 	} else {
 		block.Lines = strings.Split(layout.Wrap(label, width), "\n")
 	}

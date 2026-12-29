@@ -75,14 +75,6 @@ type Editor struct {
 	HideScrollbars bool
 }
 
-type TUNDraft struct {
-	Original, Enabled bool
-}
-
-func (d TUNDraft) Changed() bool {
-	return d.Enabled != d.Original
-}
-
 // Changed compares pending input to the saved values, including invalid text.
 func (p *Model) Changed() bool {
 	switch p.Kind {
@@ -97,7 +89,7 @@ func (p *Model) Changed() bool {
 		return c.DNS != c.savedDNS || p.Textarea(NameserversID).Value() != c.savedDNS.Nameservers ||
 			p.Textarea(bootstrapID).Value() != c.savedDNS.Bootstrap || p.Textarea(proxyDNSID).Value() != c.savedDNS.ProxyDNS
 	case "terminal":
-		return p.Terminal.Changed(p.Current)
+		return p.Terminal.Changed()
 	case "bypass":
 		values, _, err := p.BypassValues()
 		return err != nil || values != p.BypassOriginal

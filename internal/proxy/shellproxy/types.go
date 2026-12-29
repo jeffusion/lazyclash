@@ -12,7 +12,7 @@ type Manager struct {
 	StateDir     string
 	caller       func() (Identity, error)
 	attachCaller func(string, int) (Identity, error)
-	alive        func(Identity) bool
+	liveness     func(Identity) ownerState
 }
 
 type Endpoint struct {
@@ -32,6 +32,8 @@ type Status struct {
 	Installed         bool   `json:"installed"`
 	Loaded            bool   `json:"loaded"`
 	HookConfirmed     bool   `json:"hook_confirmed"`
+	Managed           bool   `json:"managed,omitempty"`
+	External          bool   `json:"external,omitempty"`
 	Desired           bool   `json:"desired"`
 	Applied           bool   `json:"applied"`
 	Pending           bool   `json:"pending"`
@@ -46,11 +48,25 @@ type Status struct {
 	RevisionOnly bool `json:"-"`
 }
 
+// ShowExternal distinguishes an inherited address from a pending operation
+// or an integration error that needs the user's attention first.
+func (s Status) ShowExternal() bool {
+	return s.External && (s.State == "off" || s.State == "uninstalled" || s.State == "unsupported" || s.RevisionOnly && !s.Desired)
+}
+
 type Attachment struct {
 	SessionID    string
 	SessionDir   string
 	EndpointFile string
 }
+
+type ownerState uint8
+
+const (
+	ownerUnknown ownerState = iota
+	ownerLive
+	ownerGone
+)
 
 type Identity struct {
 	UID          int    `json:"uid"`
@@ -67,7 +83,7 @@ type ownerRecord struct {
 	Owner     Identity  `json:"owner"`
 	Temporary bool      `json:"temporary,omitempty"`
 	Namespace string    `json:"namespace,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	PendingAt time.Time `json:"pending_at,omitzero"` // Original intent, stable across endpoint publications.
 }
 
 type pendingRecord struct {
@@ -80,13 +96,26 @@ type pendingRecord struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// Only a new on/off revision can override user edits to address variables.
+// Endpoint publications never repeat that operation. Detach also removes the hook.
+type requestAction string
+
+const (
+	requestOn      requestAction = "on"
+	requestOff     requestAction = "off"
+	requestSync    requestAction = "sync"
+	requestRelease requestAction = "release"
+	requestDetach  requestAction = "detach"
+)
+
 type Request struct {
 	Revision uint64
-	Enabled  bool
+	Action   requestAction
 	Host     string
 	Port     int
-	Detach   bool
 }
+
+func (r Request) enabled() bool { return r.Action == requestOn || r.Action == requestSync }
 
 type Acknowledgment struct {
 	EndpointRevision uint64
@@ -94,6 +123,6 @@ type Acknowledgment struct {
 	Enabled          bool
 	Port             int
 	Detached         bool
-	Error            int
+	Error            int // 0 success, 1 variable update failed, 2 retry credential lookup
 	AuthHash         string
 }

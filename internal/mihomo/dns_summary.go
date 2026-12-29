@@ -105,20 +105,15 @@ func (o *DNSOrigins) record(layer map[string]any, source string) {
 	}
 }
 
-func (o *DNSOrigins) apply(p instancePolicy) {
+func (o *DNSOrigins) apply(p instancePolicy, tun map[string]any) {
 	if p.dns != nil {
 		o.record(map[string]any{"dns": p.dns}, "instance")
 	}
-	if p.tun {
+	if p.tun && tunNeedsDNS(tun) {
 		if o.Fields == nil {
 			o.Fields = make(map[string]string)
 		}
 		o.Fields[dnsEnableKey] = "instance"
-		for _, d := range tunDNSDefaults {
-			if o.Fields[d.key] == "" {
-				o.Fields[d.key] = "default"
-			}
-		}
 	}
 }
 

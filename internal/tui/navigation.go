@@ -438,8 +438,11 @@ func (m *Model) formHelp() string {
 		return m.tr("navigation.hints.recovery", m.tr(action.labelKey), m.tr(close.labelKey))
 	case terminalForm:
 		label, confirm := m.terminalPrompt.labels()
-		if m.terminalPrompt.focus == "terminalPrompt.confirm" {
+		switch m.terminalPrompt.focus {
+		case "terminalPrompt.confirm":
 			label = confirm
+		case "terminalPrompt.copy":
+			label = "terminal.activationCopy"
 		}
 		return m.tr("navigation.hints.form", m.tr(label))
 	case iconPreviewForm:

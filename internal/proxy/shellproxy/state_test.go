@@ -33,7 +33,7 @@ func stateManager(t *testing.T, owner Identity) *Manager {
 		}
 		return owner, nil
 	}
-	m.alive = func(Identity) bool { return true }
+	m.liveness = func(Identity) ownerState { return ownerLive }
 	return m
 }
 
@@ -56,7 +56,11 @@ func ackState(t *testing.T, m *Manager, id string, request Request, failed bool)
 	if failed {
 		code = 1
 	}
-	data := fmt.Appendf(nil, "2 %d %d %d %d %d - %d\n", request.Revision, bit(request.Enabled), request.Port, bit(request.Detach), code, endpointRevision(t, m, id))
+	var endpoint uint64
+	if request.enabled() {
+		endpoint = endpointRevision(t, m, id)
+	}
+	data := fmt.Appendf(nil, "2 %d %d %d %d %d - %d\n", request.Revision, bit(request.enabled()), request.Port, bit(request.Action == requestDetach), code, endpoint)
 	testutil.NoError(t, atomicFile(filepath.Join(m.sessionDir(id), "ack"), data))
 }
 
@@ -71,6 +75,7 @@ func loadedState(t *testing.T, m *Manager, id string, port int) {
 	for _, name := range []string{"all_proxy", "ALL_PROXY"} {
 		t.Setenv(name, fmt.Sprintf("socks5h://127.0.0.1:%d", port))
 	}
+	t.Setenv("LAZYCLASH_SHELL_BYPASS_BASE", id+"|original,")
 	t.Setenv("no_proxy", "original,localhost,127.0.0.1,::1")
 	t.Setenv("NO_PROXY", "original,localhost,127.0.0.1,::1")
 }
@@ -104,7 +109,7 @@ func TestPendingFirstSourceUsesLatestIntentAndRequiresApplicationACK(t *testing.
 	testutil.NoError(t, err)
 	request, err := m.readRequest(attachment.SessionID)
 	testutil.NoError(t, err)
-	if request.Port != 8899 || !request.Enabled || request.Revision != 3 {
+	if request.Port != 8899 || !request.enabled() || request.Revision != 3 {
 		t.Fatalf("first source lost latest intent: %+v", request)
 	}
 	loadedState(t, m, attachment.SessionID, 8899)
@@ -146,6 +151,57 @@ func TestPendingFirstSourceUsesLatestIntentAndRequiresApplicationACK(t *testing.
 	}
 }
 
+func TestChangingLoadedRequestSupersedesFailedFirstSource(t *testing.T) {
+	for _, action := range []requestAction{requestOff, requestRelease, requestOn} {
+		t.Run(string(action), func(t *testing.T) {
+			owner := testOwner(100)
+			m := stateManager(t, owner)
+			testutil.NoError(t, m.InstallCurrent())
+			ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+			testutil.NoError(t, m.Set(true, ep))
+			a, err := m.Attach(owner.Shell, owner.PID, "")
+			testutil.NoError(t, err)
+			t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+			testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte("2 1 0 0 0 1 - 1\n")))
+			if action != requestOn {
+				ep.Port = 0
+			}
+			testutil.NoError(t, m.set(action, ep))
+			if _, err := m.readPending(owner); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("superseded activation can still be sourced or block uninstall: %v", err)
+			}
+			testutil.NoError(t, m.preservePendingActivation())
+		})
+	}
+}
+
+func TestFirstSourceAcknowledgmentFollowsPublishedEndpoint(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890, Namespace: "first"}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	ep.Port++
+	testutil.NoError(t, m.PublishEndpoint(t.Context(), ep))
+	req, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	req.Port = ep.Port // The hook uses the published port, retaining the request revision.
+	ackState(t, m, a.SessionID, req, false)
+	testutil.NoError(t, m.FinalizeAttach(a.SessionID))
+	if _, err := m.readPending(owner); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first activation still pending after successful synchronization: %v", err)
+	}
+	// A new explicit request can reuse revision one after the original was
+	// acknowledged. A previous attachment cannot acknowledge that request.
+	testutil.NoError(t, m.Set(true, ep))
+	m.gcLocked()
+	if _, err := m.readPending(owner); err != nil {
+		t.Fatalf("a previous session consumed the new activation: %v", err)
+	}
+}
+
 func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)
@@ -175,7 +231,7 @@ func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T
 	ack()
 	set(true)
 	check("enabling", false)
-	set(false)
+	testutil.NoError(t, m.CancelEnable(ep))
 	check("disabling", true)
 	ack()
 	check("off", false)
@@ -193,6 +249,67 @@ func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T
 	t.Setenv("http_proxy", "custom")
 	set(true)
 	check("enabling", false)
+}
+
+func TestOutdatedInstallationKeepsLoadedSessionIdentity(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	r, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	ackState(t, m, a.SessionID, r, false)
+	loadedState(t, m, a.SessionID, ep.Port)
+	receipt, _, err := m.readInstallReceipt(owner.Shell)
+	testutil.NoError(t, err)
+	receipt.Executable = filepath.Join(m.HomeDir, "removed-client")
+	testutil.NoError(t, jsonFile(m.installReceiptPath(owner.Shell), receipt))
+	s, err := m.Current()
+	if err != nil || s.State != "outdated" || !s.Loaded || !s.Managed || !s.Applied || s.External || !s.Desired || s.SessionID != a.SessionID {
+		t.Fatalf("an outdated startup script hid the active session: %+v %v", s, err)
+	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: ep.Host}))
+	testutil.NoError(t, m.UpdateCurrent())
+	if s, err := m.Current(); err != nil || !s.Loaded || s.Desired || s.State != "disabling" {
+		t.Fatalf("updating the script lost the pending off: %+v %v", s, err)
+	}
+}
+
+func TestInheritedProxyIsVisibleWithoutClaimingIt(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	t.Setenv("http_proxy", "http://user:secret@example.invalid:8080")
+	t.Setenv(SessionVariable, "200:"+strings.Repeat("a", 48))
+	s, err := m.Current()
+	if err != nil || !s.External || s.Managed || s.Desired || s.Applied || s.Loaded {
+		t.Fatalf("inherited proxy claimed: %+v %v", s, err)
+	}
+	a, err := m.Attach("bash", owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	r, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	if r.Action != requestRelease {
+		t.Fatalf("initial load would change an unmanaged address: %+v", r)
+	}
+	ackState(t, m, a.SessionID, r, false)
+	s, err = m.Current()
+	raw, marshalErr := json.Marshal(s)
+	if err != nil || marshalErr != nil || !s.External || !s.Loaded || s.Managed || s.Desired || s.Applied || strings.Contains(string(raw), "secret") {
+		t.Fatalf("unmanaged proxy status: %+v %v %v", s, err, marshalErr)
+	}
+	for range 2 {
+		testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
+		next, err := m.readRequest(a.SessionID)
+		if err != nil || next.Action != requestOff || next.Revision != r.Revision+1 {
+			t.Fatalf("explicit off was coalesced: %+v, %v", next, err)
+		}
+		r = next
+	}
 }
 
 func TestSessionsAndPendingAreIsolatedEvenWithInheritedMarker(t *testing.T) {
@@ -227,7 +344,7 @@ func TestSessionsAndPendingAreIsolatedEvenWithInheritedMarker(t *testing.T) {
 		t.Fatal("sessions share identifier")
 	}
 	secondRequest, err := n.readRequest(second.SessionID)
-	if err != nil || secondRequest.Enabled {
+	if err != nil || secondRequest.enabled() {
 		t.Fatalf("second terminal enabled %+v %v", secondRequest, err)
 	}
 	if err = m.Set(false, endpoint); err != nil {
@@ -250,7 +367,7 @@ func TestSessionsAndPendingAreIsolatedEvenWithInheritedMarker(t *testing.T) {
 		}
 	}
 	unchanged, err = n.readRequest(second.SessionID)
-	if err != nil || unchanged.Enabled {
+	if err != nil || unchanged.enabled() {
 		t.Fatalf("port update enabled terminal two: %+v %v", unchanged, err)
 	}
 }
@@ -284,7 +401,7 @@ func TestPortPublicationRequiresNewACKAndDetectsExternalEnvironmentChanges(t *te
 	}
 	t.Setenv("HTTP_PROXY", "user-changed")
 	s, err = m.Current()
-	if err != nil || s.State != "customized" || s.Applied || !s.Desired {
+	if err != nil || s.State != "customized" || s.Applied || !s.Desired || !s.Managed || s.External {
 		t.Fatalf("external change after successful acknowledgment: %+v %v", s, err)
 	}
 	ackState(t, m, attachment.SessionID, r, true)
@@ -292,11 +409,47 @@ func TestPortPublicationRequiresNewACKAndDetectsExternalEnvironmentChanges(t *te
 	if err != nil || s.State != "error" || !s.HookConfirmed || s.Detail == "" || s.Diagnostic == nil {
 		t.Fatalf("failed hook acknowledgment was treated as a user edit: %+v %v", s, err)
 	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: ep.Host}))
+	if s, err := m.Current(); err != nil || s.State != "disabling" || !s.Managed || s.Desired {
+		t.Fatalf("stale hook failure obscured the new request: %+v %v", s, err)
+	}
 	// A damaged receipt does not establish that the shell executed the request.
 	testutil.NoError(t, atomicFile(filepath.Join(m.sessionDir(attachment.SessionID), "ack"), []byte("1 damaged 0 0 0 0 -\n")))
 	s, err = m.Current()
 	if err != nil || s.State != "error" || s.HookConfirmed || s.Diagnostic == nil || s.Revision == 0 || strings.Contains(s.Detail, "damaged") {
 		t.Fatalf("invalid receipt was treated as a failed hook or exposed its contents: %+v %v", s, err)
+	}
+}
+
+func TestInconsistentReceiptCannotClaimAnInheritedAddress(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	testutil.NoError(t, m.Set(true, Endpoint{Host: "127.0.0.1", Port: 7890}))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	t.Setenv("HTTP_PROXY", "inherited")
+	for _, ack := range []string{
+		"2 1 1 0 0 0 - 0\n", "2 1 1 7890 1 0 - 1\n", "2 1 0 7890 0 0 - 0\n",
+		"2 1 1 7890 0 0 - 0\n", "2 1 0 0 0 0 - 1\n",
+		"2 10000000000000000000 1 7890 0 0 - 1\n",
+		"2 1 1 7890 0 2 - 1\n", "2 1 1 7890 0 3 - 1\n",
+		"2 1 1 7890 0 0 - 1", "2 1 1 7890 0 0 -\n1\n",
+		"2 1 1 +7890 0 0 - 1\n", "2 1 1 7890 0 0 - 01\n",
+	} {
+		testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte(ack)))
+		s, err := m.Current()
+		if err != nil || s.State != "error" || s.Managed || !s.External || s.HookConfirmed {
+			t.Fatalf("impossible receipt established ownership: %+v %v", s, err)
+		}
+	}
+	// A read-only address can prevent off. Its failure receipt must still
+	// identify the managed session so a subsequent attempt can release it.
+	testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
+	testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte("2 2 1 7890 0 1 - 0\n")))
+	if s, err := m.Current(); err != nil || s.State != "error" || !s.Managed || !s.HookConfirmed {
+		t.Fatalf("lost ownership after failed off: %+v %v", s, err)
 	}
 }
 
@@ -357,6 +510,11 @@ func TestAuthenticatedSessionFollowsCredentialChangesOnSamePort(t *testing.T) {
 	if value, err := m.HookUserinfo(ep.Port, oldHash); value != "" || err == nil {
 		t.Fatal("stale endpoint resolved a replacement credential")
 	}
+	ack := fmt.Appendf(nil, "2 1 1 %d 0 2 %s %d\n", ep.Port, oldHash, endpointRevision(t, m, attachment.SessionID))
+	testutil.NoError(t, atomicFile(filepath.Join(attachment.SessionDir, "ack"), ack))
+	if s, err := m.Current(); err != nil || s.State != "error" || !s.Managed || !strings.Contains(s.Detail, "credentials") {
+		t.Fatal("missing credential lookup diagnostic", err)
+	}
 	testutil.NoError(t, m.PublishEndpoint(t.Context(), ep))
 	if s, err := m.Current(); err != nil || s.State != "enabling" || !s.Desired {
 		t.Fatal("same-port credential rotation accepted the old acknowledgment")
@@ -372,6 +530,147 @@ func TestAuthenticatedSessionFollowsCredentialChangesOnSamePort(t *testing.T) {
 	}
 }
 
+func TestMissingEndpointAllowsDisableOnlyWithVerifiedRequest(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	testutil.NoError(t, m.Set(true, Endpoint{Host: "127.0.0.1", Port: 7890}))
+	a, err := m.Attach("bash", owner.PID, "")
+	testutil.NoError(t, err)
+	loadedState(t, m, a.SessionID, 7890)
+	testutil.NoError(t, os.Remove(a.EndpointFile))
+	s, err := m.Current()
+	if err != nil || !s.Desired || !s.Loaded || s.State != "error" || !errors.Is(s.Diagnostic, os.ErrNotExist) {
+		t.Fatalf("missing endpoint: %+v %v", s, err)
+	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
+	r, err := m.readRequest(a.SessionID)
+	if err != nil || r.enabled() || r.Revision != s.Revision+1 {
+		t.Fatalf("disable request: %+v %v", r, err)
+	}
+	testutil.NoError(t, os.Remove(a.EndpointFile))
+	testutil.NoError(t, os.Remove(filepath.Join(a.SessionDir, "request")))
+	if _, err := m.Current(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing request not detected: %v", err)
+	}
+	if err := m.Set(false, Endpoint{Host: "127.0.0.1"}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing request silently replaced: %v", err)
+	}
+}
+
+func TestVerifiedHookCanDisableDuringInstallRecoveryOrAfterEndpointDamage(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	req, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	ackState(t, m, a.SessionID, req, false)
+	loadedState(t, m, a.SessionID, ep.Port)
+	journal := m.installJournalPath(owner.Shell)
+	testutil.NoError(t, atomicFile(journal, []byte("interrupted")))
+	s, err := m.Current()
+	if err != nil || !s.Loaded || !s.Managed || !s.Applied || !errors.Is(s.Diagnostic, ErrInstallPending) {
+		t.Fatalf("an unrelated install journal hid the working hook: %+v, %v", s, err)
+	}
+	testutil.NoError(t, atomicFile(a.EndpointFile, []byte("1 1 127.0.0.1 private-data\n")))
+	s, err = m.Current()
+	if err != nil || !s.Loaded || !s.Managed || !s.Desired || s.State != "error" || strings.Contains(s.Detail, "private-data") {
+		t.Fatalf("endpoint damage prevented safe cleanup or disclosed its contents: %+v, %v", s, err)
+	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: ep.Host}))
+	r, err := m.readRequest(a.SessionID)
+	if err != nil || r.Action != requestOff || startupValue(t, journal) != "interrupted" {
+		t.Fatalf("unexpected recovery on disable: %+v, %v", r, err)
+	}
+}
+
+func TestMatchingMarkerPIDRequiresFullOwnerIdentity(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	owner.Start = "changed"
+	m.caller = func() (Identity, error) { return owner, nil }
+	if err := m.Set(false, Endpoint{Host: "127.0.0.1"}); err == nil {
+		t.Fatal("accepted a new request despite a mismatched owner")
+	}
+	if _, err := m.readPending(owner); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an identity failure created a pending request: %v", err)
+	}
+}
+
+func TestPublicationFailureIsLocalToOneSession(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890, Namespace: "test"}
+	attach := func(who Identity) Attachment {
+		t.Helper()
+		n := *m
+		n.caller = func() (Identity, error) { return who, nil }
+		n.attachCaller = func(string, int) (Identity, error) { return who, nil }
+		testutil.NoError(t, n.Set(true, ep))
+		a, err := n.Attach(who.Shell, who.PID, "")
+		testutil.NoError(t, err)
+		return a
+	}
+	broken, healthy := attach(owner), attach(testOwner(200))
+	if broken.SessionID > healthy.SessionID {
+		broken, healthy = healthy, broken // ReadDir visits the damaged record first.
+	}
+	testutil.NoError(t, os.Remove(broken.EndpointFile))
+	if err := m.PublishBypass(ep.Namespace, "office.test"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing endpoint not reported: %v", err)
+	}
+	raw, err := privateRead(healthy.EndpointFile)
+	testutil.NoError(t, err)
+	got, _, err := parseEndpoint(raw)
+	if err != nil || got.Bypass != "office.test" || got.Port != ep.Port {
+		t.Errorf("healthy session missed bypass change: %+v %v", got, err)
+	}
+	badRequest := filepath.Join(broken.SessionDir, "request")
+	testutil.NoError(t, atomicFile(badRequest, []byte("damaged\n")))
+	ep.Port = 0
+	if err := m.PublishEndpoint(t.Context(), ep); err == nil {
+		t.Fatal("damaged request not reported")
+	}
+	if raw, err := privateRead(badRequest); err != nil || string(raw) != "damaged\n" {
+		t.Fatal("damaged request replaced", err)
+	}
+	if req, err := m.readRequest(healthy.SessionID); err != nil || req.Action != requestRelease {
+		t.Errorf("healthy session missed release: %+v %v", req, err)
+	}
+	if p, err := m.readPending(owner); err != nil || p.Enabled || p.Endpoint.Port != 0 {
+		t.Errorf("pending activation missed release: %+v %v", p, err)
+	}
+}
+
+func TestEndpointPublicationSkipsMismatchedSessionID(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890, Namespace: "test"}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach("bash", owner.PID, "")
+	testutil.NoError(t, err)
+	path := filepath.Join(a.SessionDir, "owner.json")
+	var record ownerRecord
+	testutil.NoError(t, readJSON(path, &record))
+	record.SessionID = strings.Repeat("f", len(a.SessionID))
+	testutil.NoError(t, jsonFile(path, record))
+	before := endpointRevision(t, m, a.SessionID)
+	ep.Port = 7891
+	testutil.NoError(t, m.PublishEndpoint(t.Context(), ep))
+	if endpointRevision(t, m, a.SessionID) != before {
+		t.Fatal("endpoint changed despite a mismatched owner record")
+	}
+}
+
 func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)
@@ -381,6 +680,9 @@ func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	a, err := m.Attach("bash", owner.PID, "")
 	testutil.NoError(t, err)
 	loadedState(t, m, a.SessionID, 7890)
+	request, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	ackState(t, m, a.SessionID, request, false)
 	path := filepath.Join(a.SessionDir, "request")
 	broken := []byte("not a valid request\n")
 	if err = atomicFile(path, broken); err != nil {
@@ -396,6 +698,71 @@ func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	if _, err = m.readPending(owner); err != nil {
 		t.Fatal("failure consumed pending", err)
 	}
+}
+
+func TestInvalidPendingRevisionCannotBecomeAnActivation(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+	testutil.NoError(t, m.Set(true, ep))
+	p, err := m.readPending(owner)
+	testutil.NoError(t, err)
+	for _, revision := range []uint64{0, maxRequestRevision + 1} {
+		p.Revision = revision
+		testutil.NoError(t, jsonFile(m.pendingPath(owner), p))
+		if _, err := m.Attach(owner.Shell, owner.PID, ""); err == nil {
+			t.Fatal("attached a malformed activation")
+		}
+		testutil.NoError(t, m.PublishBypass("", "new.test"))
+		if _, err := m.readPending(owner); err == nil {
+			t.Fatal("publication authorized a malformed activation")
+		}
+	}
+}
+
+func TestUninstallRetryMustMatchSessionOwnerAndRevisionRange(t *testing.T) {
+	owner, other := testOwner(100), testOwner(200)
+	m := stateManager(t, owner)
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	id := a.SessionID
+	before, err := m.readRequest(id)
+	testutil.NoError(t, err)
+	for _, ticket := range []uninstallTicket{
+		{SessionID: id, Owner: other, Revision: 2},
+		{SessionID: id, Owner: owner, Revision: maxRequestRevision + 1},
+	} {
+		m.caller = func() (Identity, error) { return ticket.Owner, nil }
+		testutil.NoError(t, jsonFile(m.uninstallTicketPath(id), ticket))
+		if _, err := m.RequestUninstall(); err == nil {
+			t.Fatal("retried an invalid detach")
+		}
+		m.liveness = func(Identity) ownerState { return ownerGone }
+		if ready, err := m.uninstallReady(id); ready || err == nil {
+			t.Fatal("worker authorized cleanup from an invalid ticket")
+		}
+		if after, err := m.readRequest(id); err != nil || after != before {
+			t.Fatal("uninstall changed an unrelated request")
+		}
+	}
+}
+
+func TestUninstallCanFinishAfterSessionGC(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	id, err := m.RequestUninstall()
+	testutil.NoError(t, err)
+	m.liveness = func(Identity) ownerState { return ownerGone }
+	m.gcLocked()
+	if _, err := os.Stat(m.sessionDir(id)); !os.IsNotExist(err) {
+		t.Fatal("dead session still present")
+	}
+	testutil.NoError(t, m.FinishUninstall(t.Context(), id))
 }
 
 func TestUninstallWaitsForCurrentShellRestorationACK(t *testing.T) {
@@ -512,7 +879,7 @@ func TestGCRetainsLiveSessionsAndExpiresDeadOrOldPending(t *testing.T) {
 	if err = readJSON(filepath.Join(a.SessionDir, "owner.json"), &record); err != nil {
 		t.Fatal(err)
 	}
-	record.UpdatedAt = time.Now().Add(-365 * 24 * time.Hour)
+	record.PendingAt = time.Now().Add(-365 * 24 * time.Hour)
 	if err = jsonFile(filepath.Join(a.SessionDir, "owner.json"), record); err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +887,17 @@ func TestGCRetainsLiveSessionsAndExpiresDeadOrOldPending(t *testing.T) {
 	if _, err = os.Stat(a.SessionDir); err != nil {
 		t.Fatal("live session expired by age", err)
 	}
-	m.alive = func(Identity) bool { return false }
+	m.liveness = func(Identity) ownerState { return ownerUnknown }
+	p.UpdatedAt = time.Now()
+	testutil.NoError(t, jsonFile(m.pendingPath(owner), p))
+	m.gcLocked()
+	if _, err = os.Stat(a.SessionDir); err != nil {
+		t.Fatal("unverifiable session removed", err)
+	}
+	if _, err = m.readPending(owner); err != nil {
+		t.Fatal("unverifiable pending removed", err)
+	}
+	m.liveness = func(Identity) ownerState { return ownerGone }
 	m.gcLocked()
 	if _, err = os.Stat(a.SessionDir); !os.IsNotExist(err) {
 		t.Fatalf("dead session kept: %v", err)
@@ -542,9 +919,9 @@ func TestStateRejectsSymlinkAndWorldReadableFilesWithoutWriting(t *testing.T) {
 		t.Fatalf("symlink target modified %v %v", entries, err)
 	}
 	path := filepath.Join(outside, "state")
-	if err = os.WriteFile(path, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("x"), 0600))
+	// Set the unsafe mode after creation so a restrictive umask cannot strip the read bits.
+	testutil.NoError(t, os.Chmod(path, 0644))
 	if _, err = privateRead(path); err == nil {
 		t.Fatal("world-readable state accepted")
 	}
@@ -553,8 +930,18 @@ func TestStateRejectsSymlinkAndWorldReadableFilesWithoutWriting(t *testing.T) {
 	}
 }
 
+func TestRequestRevisionStaysWithinHookProtocol(t *testing.T) {
+	for _, revision := range []uint64{0, 1, maxRequestRevision - 1, maxRequestRevision} {
+		next := nextRevision(revision)
+		data := requestBytes(Request{Revision: next, Action: requestOff, Host: "127.0.0.1"})
+		if _, err := parseRequest(data); err != nil || next == revision {
+			t.Fatalf("unusable revision after %d: %d, %v", revision, next, err)
+		}
+	}
+}
+
 func TestProtocolRejectsMalformedRecords(t *testing.T) {
-	for _, value := range []string{"", "1 0 1 127.0.0.1 7890 0", "1 1 1 evil 7890 0", "1 1 2 127.0.0.1 7890 0", "1 1 1 127.0.0.1 7890 0 extra", "1 1 1 127.0.0.1 65536 0"} {
+	for _, value := range []string{"", "2 0 on 127.0.0.1 7890\n", "2 1 on evil 7890\n", "2 1 other 127.0.0.1 7890\n", "2 1 off 127.0.0.1 0 extra\n", "2 1 on 127.0.0.1 65536\n", "2 1 on 127.0.0.1 0\n", "2 1 off 127.0.0.1 7890\n", "2 1 off 127.0.0.1 0\nextra", "1 1 1 127.0.0.1 7890 0\n"} {
 		if _, err := parseRequest([]byte(value)); err == nil {
 			t.Fatalf("accepted %q", value)
 		}
@@ -564,7 +951,7 @@ func TestProtocolRejectsMalformedRecords(t *testing.T) {
 			t.Fatalf("accepted %q", value)
 		}
 	}
-	if _, err := parseRequest(requestBytes(Request{Revision: 1, Host: "127.0.0.1"})); err != nil {
+	if _, err := parseRequest(requestBytes(Request{Revision: 1, Action: requestOff, Host: "127.0.0.1"})); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -611,18 +998,18 @@ func TestGCRemovesInterruptedSessionTemporariesAndPreservesUnknownFiles(t *testi
 			t.Fatal(err)
 		}
 	}
-	m.alive = func(Identity) bool { return false }
+	m.liveness = func(Identity) ownerState { return ownerGone }
 	m.gcLocked()
 	if _, err = os.Stat(a.SessionDir); !os.IsNotExist(err) {
 		t.Fatalf("interrupted temporaries prevented cleanup: %v", err)
 	}
-	m.alive = func(Identity) bool { return true }
+	m.liveness = func(Identity) ownerState { return ownerLive }
 	a, err = m.Attach("bash", owner.PID, "")
 	testutil.NoError(t, err)
 	if err = atomicFile(filepath.Join(a.SessionDir, "user-note"), []byte("keep")); err != nil {
 		t.Fatal(err)
 	}
-	m.alive = func(Identity) bool { return false }
+	m.liveness = func(Identity) ownerState { return ownerGone }
 	m.gcLocked()
 	for _, name := range []string{"user-note", "owner.json", "request"} {
 		if _, err = os.Stat(filepath.Join(a.SessionDir, name)); err != nil {
@@ -653,7 +1040,7 @@ func TestDisablingMixedListenerRestoresOnlyItsTerminalSessions(t *testing.T) {
 	id, err := m.Attach("bash", owner.PID, "")
 	testutil.NoError(t, err)
 	request, err := m.readRequest(id.SessionID)
-	if err != nil || !request.Enabled {
+	if err != nil || !request.enabled() {
 		t.Fatal("session was not enabled", err)
 	}
 	testutil.NoError(t, m.PublishEndpoint(t.Context(), Endpoint{Namespace: "other", Host: endpoint.Host}))
@@ -664,7 +1051,7 @@ func TestDisablingMixedListenerRestoresOnlyItsTerminalSessions(t *testing.T) {
 	endpoint.Port = 0
 	testutil.NoError(t, m.PublishEndpoint(t.Context(), endpoint))
 	current, err = m.readRequest(id.SessionID)
-	if err != nil || current.Enabled || current.Port != 0 || current.Revision <= request.Revision {
+	if err != nil || current.Action != requestRelease || current.Port != 0 || current.Revision <= request.Revision {
 		t.Fatal("disabling the listener did not request shell restoration", err)
 	}
 }
@@ -684,7 +1071,7 @@ func TestNewTerminalDefaultWaitsForItsInstanceAndHonorsExplicitOff(t *testing.T)
 		check := func(want bool, port int) {
 			t.Helper()
 			r, err := m.readRequest(session.SessionID)
-			if err != nil || r.Enabled != want || r.Port != port {
+			if err != nil || r.enabled() != want || r.Port != port {
 				t.Fatalf("request %+v, %v", r, err)
 			}
 		}
@@ -760,12 +1147,21 @@ func TestBypassPublicationWaitsForEndpointReceipt(t *testing.T) {
 		testutil.NoError(t, m.PublishBypass(ep.Namespace, list))
 		check("syncing")
 		for _, k := range []string{"NO_PROXY", "no_proxy"} {
-			t.Setenv(k, strings.TrimSuffix("localhost,127.0.0.1,::1,"+list, ","))
+			t.Setenv(k, strings.TrimSuffix("original,localhost,127.0.0.1,::1,"+list, ","))
 		}
 		check("syncing")
 		ackState(t, m, a.SessionID, r, false)
 		check("on")
 	}
 	t.Setenv("NO_PROXY", "edited")
+	check("customized")
+	for _, list := range []string{"original,localhost,127.0.0.1,::1,extra", "localhost,127.0.0.1,::1", "*"} {
+		t.Setenv("no_proxy", list)
+		t.Setenv("NO_PROXY", list)
+		check("customized")
+	}
+	t.Setenv("LAZYCLASH_SHELL_BYPASS_BASE", a.SessionID+"|*,original")
+	check("on")
+	t.Setenv("LAZYCLASH_SHELL_BYPASS_BASE", "another-session|*")
 	check("customized")
 }

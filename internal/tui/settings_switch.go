@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
+	"github.com/nelvko/lazyclash/internal/tui/panels/network"
 )
 
 func (m *Model) saveAutostart(on bool, op notificationOperation) tea.Cmd {
@@ -37,6 +38,14 @@ func (m *Model) observedSettingsSwitch(id string) (on, known bool) {
 // it to the persisted representation and publish a fresh observation on return.
 func (m *Model) applySettingsSwitch(id string, on bool) tea.Cmd {
 	switch id {
+	case network.IPv6ID:
+		if m.snapshot.TUN {
+			if !m.openCoreEditor(id) {
+				return nil
+			}
+			m.network.Core.Enabled = on
+			return m.saveCoreEditor()
+		}
 	case settings.AllowLANToggleID:
 		return m.openLANSettingsToggle(on)
 	case settings.ExternalControlToggleID:

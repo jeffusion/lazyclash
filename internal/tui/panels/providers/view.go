@@ -33,7 +33,7 @@ func (m *Frame) toolbar(width, rows, matches int) layout.Block {
 	fieldWidth := m.searchWidth(width)
 	input := m.search
 	input.Placeholder = m.searchPlaceholder()
-	b := widget.Input(input, widget.InputOptions{
+	b := widget.Input(input, widget.InputOptions{Decorations: m.Decorations,
 		ID: "providers.search", Icons: m.Icons, ClearID: "providers.clear", Surface: theme.ModalBackground, Width: fieldWidth,
 		Focused: m.Focus == "providers.search", Hovered: m.Hover == "providers.search",
 		Disabled: m.Disabled, ClearFocused: m.Focus == "providers.clear", ClearHovered: m.Hover == "providers.clear",
@@ -93,7 +93,7 @@ func (m *Frame) render(base string, surface widget.Surface) (string, []layout.Re
 			widget.ResizeInput(&p.search, widget.SearchInputWidth(inner))
 			input := p.search
 			input.Placeholder = m.searchPlaceholder()
-			search := widget.Input(input, widget.InputOptions{
+			search := widget.Input(input, widget.InputOptions{Decorations: m.Decorations,
 				ID: "providers.search", Icons: m.Icons, ClearID: "providers.clear", Width: inner, Surface: theme.ModalBackground,
 				Compact: true, Focused: m.Focus == "providers.search", Hovered: m.Hover == "providers.search",
 				ClearFocused: m.Focus == "providers.clear", ClearHovered: m.Hover == "providers.clear",
@@ -113,6 +113,9 @@ func (m *Frame) render(base string, surface widget.Surface) (string, []layout.Re
 		options.TextColor = theme.Muted
 		options.Disabled = !action.enabled
 		batchFace := m.batchFace()
+		if m.HasActiveUpdates() && m.indicator != nil {
+			options.SpinnerColor = theme.Accent
+		}
 		button := widget.ButtonWithin(inner-ansi.StringWidth(title)-1, batchFace, options)
 		buttonWidth := min(inner, ansi.StringWidth(button))
 		titleY := 1
@@ -208,5 +211,5 @@ func (m *Frame) batchFace() string {
 }
 
 func (m *Frame) buttonOptions(id string, kind widget.ButtonKind) widget.ButtonOptions {
-	return widget.ButtonOptions{Kind: kind, Surface: theme.ModalBackground, Focused: m.PointerFocus.Keyboard(m.Focus) == id, Hovered: m.Hover == id, Plain: m.Plain}
+	return widget.ButtonOptions{Decorations: m.Decorations, Kind: kind, Surface: theme.ModalBackground, Focused: m.PointerFocus.Keyboard(m.Focus) == id, Hovered: m.Hover == id, Plain: m.Plain}
 }

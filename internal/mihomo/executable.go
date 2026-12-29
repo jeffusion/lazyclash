@@ -2,6 +2,8 @@ package mihomo
 
 import (
 	"os"
+	"path/filepath"
+	"strconv"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 )
@@ -22,4 +24,19 @@ func SafeExecutable(path string) error {
 		return diag.New("diagnostic.executable.setuid", "refusing a setuid or setgid Mihomo executable; install an unprivileged binary")
 	}
 	return checkFileCapabilities(path)
+}
+
+const ProtectedCores = "/var/lib/lazyclash/cores"
+
+func ProtectedCore(uid int) string {
+	return filepath.Join(ProtectedCores, strconv.Itoa(uid), "mihomo")
+}
+
+// The only exception to the ordinary probe policy is an installed protected
+// file. Probe children still have no_new_privs, even with this exception.
+func checkProbeExecutable(path string) error {
+	if uid := os.Geteuid(); uid > 0 && path == ProtectedCore(uid) {
+		return CheckApprovedExecutable(path, uid)
+	}
+	return SafeExecutable(path)
 }

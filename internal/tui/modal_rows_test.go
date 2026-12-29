@@ -91,13 +91,13 @@ func TestAccountChoiceWrapsAndKeepsHoverSeparateFromActivation(t *testing.T) {
 
 func TestAccountChoiceKeepsLongNameVisibleOnResize(t *testing.T) {
 	users := []string{"first", strings.Repeat("long-name-", 12), "last"}
-	entry, _ := credentialDialog(t, true, "dash", 80, users)
+	entry, _ := credentialDialog(t, true, "bash", 80, users)
 	m := *entry
-	m.network.Focus, m.network.Reveal = credentialSOCKS, true
+	m.network.Focus, m.network.Reveal = credentialHTTP, true
 	m.layout()
 	open := m.networkKey(special(tea.KeyEnter))
 	if open == nil || m.acceptProxyCopy(open().(proxyCopyMsg)) != nil {
-		t.Fatal("expected an account picker for the SOCKS address")
+		t.Fatal("expected an account picker for the HTTP address")
 	}
 	m.layout()
 	m, _ = update(m, special(tea.KeyDown))
@@ -115,7 +115,7 @@ func TestAccountChoiceKeepsLongNameVisibleOnResize(t *testing.T) {
 		t.Fatal("expanded plain picker did not retain selection or clear scrolling")
 	}
 	m, _ = update(m, special(tea.KeyEscape))
-	if m.network.Kind != "terminal" || m.network.Focus != credentialSOCKS || m.network.Terminal.MixedPort != 18082 {
+	if m.network.Kind != "terminal" || m.network.Focus != credentialHTTP || !m.network.Terminal.DefaultEnabled {
 		t.Fatal("cancelling the picker lost the parent draft or copy action")
 	}
 }
@@ -225,7 +225,7 @@ func TestModalPolicySwitchesEditOnlyTheDraft(t *testing.T) {
 			m = terminalConfigModel(t, b)
 			defer m.stopRuntime()
 			m.noColor, m.colorProfile = false, colorprofile.TrueColor
-			m.switchGlyphs = switchGlyphs{}
+			m.capabilities = textCapabilities(false)
 			m.network.Focus, m.network.Reveal = id, true
 			m, _ = update(m, tea.WindowSizeMsg{Width: 94, Height: 32})
 			hit := findTarget(t, m, id)

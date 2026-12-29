@@ -4,22 +4,28 @@ package tun
 
 import (
 	"context"
-	"errors"
-	"os/exec"
+
+	"github.com/nelvko/lazyclash/internal/mihomo"
 )
 
-var unavailable = errors.New("managed TUN is unavailable on this platform")
-
-func (Client) Authorized() bool { return false }
-func NeedsBootstrap() bool      { return false }
-func (Client) AuthorizationCommand(context.Context, bool, bool) (*exec.Cmd, error) {
-	return nil, unavailable
+func runApproval(context.Context, string) error                           { return unavailable }
+func (Change) Authorize(context.Context, string) (Authorization, error)   { return nil, unavailable }
+func (Approval) Check(int) error                                          { return unavailable }
+func Current() (Owner, error)                                             { return Owner{}, unavailable }
+func CheckDevice() error                                                  { return unavailable }
+func CheckLaunch() error                                                  { return unavailable }
+func VerifyProcess(int, int, bool) error                                  { return unavailable }
+func (*Client) Check(context.Context) error                               { return unavailable }
+func (*Client) Lock(context.Context, int, string, mihomo.TUNConfig) error { return unavailable }
+func (*Client) Unlock()                                                   {}
+func (*Client) Prepare(context.Context) error                             { return unavailable }
+func (*Client) Commit(context.Context, int, mihomo.TUNConfig) error       { return unavailable }
+func (*Client) Active(context.Context, int, mihomo.TUNConfig) (bool, error) {
+	return false, unavailable
 }
-func (Client) Check(context.Context) error               { return unavailable }
-func (Client) Prepare(context.Context) error             { return unavailable }
-func (Client) Commit(context.Context, int) error         { return unavailable }
-func (Client) Active(context.Context, int) (bool, error) { return false, unavailable }
-func (Client) Withdraw(context.Context) error            { return unavailable }
-func (Client) Release(context.Context) error             { return unavailable }
-func (Client) Cleanup(context.Context) error             { return nil }
-func Run(context.Context, []string) error                { return unavailable }
+func (*Client) Withdraw(context.Context) error        { return unavailable }
+func (*Client) Release(context.Context) error         { return unavailable }
+func (*Client) Cleanup(context.Context, string) error { return nil }
+func PendingApproval(int) (bool, error)               { return false, unavailable }
+func (Change) RecoverStaging(context.Context) error   { return unavailable }
+func (Change) Published(int) (bool, error)            { return false, unavailable }

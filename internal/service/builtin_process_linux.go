@@ -3,16 +3,21 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/process"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 )
 
 type processIdentity struct {
@@ -62,6 +67,14 @@ func openIdentity(id processIdentity) (int, error) {
 	fd, err := unix.PidfdOpen(id.PID, 0)
 	if errors.Is(err, unix.ESRCH) {
 		return -1, nil
+	}
+	// The SID can remain allocated while the leader no longer exists.
+	// Linux 6.1 returns EINVAL instead of ESRCH for that number. Only
+	// treat it as gone after independently confirming the missing task.
+	if errors.Is(err, unix.EINVAL) && id.PID == id.Session {
+		if _, lookup := process.ReadStat(id.PID); errors.Is(lookup, os.ErrNotExist) {
+			return -1, nil
+		}
 	}
 	if err != nil {
 		return -1, err
@@ -153,17 +166,50 @@ func processToken(pid int, token string) (bool, error) {
 	return false, nil
 }
 
-func stopOrphan(ctx context.Context, s builtinState) error {
+// A file-capability exec clears PR_SET_PDEATHSIG and can make environ
+// unreadable. Only for that launch, corroborate the pinned session and
+// start time with the exact command, actual privileges and control socket.
+// This fallback cannot authorize root to signal an arbitrary process.
+func (b *Builtin) approvedOrphan(ctx context.Context, s builtinState) bool {
+	if b.ServiceScope() != User || s.Supervisor.PID <= 1 || s.Core.Session != s.Supervisor.PID ||
+		s.Core.PID == s.Supervisor.PID || !runToken.MatchString(s.Invocation) {
+		return false
+	}
+	base := filepath.Join(b.Home, "installation")
+	record, err := ReadInstance(base)
+	if err != nil || !record.Network || record.Backend != BuiltinBackend || record.ID != s.Instance {
+		return false
+	}
+	if err := tun.VerifyProcess(s.Core.PID, os.Geteuid(), true); err != nil {
+		return false
+	}
+	argv, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", s.Core.PID))
+	want := strings.Join([]string{BinaryPath(base, true), "-d", b.data(), "-f", BootPath(base), ""}, "\x00")
+	if err != nil || !bytes.Equal(argv, []byte(want)) {
+		return false
+	}
+	socket := filepath.Join(b.data(), mihomo.ControlSocketName)
+	c, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	pid, uid := process.SocketPeer(c.(*net.UnixConn))
+	return pid == s.Core.PID && uid == os.Geteuid()
+}
+
+func (b *Builtin) stopOrphan(ctx context.Context, s builtinState) error {
 	fd, err := openIdentity(s.Core)
 	if fd < 0 {
 		return err
 	}
 	defer unix.Close(fd)
-	// Credential transitions or procfs policy can prevent examination of an
-	// orphan's environment. The launcher independently armed SIGKILL on parent
-	// death. Wait for that path, and preserve the claim if it cannot be proved
-	// dead; never send a signal based only on a stale PID.
 	owned, inspectErr := processToken(s.Core.PID, "LAZYCLASH_RUN_ID="+s.Invocation)
+	if errors.Is(inspectErr, os.ErrPermission) {
+		owned = b.approvedOrphan(ctx, s)
+	}
+	// For an unverified process wait for parent-death signaling only.
+	// A PID, even one in the expected session, is never sufficient.
 	if !owned {
 		short, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()

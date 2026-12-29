@@ -22,7 +22,7 @@ import (
 )
 
 func transfer(ctx context.Context, dest string, source string, expectedSize int64, expectedVersion string, client *http.Client, progress func(download.Progress)) error {
-	return transferRelease(ctx, dest, source, expectedSize, expectedVersion, client, progress, "")
+	return transferRelease(ctx, dest, source, expectedSize, expectedVersion, client, progress, "", skipArchiveCheck)
 }
 
 func TestDownloadChecksBeforePublishAndKeepsExistingFiles(t *testing.T) {
@@ -36,7 +36,7 @@ func TestDownloadChecksBeforePublishAndKeepsExistingFiles(t *testing.T) {
 	dest := filepath.Join(dir, "mihomo")
 	cfg := download.Config{Method: download.MethodAccelerated, Prefix: server.URL}
 	var events []download.Progress
-	testutil.NoError(t, Download(t.Context(), dest, "", release, cfg, func(p download.Progress) { events = append(events, p) }))
+	testutil.NoError(t, downloadWithDigest(t.Context(), dest, "", release, cfg, func(p download.Progress) { events = append(events, p) }, testDigest(archive)))
 	var stages []string
 	for _, p := range events {
 		if !slices.Contains(stages, p.Stage) {
@@ -66,7 +66,7 @@ func TestDownloadChecksBeforePublishAndKeepsExistingFiles(t *testing.T) {
 		t.Fatalf("installed version=%q err=%v", version, err)
 	}
 	original, _ := os.ReadFile(dest)
-	if err := Download(t.Context(), dest, "", release, cfg, nil); err == nil {
+	if err := downloadWithDigest(t.Context(), dest, "", release, cfg, nil, testDigest(archive)); err == nil {
 		t.Fatal("silently replaced existing binary")
 	}
 	actual, _ := os.ReadFile(dest)

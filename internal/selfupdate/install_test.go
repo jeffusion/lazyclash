@@ -32,7 +32,7 @@ func TestInstallationSource(t *testing.T) {
 		{"/brew/Caskroom/lazyclash/0.2.0/lazyclash", 1000, Homebrew},
 		{"/lib/node_modules/lazyclash/node_modules/@nelvko/lazyclash-linux-arm64/bin/lazyclash", 1000, NPM},
 		{"/lib/node_modules/@nelvko/lazyclash-linux-x64/bin/lazyclash", 1000, NPM},
-		{"/usr/local/libexec/lazyclash-tun", 0, Unknown},
+		{"/var/lib/lazyclash/cores/1000/mihomo", 0, Unknown},
 		{"/home/user/installation/lazyclash", 1000, Unknown},
 		{"/home/user/.local/bin/other", 1000, Unknown},
 	} {

@@ -11,13 +11,18 @@ import (
 
 // Measurement is also used for pointer hit testing, scrolling and focus.
 // It must not build the status bar, notifications or traffic chart.
-func (m *Model) layoutOptions() dashboardOptions {
+func (m *Model) baseLayoutOptions() dashboardOptions {
 	o := dashboardOptions{
 		Width: m.width, Height: m.height, Page: m.page, HideKeyHints: m.keyHints.hidden, HideScrollbars: m.hideScrollbars,
 		Snapshot: m.snapshot, StateUnavailable: m.page == "profiles" && (!m.snapshotReady || m.snapshotStale),
 		InlineInstall: m.page == "overview" && m.inlineInstallVisible(),
 	}
 	m.configureInstallScreen(&o)
+	return o
+}
+
+func (m *Model) layoutOptions() dashboardOptions {
+	o := m.baseLayoutOptions()
 	switch m.page {
 	case "rules", "logs", "connections":
 		g := dashboardGeometry(o)
@@ -52,9 +57,10 @@ func (m *Model) dashboardOptions() dashboardOptions {
 	o.Notifications, o.Spinner = items, m.spinner.View()
 	o.heldNotice = m.heldNotification()
 	o.NotificationStyle = m.notificationStyle()
-	o.CapsuleSwitches = m.switchGlyphs.capsule()
+	o.marks, o.decorations = m.marks, m.decorations
+	o.CapsuleSwitches = m.capabilities.CapsuleGlyphs()
 	o.PlainSwitches = m.plainSwitch()
-	if len(m.switchMotion.slides) > 0 || m.switchGraphics.available() {
+	if len(m.switchMotion.slides) > 0 {
 		o.switchMotion = &m.switchMotion
 	}
 	o.KeyHintsPending = m.keyHints.pending
@@ -62,7 +68,7 @@ func (m *Model) dashboardOptions() dashboardOptions {
 	// Suppress the footer without resizing the viewport and recentering the card.
 	o.suppressFooter = m.inlineInstallRunning()
 	if m.busy {
-		o.PendingOperation = m.notification.operation.Key
+		o.PendingOperation = cmp.Or(m.notification.operation.pendingKey, m.notification.operation.Key)
 	}
 	o.Now = time.Now()
 	if m.settings.Number.ID != "" {
@@ -71,7 +77,7 @@ func (m *Model) dashboardOptions() dashboardOptions {
 	o.SelectedGroup = cmp.Or(m.overview.Group, m.proxies.ActiveGroup)
 	o.LanguagePreference = m.savedLanguage
 	o.Theme, o.EffectiveTheme = m.theme, m.effectiveTheme()
-	o.Icons = m.icons()
+	o.Icons, o.IconStyle = m.icons(), m.currentIconStyle()
 	o.StartPage = m.startPage
 	o.EditorCommand = m.editorPreference
 	o.EffectiveEditorCommand = m.effectiveEditorCommand()

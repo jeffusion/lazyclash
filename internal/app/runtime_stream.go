@@ -8,6 +8,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
+	"github.com/nelvko/lazyclash/internal/store"
 )
 
 type RuntimeSource string
@@ -51,6 +52,14 @@ type runtimeInspection struct {
 	identity runtimeIdentity
 }
 
+// A version response needs an ownership check before it can establish that
+// the core has run. Use it as the next heartbeat instead of starting a
+// competing periodic inspection while that verification is still running.
+type runtimeVersionCheck struct {
+	expected runtimeIdentity
+	result   chan error
+}
+
 type runtimeStreams struct {
 	cancel context.CancelFunc
 	done   <-chan struct{}
@@ -83,24 +92,11 @@ func (a *App) StreamRuntime(ctx context.Context, emit func(RuntimeEvent)) error 
 	updates := make(chan RuntimeEvent, 64)
 	watchCtx, stopWatcher := context.WithCancel(ctx)
 	checks := make(chan runtimeInspection, 1)
+	versions := make(chan runtimeVersionCheck)
 	watcherDone := make(chan struct{})
 	go func() {
 		defer close(watcherDone)
-		for watchCtx.Err() == nil {
-			snapshot, client, identity := a.inspectRuntimeSession(watchCtx)
-			select {
-			case checks <- runtimeInspection{snapshot: snapshot, client: client, identity: identity}:
-			case <-watchCtx.Done():
-				return
-			}
-			// A slow binary verification may outlast a tick. Wait from completion
-			// so foreground actions can acquire the instance lock between checks.
-			select {
-			case <-time.After(time.Second):
-			case <-watchCtx.Done():
-				return
-			}
-		}
+		a.watchRuntime(watchCtx, checks, versions)
 	}()
 	var streams *runtimeStreams
 	defer func() {
@@ -129,7 +125,7 @@ func (a *App) StreamRuntime(ctx context.Context, emit func(RuntimeEvent)) error 
 		snapshot = current
 		emit(RuntimeEvent{Source: RuntimeStatus, Instance: instance, Installation: identity.installation, ObservedAt: current.ObservedAt, Snapshot: current})
 		if changed && current.State == "ready" {
-			streams = a.startRuntimeStreams(ctx, client, current, currentID, instance, updates)
+			streams = a.startRuntimeStreams(ctx, client, current, currentID, instance, updates, versions)
 		}
 		first = false
 	}
@@ -154,50 +150,223 @@ func (a *App) StreamRuntime(ctx context.Context, emit func(RuntimeEvent)) error 
 	}
 }
 
+func (a *App) watchRuntime(ctx context.Context, checks chan<- runtimeInspection, versions <-chan runtimeVersionCheck) {
+	var version runtimeVersionCheck
+	var readWait time.Duration
+	for ctx.Err() == nil {
+		current := a.inspectRuntimeSession(ctx, version, readWait)
+		readWait = 0
+		// On a slow disk a stopped core's binary verification can hold
+		// the lock longer than the polling interval. Leave at least as
+		// much time for foreground work, capped to keep restart detection
+		// responsive. ObservedAt excludes time spent waiting for the lock.
+		delay := time.Second
+		s := &current.snapshot
+		inspection := time.Since(s.ObservedAt)
+		inactive := s.State == "stopped" && s.Service.State == "inactive" && serviceStopped(s.Service)
+		if inactive {
+			delay = min(3*time.Second, max(delay, inspection))
+		}
+		select {
+		case checks <- current:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case version = <-versions:
+		case <-time.After(delay):
+			version = runtimeVersionCheck{}
+		case <-ctx.Done():
+			return
+		}
+		// A slow version confirmation can queue between two foreground
+		// ownership checks just like a timer-driven poll. Give both
+		// paths the same opportunity to yield before taking the lock.
+		switch {
+		case (inactive || s.State == "ready" || s.State == "unavailable") && inspection > time.Second:
+			// The same slow read can also time out. A recovery snapshot
+			// needs the same chance to reacquire the lock as a selection.
+			// A write may have started a previously stopped service.
+			// A snapshot or selection must recheck ownership
+			// after talking to the controller. Bound that extra wait.
+			readWait = min(inspection, 2*time.Second)
+			a.yieldRuntimePoll(ctx)
+		case s.State == "uninstalled":
+			a.yieldRuntimePoll(ctx)
+		}
+	}
+}
+
+// Let another command start its follow-up read.
+func (a *App) yieldRuntimePoll(ctx context.Context) {
+	// The optional probe can open the existing instance lock. The
+	// authoritative inspection below still checks the path itself.
+	if a.systemService() != nil && trustedRootAncestors(a.Home) != nil {
+		return
+	}
+	// Allow for a write followed by its read, or preparation followed
+	// by installation. Stop at the first empty queue.
+	for range 2 {
+		queued := store.YieldToWriters(ctx, a.Home)
+		if !queued || a.sourceRecheck.Load() != nil {
+			return
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// One scheduling opportunity to acquire the lock. This is never a
+// sleep in the foreground or a replacement for a source check.
+const nodeHandoff = 100 * time.Millisecond
+
+// A periodic inspection can queue during either half of a selection.
+// Give each controller read one bounded chance to recheck its source.
+// One committed selection can hand off to the dashboard. Further writes
+// cannot keep the same poll from running, and all waits release the lock.
+func (a *App) lockedRuntimePoll(ctx context.Context, wait time.Duration, inspect func(context.Context) error) error {
+	if wait == 0 {
+		return a.locked(ctx, func() error { return inspect(ctx) })
+	}
+	var waited, handedOff, interrupted bool
+	for {
+		var delay time.Duration
+		var done <-chan struct{}
+		err := a.locked(ctx, func() error {
+			if gap := time.Until(a.nodeReadUntil); !handedOff && gap > 0 {
+				handedOff, waited = true, false
+				delay = gap
+				return nil
+			}
+			// Publish before checking the pending operation to avoid a gap
+			// between the lock acquisition and the first file read.
+			verify := ctx
+			if !interrupted && !waited {
+				read, cancel := context.WithCancel(ctx)
+				defer cancel()
+				a.cancelPollRead.Store(&cancel)
+				defer a.cancelPollRead.Store(nil)
+				verify = read
+			}
+			if pending := a.sourceRecheck.Load(); !waited && pending != nil {
+				waited = true
+				done, delay = pending.done, wait
+				return nil
+			}
+			err := inspect(verify)
+			if err == context.Canceled && verify.Err() == context.Canceled && ctx.Err() == nil {
+				// Let the selector acquire the lock for its first check.
+				// On the next attempt allow the normal bounded wait for its
+				// controller request, but do not interrupt verification again.
+				interrupted = true
+				delay = min(wait, nodeHandoff)
+				return nil
+			}
+			return err
+		})
+		if err != nil || delay == 0 {
+			return err
+		}
+		select {
+		case <-done:
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+const (
+	runtimePollTimeout   = 8 * time.Second
+	runtimeFileAllowance = 4 * time.Second
+	runtimePollLimit     = 2 * runtimePollTimeout
+)
+
+// A slow local read can use most of the inspection budget before the first
+// manager command. Credit only time actually spent on that read. Neither
+// the lock wait nor a slow manager can buy another extension.
+func (files runtimeFiles) pollDeadline() time.Time {
+	end := files.started.Add(runtimePollTimeout)
+	if cost := time.Since(files.started); cost > time.Second {
+		// Ordinarily add at most four seconds. If verification alone
+		// would exhaust that budget, leave up to two seconds for the
+		// service to reply, still within the hard limit.
+		budget := runtimePollTimeout + min(cost, runtimeFileAllowance)
+		budget = max(budget, cost+2*time.Second)
+		end = files.started.Add(min(budget, runtimePollLimit))
+	}
+	return end
+}
+
 // inspectRuntimeSession is the only periodic service inspection for all four
 // readers. No controller response or WebSocket read happens under the lock.
-func (a *App) inspectRuntimeSession(ctx context.Context) (RuntimeSnapshot, controller.Client, runtimeIdentity) {
-	var snapshot RuntimeSnapshot
-	var client controller.Client
-	var identity runtimeIdentity
-	err := a.locked(ctx, func() error {
+func (a *App) inspectRuntimeSession(ctx context.Context, version runtimeVersionCheck, readWait time.Duration) runtimeInspection {
+	var current runtimeInspection
+	var versionErr error
+	err := a.lockedRuntimePoll(ctx, readWait, func(verify context.Context) error {
 		// A foreground operation can legitimately hold the application lock
 		// longer than an inspection timeout. Waiting for it does not invalidate
 		// the independently flowing subscriptions. Bound only the inspection
 		// itself; session cancellation still interrupts the lock wait.
-		checkCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		fileCtx, stop := context.WithTimeout(verify, runtimePollLimit)
+		files := a.runtimeFilesLocked(fileCtx)
+		stop()
+		checkCtx, cancel := context.WithDeadline(ctx, files.pollDeadline())
 		defer cancel()
 		var err error
-		snapshot, client, identity, err = a.inspectRuntimeLocked(checkCtx)
+		current.snapshot, current.client, current.identity, err = a.inspectRuntimeFilesLocked(checkCtx, files)
+		if err == nil && version.result != nil {
+			if current.snapshot.State != "ready" || current.identity != version.expected {
+				versionErr = diag.New("diagnostic.runtime.changed", "Core changed while observing runtime; reconnecting")
+			} else {
+				// A preference write failure belongs to the version worker.
+				// The independently verified service can still be healthy.
+				versionErr = a.markHasRunLocked(checkCtx)
+			}
+		}
 		return err
 	})
 	if err != nil {
-		snapshot = RuntimeSnapshot{State: "unavailable", ObservedAt: time.Now(),
+		// Account for time spent on a failed check too. If acquiring
+		// the lock failed, no observation has started yet.
+		at := current.snapshot.ObservedAt
+		if at.IsZero() {
+			at = time.Now()
+		}
+		current.snapshot = RuntimeSnapshot{State: "unavailable", ObservedAt: at,
 			Error: "Managed service ownership is unavailable; retrying runtime monitoring", Diagnostic: err}
+		versionErr = err
 	}
-	if snapshot.State != "ready" {
-		return snapshot, controller.Client{}, runtimeIdentity{}
+	if version.result != nil {
+		version.result <- versionErr
 	}
-	return snapshot, client, identity
+	if current.snapshot.State != "ready" {
+		return runtimeInspection{snapshot: current.snapshot}
+	}
+	return current
 }
 
-// Remember a running core only after confirming that the owned
-// instance is still the one whose version answered. This happens once per
-// instance, outside the metric delivery loop.
-func (a *App) rememberRuntimeStarted(ctx context.Context, expected runtimeIdentity) error {
-	return a.locked(ctx, func() error {
-		current, _, identity, err := a.inspectRuntimeLocked(ctx)
-		if err != nil {
-			return err
-		}
-		if current.State != "ready" || identity != expected {
-			return diag.New("diagnostic.runtime.changed", "Core changed while observing runtime; reconnecting")
-		}
-		return a.markHasRunLocked(ctx)
-	})
+func confirmRuntimeVersion(ctx context.Context, versions chan<- runtimeVersionCheck, expected runtimeIdentity) error {
+	// A process change cancels and joins old readers. Neither side may have
+	// to wait for that reader to receive a reply after cancellation.
+	req := runtimeVersionCheck{expected: expected, result: make(chan error, 1)}
+	select {
+	case versions <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-req.result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func (a *App) startRuntimeStreams(ctx context.Context, client controller.Client, snapshot RuntimeSnapshot, identity runtimeIdentity, instance uint64, updates chan<- RuntimeEvent) *runtimeStreams {
+func (a *App) startRuntimeStreams(ctx context.Context, client controller.Client, snapshot RuntimeSnapshot, identity runtimeIdentity, instance uint64, updates chan<- RuntimeEvent, versions chan<- runtimeVersionCheck) *runtimeStreams {
 	streamCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -271,7 +440,7 @@ func (a *App) startRuntimeStreams(ctx context.Context, client controller.Client,
 		for attempt := 0; streamCtx.Err() == nil; attempt++ {
 			version, err := client.Version(streamCtx)
 			if err == nil {
-				err = a.rememberRuntimeStarted(streamCtx, identity)
+				err = confirmRuntimeVersion(streamCtx, versions, identity)
 			}
 			if streamCtx.Err() != nil {
 				return

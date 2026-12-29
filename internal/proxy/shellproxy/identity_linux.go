@@ -16,7 +16,9 @@ import (
 	"github.com/nelvko/lazyclash/internal/process"
 )
 
-func identity(pid int) (Identity, error) {
+// processIdentity reads stable process attributes only. A running shell may
+// temporarily replace stdin, for example inside a redirected read loop.
+func processIdentity(pid int) (Identity, error) {
 	var result Identity
 	if pid <= 1 {
 		return result, fmt.Errorf("cannot identify an interactive shell")
@@ -43,6 +45,18 @@ func identity(pid int) (Identity, error) {
 	}
 	shell := filepath.Base(strings.TrimSuffix(executable, " (deleted)"))
 
+	return shellIdentity(pid, shell, proc)
+}
+
+// Only interactive callers can issue requests or claim an attachment.
+func identity(pid int) (Identity, error) {
+	var result Identity
+	current, err := processIdentity(pid)
+	if err != nil {
+		return result, err
+	}
+	shell := current.Shell
+	base := "/proc/" + strconv.Itoa(pid)
 	command, err := os.ReadFile(base + "/cmdline")
 	if err != nil {
 		return result, err
@@ -65,7 +79,7 @@ func identity(pid int) (Identity, error) {
 		}
 		return result, fmt.Errorf("%w: %s", errUnsupportedShell, shell)
 	}
-	return shellIdentity(pid, shell, proc)
+	return current, nil
 }
 
 func shellIdentity(pid int, shell string, proc process.Stat) (Identity, error) {
@@ -228,9 +242,27 @@ func attachIdentity(shell string, pid int) (Identity, error) {
 	return Identity{}, fmt.Errorf("shell is not an ancestor of this integration process")
 }
 
-func ownerAlive(owner Identity) bool {
-	current, err := identity(owner.PID)
-	return err == nil && current == owner
+func ownerLiveness(owner Identity) ownerState {
+	if owner.PID <= 1 || owner.UID != os.Getuid() {
+		return ownerUnknown
+	}
+	// A PID from another namespace may be invisible or refer to an unrelated
+	// process here. Only retire records on positive evidence of exit or reuse.
+	ns, err := process.NamespaceID(0, process.PIDNamespace)
+	if err != nil || ns != owner.PIDNamespace {
+		return ownerUnknown
+	}
+	current, err := processIdentity(owner.PID)
+	if err != nil {
+		if unix.Kill(owner.PID, 0) == unix.ESRCH {
+			return ownerGone
+		}
+		return ownerUnknown
+	}
+	if current != owner {
+		return ownerGone
+	}
+	return ownerLive
 }
 
 func owned(info os.FileInfo) bool {

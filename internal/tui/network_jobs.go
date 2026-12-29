@@ -11,6 +11,7 @@ import (
 )
 
 type networkMsg struct {
+	tun                app.TUNEditor
 	id                 uint64
 	kind               string
 	coreReview         *app.CoreRestartConfirmation
@@ -20,6 +21,7 @@ type networkMsg struct {
 	passwords          map[string]string
 	secret, generation string
 	savedBypass        proxy.BypassRules
+	terminalDefault    bool
 	plan               app.RuntimeSettingsPlan
 	result             app.RuntimeSettingsResult
 	err                error
@@ -33,6 +35,10 @@ func (m *Model) loadNetwork() tea.Cmd {
 	m.network.Step, m.network.Problem, m.network.Cancelling = "loading", "", false
 	m.message = m.tr("ports.loading_message")
 	return tea.Batch(func() tea.Msg {
+		if kind == "tun" {
+			editor, err := backend.(tunSettingsBackend).GetTUNSettings(ctx)
+			return networkMsg{id: id, kind: "load", tun: editor, generation: generation, err: err}
+		}
 		if kind == "auth" {
 			users, passwords, err := backend.GetProxyAuthEditor(ctx, snapshotSettings, generation)
 			return networkMsg{id: id, kind: "load", auth: users, passwords: passwords, generation: generation, err: err}
@@ -62,13 +68,7 @@ func (m *Model) prepareNetwork() tea.Cmd {
 		return m.saveBypass()
 	}
 	if p.Kind == "terminal" {
-		if !p.Terminal.Changed(p.Current) {
-			return nil
-		}
-		original, settings := p.Current, p.TerminalProposal()
-		return m.checkNetwork(func(ctx context.Context) (app.RuntimeSettingsPlan, error) {
-			return backend.PrepareRuntimeSettingsEdit(ctx, original, settings)
-		})
+		return m.saveTerminalDefault()
 	}
 	if !p.EditingAccess() {
 		return nil
@@ -96,14 +96,29 @@ func (m *Model) prepareNetwork() tea.Cmd {
 	if !valid || settings == p.Current {
 		return nil
 	}
-	if p.StageTerminalPort(settings) {
-		m.closeNetwork()
-		return nil
-	}
 	original := p.Current
+	if p.Kind == "proxy" || p.Kind == "lan" || p.Kind == "rules" {
+		return m.saveListenerEdit(original, settings)
+	}
 	return m.checkNetwork(func(ctx context.Context) (app.RuntimeSettingsPlan, error) {
 		return backend.PrepareRuntimeSettingsEdit(ctx, original, settings)
 	})
+}
+
+// The application can commit ordinary edits immediately. Treat the
+// whole job as a write so quitting waits for a possible rollback.
+func (m *Model) saveListenerEdit(original, settings app.RuntimeSettings) tea.Cmd {
+	ctx := m.newJob("ports-apply")
+	id, backend := m.id, m.backend
+	m.network.BeginApply()
+	m.message = m.tr("ports.applying_message")
+	return tea.Batch(func() tea.Msg {
+		plan, result, err := backend.SaveRuntimeSettingsEdit(ctx, original, settings)
+		if result == nil {
+			return networkMsg{id: id, kind: "listener-check", plan: plan, err: err}
+		}
+		return networkApplyResult(ctx, id, backend, *result, err)
+	}, m.spinner.Tick)
 }
 
 func (m *Model) checkNetwork(prepare func(context.Context) (app.RuntimeSettingsPlan, error)) tea.Cmd {
@@ -128,7 +143,6 @@ func (m *Model) applyNetwork() tea.Cmd {
 
 type settingsApplier interface {
 	snapshotReader
-	ApplyTerminalSettings(context.Context, app.RuntimeSettingsPlan, app.TerminalPreferences, app.TerminalPreferences) (app.RuntimeSettingsResult, error)
 	ApplyRuntimeSettings(context.Context, app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error)
 }
 
@@ -137,22 +151,16 @@ type settingsApplier interface {
 func applyNetworkCommand(p *network.Model, ctx context.Context, id uint64, backend settingsApplier) tea.Cmd {
 	plan := p.Plan
 	p.BeginApply()
-	var original, next app.TerminalPreferences
-	if p.Kind == "terminal" {
-		original, next = p.Terminal.Preferences()
-	}
 	return func() tea.Msg {
-		var result app.RuntimeSettingsResult
-		var err error
-		if original != next {
-			result, err = backend.ApplyTerminalSettings(ctx, plan, original, next)
-		} else {
-			result, err = backend.ApplyRuntimeSettings(ctx, plan)
-		}
-		// Changed survives a failure to publish the new endpoint after commit.
-		return networkMsg{id: id, kind: "apply", result: result, err: err,
-			saveOutcome: observeSave(ctx, backend, err == nil || result.Changed)}
+		result, err := backend.ApplyRuntimeSettings(ctx, plan)
+		return networkApplyResult(ctx, id, backend, result, err)
 	}
+}
+
+func networkApplyResult(ctx context.Context, id uint64, backend snapshotReader, result app.RuntimeSettingsResult, err error) networkMsg {
+	// Changed survives a failure to publish the new endpoint after commit.
+	return networkMsg{id: id, kind: "apply", result: result, err: err,
+		saveOutcome: observeSave(ctx, backend, err == nil || result.Changed)}
 }
 
 func (m *Model) saveCoreEditor() tea.Cmd {

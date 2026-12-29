@@ -103,3 +103,122 @@ func TestLateFullStatusReadCannotOverwriteForegroundOperation(t *testing.T) {
 		t.Fatal("late status read overwrote a newer foreground operation")
 	}
 }
+
+func TestRulesRefreshAfterExternalStartReadsServiceBeforeRules(t *testing.T) {
+	b := &fakeBackend{snapshot: app.Snapshot{Installed: true, Service: service.Status{State: "inactive"}}}
+	m := ready(b)
+	m.width, m.height, m.page = 120, 32, "rules"
+	defer func() { m.rules.Stop(); m.stopCoreStatus(); m.stopRuntime() }()
+	// The last stopped observation is settled. Startup in another
+	// process is not yet visible to the watcher.
+	m.rules.Source = rules.SourceOf(m.snapshot)
+	m.rules.Active, m.rules.Received = true, true
+	m.rules.Snapshot = app.RuleSnapshot{State: "stopped"}
+	b.snapshot.Service = service.Status{Active: true, State: "active", PID: 101}
+	b.snapshot.Source = app.ConfigSource{Installation: "current", PID: 101, Generation: "applied"}
+	reads := 0
+	b.rules = func(ctx context.Context) (app.RuleSnapshot, error) {
+		reads++
+		return app.RuleSnapshot{State: "ready", Source: b.snapshot.Source, Rules: sampleRules()}, ctx.Err()
+	}
+	m, cmd := update(m, key("g"))
+	if cmd == nil || m.busy || m.statusCancel == nil || m.rules.Pending {
+		t.Fatal("refresh used the stopped source or blocked navigation")
+	}
+	id := m.statusGeneration
+	for _, press := range []tea.KeyPressMsg{key("g"), {Code: 'r', Mod: tea.ModCtrl}} {
+		var extra tea.Cmd
+		m, extra = update(m, press)
+		if extra != nil || m.rules.Pending || m.statusGeneration != id || m.runtime.refreshNeeded {
+			t.Fatal("repeated refresh queued another service or rules request")
+		}
+	}
+	m, cmd = update(m, cmd())
+	if cmd == nil || !m.rules.Pending || m.rules.Source != rules.SourceOf(b.snapshot) {
+		t.Fatal("refresh did not use the new process for the page request")
+	}
+	m, _ = update(m, cmd())
+	if reads != 1 || m.rules.Pending || len(m.rules.List(m.coreListIdle()).Rows) != len(sampleRules()) {
+		t.Fatal("a single refresh did not restore the new core's rules")
+	}
+}
+
+func TestRulesStoppedSnapshotRetiresOldSourceOnce(t *testing.T) {
+	m := runtimeModel(t, &fakeBackend{})
+	defer func() { m.rules.Stop(); m.stopCoreStatus(); m.stopRuntime() }()
+	startListRuntime(&m)
+	m.page = "rules"
+	stopped := app.RuntimeSnapshot{State: "stopped", Service: service.Status{State: "inactive"}}
+	at := time.Now().Add(-time.Second)
+	m, _ = update(m, runtimeResultMsg{generation: m.runtime.generation, events: []app.RuntimeEvent{
+		{Source: app.RuntimeStatus, Instance: 2, ObservedAt: at, Snapshot: stopped},
+	}})
+	if !m.rules.Pending || m.statusCancel == nil {
+		t.Fatal("missing stopped observations")
+	}
+	request := m.rules.Generation
+	m, _ = update(m, rules.ReadResult{Generation: request, Snapshot: app.RuleSnapshot{State: "stopped"}})
+	// The full snapshot can arrive later with the controller identity
+	// cleared. It confirms the same stop as the first heartbeat.
+	confirmed := m.snapshot
+	confirmed.Source = app.ConfigSource{}
+	confirmed.ServiceObservedAt = at.Add(time.Millisecond)
+	m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, snapshot: confirmed})
+	if !m.rules.Received || m.rules.Pending || m.rules.Generation != request {
+		t.Fatal("settling the controller identity repeated the stopped request")
+	}
+}
+
+func TestRulesRetryAfterStoppedReadFailure(t *testing.T) {
+	for _, err := range []error{errors.New("query interrupted"), nil} {
+		b := &fakeBackend{snapshot: app.Snapshot{Installed: true, Service: service.Status{State: "inactive"}}}
+		m := ready(b)
+		m.page, m.width, m.height = "rules", 120, 32
+		m.rules.Active, m.rules.Received = true, true
+		m.rules.Source = rules.SourceOf(m.snapshot)
+		m.rules.Snapshot = app.RuleSnapshot{State: "unavailable"}
+		m.rules.Err = err
+		if err == nil {
+			m.rules.Snapshot.Error = "rule request failed"
+		}
+		m.layout()
+		m, request := clickTarget(t, m, "rules.retry")
+		if request == nil || !m.rules.Pending || m.busy {
+			t.Fatal("the stopped page did not retry its failed read")
+		}
+		m, _ = update(m, request())
+		if m.rules.Err != nil || m.rules.Snapshot.State != "stopped" || m.rules.Pending || !hasAction(m.targets, "core.start") {
+			t.Fatal("a successful retry retained the stopped page's error")
+		}
+		m.rules.Stop()
+		m.stopRuntime()
+		m.stopCoreStatus()
+	}
+}
+
+func TestRulesRetryAfterFailedServiceCheck(t *testing.T) {
+	b := &fakeBackend{snapshot: app.Snapshot{Installed: true, Service: service.Status{State: "inactive"}}}
+	m := ready(b)
+	m.page, m.width, m.height = "rules", 120, 32
+	defer func() { m.rules.Stop(); m.stopCoreStatus(); m.stopRuntime() }()
+	m.rules.Active, m.rules.Received = true, true
+	m.rules.Source = rules.SourceOf(m.snapshot)
+	m.rules.Snapshot = app.RuleSnapshot{State: "stopped"}
+	m.refreshCoreStatus()
+	m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, err: context.DeadlineExceeded})
+	if m.rules.Pending || !hasAction(m.targets, "snapshot.retry") {
+		t.Fatal("failed service check triggered a speculative rules request")
+	}
+	m, cmd := update(m, key("g"))
+	if cmd == nil || m.statusCancel == nil || m.busy || m.rules.Pending {
+		t.Fatal("refresh did not recover the service first")
+	}
+	m, cmd = update(m, cmd())
+	if cmd == nil || !m.rules.Pending || m.snapshot.ServiceError != "" {
+		t.Fatal("stopped page failed to recover after service check")
+	}
+	m, _ = update(m, cmd())
+	if !m.rules.Received || m.rules.Snapshot.State != "stopped" || !hasAction(m.targets, "core.start") {
+		t.Fatal("stopped page did not settle")
+	}
+}

@@ -332,17 +332,8 @@ func TestPreferenceHelpUsesEditingFocus(t *testing.T) {
 			if m.textFormInput(first).Value() != "?" || m.tooltip.open != "" {
 				t.Fatal("editing intercepted a question mark")
 			}
-			m, _ = update(m, special(tea.KeyF1))
-			if m.tooltip.open != icon.ID || m.tooltip.bounds.W == 0 {
-				t.Fatalf("F1 did not open %s", icon.ID)
-			}
-			m, _ = update(m, special(tea.KeyEscape))
-			if m.tooltip.open != "" || m.inputFocus != first || m.form == "" {
-				t.Fatal("Escape should dismiss only the help")
-			}
-			m, _ = update(m, tea.MouseMotionMsg{X: icon.X, Y: icon.Y})
-			m, _ = update(m, m.tooltip.generation)
-			if m.tooltip.open != icon.ID || m.inputFocus != first || save != findTarget(t, m, formSubmitID) {
+			m = hoverFieldHelp(t, m, first)
+			if m.inputFocus != first || save != findTarget(t, m, formSubmitID) {
 				t.Fatal("hover did not show help in place")
 			}
 			m, _ = update(m, special(tea.KeyTab))

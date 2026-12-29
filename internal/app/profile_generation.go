@@ -189,7 +189,7 @@ func (a *App) publishProfileGeneration(ctx context.Context, old string, m manife
 }
 
 func (a *App) checkProfileProcess(ctx context.Context, expected service.Status) error {
-	observed, err := a.verifiedStatus(ctx)
+	observed, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return err
 	}
@@ -261,7 +261,7 @@ func (a *App) trackedReload(ctx context.Context, expected service.Status, p *pen
 
 // If Mihomo lost a response, its handler can still be parsing the superseded
 // configuration outside its apply mutex. A subsequent successful PUT alone
-// cannot settle that race. Fence only that process using systemd try-restart,
+// cannot settle that race. Fence only that process using try-restart,
 // which is a no-op for an inactive unit. Completed requests roll back in place.
 func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw *[]byte, stopRequested bool) error {
 	status, err := a.profileServiceStatus(ctx)
@@ -277,7 +277,7 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 	}
 	if p.Reloading == nil || *p.Reloading != profileProcess(status) {
 		if p.TUNChange != nil {
-			c, networkErr := a.networkFor(m.ID, p.TUNChange.Operation)
+			c, networkErr := a.networkFor(m.ID, p.TUNChange.Operation, a.activeTUNIPv4Only(m))
 			if networkErr != nil {
 				return networkErr
 			}
@@ -285,12 +285,25 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 				if err := a.Service.Action(ctx, "stop"); err != nil {
 					return err
 				}
-				return c.Cleanup(ctx)
+				return c.Cleanup(ctx, "")
 			}
+			_, deployed, errRead := a.loadCurrent()
+			if errRead != nil {
+				return errRead
+			}
+			cfg, errRead := mihomo.ReadTUNConfig(deployed.raw)
+			if errRead != nil {
+				return errRead
+			}
+			if err := c.Lock(ctx, status.PID, status.Invocation, cfg); err != nil {
+				return err
+			}
+			defer c.Unlock()
 			if err := stageTUNNetwork(ctx, c, m.TUN); err != nil {
 				return err
 			}
-			err = a.applyTUNReady(ctx, c, m, status, p, raw)
+			err = a.applyTUNReady(ctx, c, m, status, p, raw, nil, deployed.raw)
+			c.Unlock()
 		} else if p.ModePatch {
 			err = a.restoreRunningMode(ctx, m, status, p, raw)
 		} else if p.ListenerPatch {
@@ -311,6 +324,11 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 	if err := a.Service.Action(ctx, "try-restart"); err != nil {
 		return err
 	}
+	// The builtin manager starts asynchronously. Wait only for a launch we
+	// requested, then verify identity again before trusting the new PID.
+	if err := a.waitForSupervisor(ctx); err != nil {
+		return err
+	}
 	after, err := a.profileServiceStatus(ctx)
 	if err != nil {
 		return err
@@ -324,7 +342,7 @@ func (a *App) restoreHotProfile(ctx context.Context, m manifest, p *pending, raw
 	if profileProcess(after) == profileProcess(status) {
 		return diag.New("diagnostic.profile.reloadProcessUnconfirmed", "could not confirm the old reload process exited; recovery remains pending")
 	}
-	if err := a.waitReady(ctx, m); err != nil {
+	if err := a.waitCoreReady(ctx, m); err != nil {
 		return err
 	}
 	if p.ModePatch {

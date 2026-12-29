@@ -30,9 +30,9 @@ func (f *lifecycleFixture) SetAutostart(_ context.Context, enabled bool) error {
 	f.autostart = &enabled
 	return f.err
 }
-func (f *lifecycleFixture) SetTerminalProxy(_ context.Context, enabled bool) error {
-	f.terminal = &enabled
-	return f.err
+func (f *lifecycleFixture) DisableTerminalProxy(context.Context) (bool, error) {
+	f.terminal = new(bool)
+	return f.status.Loaded, f.err
 }
 func (f *lifecycleFixture) EnsureTerminalProxy(context.Context) (shellproxy.Status, error) {
 	return f.status, f.err
@@ -81,17 +81,20 @@ func TestOnOnlyPrintsRequiredActivation(t *testing.T) {
 
 func TestOffOnlyStopsAfterSuccessfulDisableRequestAndExplicitFlag(t *testing.T) {
 	for _, tc := range []struct {
-		args   []string
-		err    error
-		active bool
-		action string
+		args     []string
+		err      error
+		active   bool
+		unloaded bool
+		action   string
 	}{
 		{args: []string{}},
 		{args: []string{"--stop"}, action: "stop"},
 		{args: []string{"--stop"}, action: "stop", active: true},
 		{args: []string{"--stop"}, err: errors.New("unverified shell")},
+		{args: []string{}, unloaded: true},
+		{args: []string{"--stop"}, unloaded: true, action: "stop"},
 	} {
-		f := &lifecycleFixture{err: tc.err, active: tc.active}
+		f := &lifecycleFixture{err: tc.err, active: tc.active, status: shellproxy.Status{Loaded: !tc.unloaded}}
 		cmd := offCommand(func() terminalBackend { return f })
 		cmd.SetArgs(tc.args)
 		var out, stderr bytes.Buffer
@@ -102,8 +105,11 @@ func TestOffOnlyStopsAfterSuccessfulDisableRequestAndExplicitFlag(t *testing.T) 
 			t.Fatalf("off %v: %+v, %v", tc.args, f, err)
 		}
 		wantWarning := ""
+		if tc.unloaded {
+			wantWarning = commandLocale(cmd).T("cli.terminal.notLoaded") + "\n"
+		}
 		if tc.active {
-			wantWarning = commandLocale(cmd).T("cli.terminal.stopping") + "\n"
+			wantWarning += commandLocale(cmd).T("cli.terminal.stopping") + "\n"
 		}
 		if f.probed != (tc.action == "stop") || out.Len() != 0 || stderr.String() != wantWarning {
 			t.Fatalf("off %v: stdout=%q stderr=%q", tc.args, out.String(), stderr.String())

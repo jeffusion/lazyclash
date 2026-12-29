@@ -54,9 +54,14 @@ def png(screen, path, font_path, cjk_path, size):
     # Terminals fall back to a symbol font for the one-cell information icon.
     # Menlo has no circled i; its CJK fallback contains the glyph at full width.
     info_font = cjk.font_variant(size=cell_w)
-    # A terminal can fall back to Apple Symbols for locate, paste and copy.
+    # The copy glyph is missing from common monospace fonts. Use the
+    # platform symbol fallback, including Debian's fonts-symbola layout.
     symbols_path = Path("/System/Library/Fonts/Apple Symbols.ttf")
-    symbols = ImageFont.truetype(str(symbols_path), cell_w + 2) if symbols_path.is_file() else None
+    symbol_size = cell_w + 2
+    if not symbols_path.is_file():
+        symbols_path = font_path.parent.parent / "ancient-scripts/Symbola_hint.ttf"
+        symbol_size = cell_w
+    symbols = ImageFont.truetype(str(symbols_path), symbol_size) if symbols_path.is_file() else None
     image = Image.new("RGB", (screen.columns * cell_w, screen.rows * cell_h), DEFAULT_STYLE[1])
     draw = ImageDraw.Draw(image)
     for y, row in enumerate(screen.cells):
@@ -64,7 +69,8 @@ def png(screen, path, font_path, cjk_path, size):
             if not text:
                 continue
             fg, bg, heavy, underline = screen.styles[y][x]
-            cells = 2 if unicodedata.east_asian_width(text[0]) in "WF" else 1
+            # The screen marks the second cell of each wide glyph.
+            cells = 2 if x + 1 < len(row) and row[x + 1] == "" else 1
             left, top = x * cell_w, y * cell_h
             draw.rectangle((left, top, left + cells * cell_w - 1, top + cell_h - 1), fill=bg)
             # Nerd Fonts uses both the BMP and supplementary private use areas.
@@ -76,10 +82,10 @@ def png(screen, path, font_path, cjk_path, size):
             if 0x2800 <= ord(text[0]) <= 0x28FF:
                 dots = ord(text[0]) - 0x2800
                 radius = max(1, cell_w // 10)
-                for bit, (column, row) in enumerate(((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))):
+                for bit, (column, dot_row) in enumerate(((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3))):
                     if dots & (1 << bit):
                         center_x = left + round(cell_w * (column + 1) / 3)
-                        center_y = top + round(cell_h * (row + 1) / 5)
+                        center_y = top + round(cell_h * (dot_row + 1) / 5)
                         draw.ellipse((center_x - radius, center_y - radius, center_x + radius, center_y + radius), fill=fg)
             elif text in "│─┌┐└┘├┤┬┴┼":
                 center_x, center_y = left + cell_w // 2, top + cell_h // 2

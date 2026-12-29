@@ -71,11 +71,18 @@ func TestTemporaryBashRequiresVerifiedListenerOrStoppedCore(t *testing.T) {
 		s.TerminalProxy.CanStartBash = true
 	}
 	v.Overview = true
+	s.TerminalProxy.External = true
+	check("dashboard.network.external", "dashboard.network.temporaryHelp", true, 17891)
+	s.TerminalProxy.CanStartBash = false
+	check("dashboard.network.external", "dashboard.network.manualHelp", false, 17891)
+	s.TerminalProxy.External, s.TerminalProxy.CanStartBash = false, true
 	v.StateUnavailable = true
 	check("dashboard.status.unknown", "", false, 17891)
 	v.StateUnavailable = false
-	s.Service.State = "reloading"
-	check("dashboard.status.unknown", "", false, 17891)
+	for _, state := range []string{"activating", "reloading", "deactivating"} {
+		s.Service.State = state
+		check("dashboard.status.unknown", "", false, 0)
+	}
 	s.Service.State = "active"
 	s.TerminalPortIssue = app.TerminalPortDisabled
 	check("dashboard.status.unavailable", "", false, 0)
@@ -89,6 +96,18 @@ func TestTemporaryBashRequiresVerifiedListenerOrStoppedCore(t *testing.T) {
 	check("dashboard.network.temporary", "dashboard.network.temporaryHelp", true, 0)
 	s.Installed = false
 	check("network.manualConfig.stopped", "", false, 0)
+}
+
+func TestUnrecognizedShellShowsManualSetupForAReadyListener(t *testing.T) {
+	v := State{Locale: i18n.New(i18n.Chinese)}
+	v.Snapshot.Installed, v.Snapshot.Service.Active, v.Snapshot.TerminalPort = true, true, 17891
+	v.Snapshot.TerminalProxy.State = "unsupported"
+	if got := v.ManualStatusKey(); got != "network.manualConfig.setup" {
+		t.Fatalf("unexpected manual status %s", got)
+	}
+	if c := v.TerminalStatus(); c.Label() != v.Locale.T("dashboard.network.manual") || c.Toggle.Enabled() {
+		t.Fatalf("unexpected status or toggle: %+v", c)
+	}
 }
 
 func TestTerminalDiagnosticKeepsPathsAndRejectsStaleDetails(t *testing.T) {
@@ -151,9 +170,9 @@ func TestDetailsRemainDistinctFromNetworkControl(t *testing.T) {
 	}
 	v.Snapshot.Installed = false
 	v.Snapshot.Capabilities.SystemProxy.Supported = true
-	v.Snapshot.SystemProxy = app.SystemProxyStatus{State: "conflict", CanDisable: true}
-	if !slices.Equal(v.Details(), rows[1:2]) || v.FirstDetail() != rows[1].ID || v.DesktopAction() != "system.release" {
-		t.Fatal("only the owned desktop may be released after uninstall")
+	v.Snapshot.SystemProxy = app.SystemProxyStatus{State: "off", Mode: "auto", CanDisable: true}
+	if !slices.Equal(v.Details(), rows[1:2]) || v.FirstDetail() != rows[1].ID || v.DesktopAction() != "system.disable" {
+		t.Fatal("the desktop can still be switched off after uninstall")
 	}
 }
 
@@ -264,4 +283,21 @@ func TestTerminalAvailabilityAndBypassKeepReleaseAvailable(t *testing.T) {
 	check("terminal.allBypassed")
 	s.TerminalProxy.State = "syncing"
 	check("dashboard.network.syncing")
+}
+
+func TestTUNPendingDirectionKeepsTheConfirmedPosition(t *testing.T) {
+	v := State{Locale: i18n.New(i18n.Chinese), Overview: true}
+	v.Snapshot.Installed = true
+	v.Snapshot.Capabilities.TUN.Supported = true
+	v.Snapshot.Service.Active = true
+	for _, key := range []string{"tun.enabling", "tun.disabling"} {
+		wasOn := key == "tun.disabling"
+		v.PendingOperation = key
+		v.Snapshot.TUN = !wasOn
+		v.Snapshot.TUNActual = &wasOn
+		c := v.TUNStatus()
+		if v.CanEditTUN() || !c.Toggle.Pending || c.Toggle.On != wasOn || c.Message != v.Locale.T(key) {
+			t.Errorf("incorrect %s status: %+v", key, c)
+		}
+	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/proxy"
-	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
@@ -163,7 +162,7 @@ func (m *Model) bypassDetails(d *modal.Document, scope proxy.BypassScope, value 
 	}
 	if scope == proxy.TerminalBypass && !matches {
 		key := "bypass.terminalTiming"
-		if shellproxy.ManualShell(m.snapshot.TerminalProxy.Shell) {
+		if m.snapshot.TerminalProxy.UsesManualSetup() {
 			key = "bypass.manualTiming"
 		}
 		if m.height >= network.BypassFullHeight {
@@ -272,7 +271,7 @@ func (m *Model) acceptBypass(msg networkMsg) {
 		return
 	} else if msg.snapshot.BypassRules != p.BypassOriginal {
 		p.RefreshError = m.tr("bypass.stale")
-	} else if desktop := msg.snapshot.SystemProxy; msg.err == nil && (!p.SystemBypassChanged || desktop.State != "error" && (desktop.State != "on" || desktop.BypassApplied())) {
+	} else if desktop := msg.snapshot.SystemProxy; msg.err == nil && (!p.SystemBypassChanged || desktop.State != "on" || desktop.BypassApplied()) {
 		p.Problem = ""
 		m.message = m.bypassStatus()
 		m.closeNetwork()

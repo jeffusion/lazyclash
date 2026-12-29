@@ -27,10 +27,14 @@ const (
 )
 
 type ButtonOptions struct {
+	Decorations          *Decorations
 	Kind                 ButtonKind
 	Surface              string
 	TextColor            string // Optional foreground for modal secondary, text and icon actions.
 	IconHoverColor       string // Override the accent for destructive or surface-specific icons.
+	SpinnerColor         string // A Bubbles activity frame in an icon-only button.
+	LeadingIcon          string // A known glyph followed by a space and a text label.
+	TrailingIcon         string // A known glyph after a text label and a space.
 	SecondaryHoverFill   string // Optional fill for secondary buttons on highlighted rows.
 	Focused, Hovered     bool
 	Disabled, Busy       bool
@@ -141,6 +145,13 @@ func Button(label string, o ButtonOptions) string {
 			foreground = theme.Disabled
 		}
 	}
+	if glyph := o.LeadingIcon; glyph != "" && !o.Dim && !o.Plain && strings.HasPrefix(label, glyph+" ") {
+		slot := glyph + " "
+		label = o.Decorations.Icon(glyph, slot, foreground) + label[len(slot):]
+	}
+	if o.TrailingIcon != "" && !o.Dim && !o.Plain {
+		label = o.Decorations.TrailingIcon(label, o.TrailingIcon, foreground)
+	}
 	padding := max(0, o.Width-ansi.StringWidth(label))
 	leftPadding := padding / 2
 	if o.AlignLeft {
@@ -172,11 +183,37 @@ func Button(label string, o ButtonOptions) string {
 		if o.Focused && !o.Disabled {
 			left, right = theme.Render(IconFocus, markerColor, background, o.Dim), " "
 		}
-		return theme.Render(left+style.Render(label)+right, foreground, background, o.Dim)
+		value := style.Render(label)
+		if !o.Dim && !o.Plain && o.Decorations != nil && o.Decorations.Icons != nil {
+			// Leave the left cell free for the keyboard focus marker.
+			if ansi.StringWidth(label) == 1 {
+				value, right = value+right, ""
+			}
+			value = o.iconFace(label, value, foreground)
+		}
+		return theme.Render(left+value+right, foreground, background, o.Dim)
 	}
 	if o.Busy {
 		markerColor = theme.Muted
 	}
 	gutter := theme.Render(o.FocusGutter(), markerColor, o.Surface, o.Dim)
-	return gutter + theme.Render(style.Render(left+label+right), foreground, background, o.Dim)
+	face := theme.Render(style.Render(left+label+right), foreground, background, o.Dim)
+	if o.Kind == ButtonIcon && !o.Dim && !o.Plain && !selected {
+		face = o.iconFace(label, face, foreground)
+	} else if o.Decorations != nil && !o.Dim && !o.Plain && background != o.Surface && (!flat || selected) {
+		parent := lipgloss.Color(o.Surface)
+		corners := ButtonFace{Left: parent, Right: parent, Fill: lipgloss.Color(background)}
+		if hovered && o.Kind != ButtonDanger && o.Kind != ButtonDangerConfirm {
+			corners.rounding = 1
+		}
+		face = o.Decorations.face(face, corners)
+	}
+	return gutter + face
+}
+
+func (o ButtonOptions) iconFace(label, slot, ink string) string {
+	if o.SpinnerColor != "" {
+		return o.Decorations.Spinner(slot, o.SpinnerColor)
+	}
+	return o.Decorations.Icon(strings.TrimSpace(label), slot, ink)
 }

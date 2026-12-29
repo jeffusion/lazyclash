@@ -83,12 +83,6 @@ func TestSnapshotDeadlineIdentifiesFailedPhase(t *testing.T) {
 		t.Run(phase.Error(), func(t *testing.T) {
 			a, svc := runningApp(t)
 			switch phase {
-			case snapshotInstance:
-				unlock, err := a.lockHome(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer unlock()
 			case snapshotService:
 				a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
 					<-ctx.Done()
@@ -102,6 +96,15 @@ func TestSnapshotDeadlineIdentifiesFailedPhase(t *testing.T) {
 				}
 			}
 			synctest.Test(t, func(t *testing.T) {
+				if phase == snapshotInstance {
+					// Create the lock's wait queue in the same bubble as
+					// Snapshot so its deadline advances while queued.
+					unlock, err := a.lockHome(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer unlock()
+				}
 				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 				defer cancel()
 				s, err := a.Snapshot(ctx)
@@ -130,4 +133,38 @@ func TestSnapshotDeadlinePreservesOtherFailures(t *testing.T) {
 			t.Fatalf("%v replaced with %v", err, got)
 		}
 	}
+}
+
+func TestSnapshotTracksLocalChecksOnly(t *testing.T) {
+	a, svc := runningApp(t)
+	checks := 0
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		checks++
+		if checks == 1 {
+			time.Sleep(2 * time.Second)
+		}
+		return svc.Inspect(ctx)
+	}}
+	a.HTTP = &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/version":
+			time.Sleep(4 * time.Second)
+			return proxyTestResponse(r, `{"version":"v1.19.33"}`), nil
+		case "/proxies":
+			return proxyTestResponse(r, `{"proxies":{"item":{"type":"Direct"}}}`), nil
+		case "/configs":
+			return proxyTestResponse(r, `{"mode":"rule","tun":{"enable":false}}`), nil
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return nil, nil
+		}
+	})}
+	synctest.Test(t, func(t *testing.T) {
+		for _, want := range []time.Duration{2 * time.Second, 0} {
+			s, err := a.Snapshot(t.Context())
+			if err != nil || s.LocalVerification != want {
+				t.Fatalf("local check duration %v, want %v, err %v", s.LocalVerification, want, err)
+			}
+		}
+	})
 }

@@ -92,10 +92,12 @@ func TestReviewRejectsForeignSocketsAndUDPConflicts(t *testing.T) {
 		t.Fatal("foreign socket candidate modified")
 	}
 	testutil.NoError(t, os.Remove(file))
-	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	// SOCKS probes TCP first. Reuse a port checked for both protocols
+	// so an unrelated TCP connection cannot mask the UDP conflict.
+	next.SOCKSPort, next.MixedPort = next.MixedPort, 0
+	udp, err := net.ListenPacket("udp4", fmt.Sprintf("127.0.0.1:%d", next.SOCKSPort))
 	testutil.NoError(t, err)
 	defer udp.Close()
-	next.SOCKSPort = udp.LocalAddr().(*net.UDPAddr).Port
 	if _, err := a.PrepareRuntimeSettings(t.Context(), next); err == nil || !strings.Contains(err.Error(), "udp") {
 		t.Fatal("SOCKS UDP conflict not identified", err)
 	}

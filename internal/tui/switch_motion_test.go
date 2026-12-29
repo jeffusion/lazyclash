@@ -43,7 +43,7 @@ func TestSwitchMotionFollowsReadback(t *testing.T) {
 	directionCleanup(t, &m)
 	m.page, m.settings.Tab, m.focus, m.width, m.height = "settings", settings.Network, id, 160, 45
 	m.noColor, m.colorProfile = false, colorprofile.TrueColor
-	m, _ = update(m, tea.EnvMsg{"LAZYCLASH_SWITCH_STYLE=capsule"})
+	m, _ = update(m, tea.EnvMsg{"TERM=xterm-kitty", "LAZYCLASH_SWITCH_STYLE=capsule"})
 	m, _ = update(m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 15, CellHeight: 30})
 	m.layout()
 	hit := findTarget(t, m, id)
@@ -133,7 +133,7 @@ func TestSwitchFrameIntervalFollowsGraphicsSupport(t *testing.T) {
 	if interval := m.switchFrameInterval(); interval != 18*time.Millisecond {
 		t.Fatalf("text capsule interval = %v", interval)
 	}
-	m.switchGraphics.caps = tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 15, CellHeight: 30}
+	m, _ = update(m, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 15, CellHeight: 30})
 	if interval := m.switchFrameInterval(); interval >= time.Second/60 || interval < time.Second/120 {
 		t.Fatalf("graphic capsule interval = %v", interval)
 	}
@@ -187,7 +187,7 @@ func TestSwitchMotionContinuesDuringAnotherSave(t *testing.T) {
 	m := ready(b)
 	directionCleanup(t, &m)
 	m.page, m.settings.Tab, m.focus, m.width, m.height = "settings", settings.Network, first, 160, 45
-	m.noColor, m.colorProfile, m.switchGlyphs = false, colorprofile.ANSI256, switchGlyphs{}
+	m.noColor, m.colorProfile, m.capabilities = false, colorprofile.ANSI256, textCapabilities(false)
 	m.animateSwitch(first, true)
 	m.layout()
 	m.syncSwitchMotion()
@@ -218,7 +218,7 @@ func TestSwitchMotionContinuesDuringAnotherSave(t *testing.T) {
 
 func TestSwitchMotionDraftReversesAndStopsOnClose(t *testing.T) {
 	m, b := coreEditorModel(t, network.DNSOverrideID, false)
-	m.noColor, m.colorProfile, m.switchGlyphs = false, colorprofile.ANSI256, switchGlyphs{}
+	m.noColor, m.colorProfile, m.capabilities = false, colorprofile.ANSI256, textCapabilities(false)
 	m, _ = update(m, special(tea.KeySpace))
 	if !m.network.Core.Enabled || m.switchMotion.due.IsZero() {
 		t.Fatal("draft did not start sliding immediately")

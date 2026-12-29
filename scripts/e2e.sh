@@ -222,12 +222,12 @@ report = json.loads(Path(sys.argv[1]).read_text())
 previous = Path(sys.argv[2])
 count = report["github"] + report["release_cdn"]
 before = int(previous.read_text()) if previous.exists() else 0
-assert report["rejected_api"] == 0, "product attempted the prohibited GitHub API"
+assert report["rejected_api"] == 0, "release trust metadata used the selected download proxy"
 assert report["upstream_failures"] == 0, "explicit environment upstream failed"
 assert report["other"] == 0, "download used an unexpected destination category"
 assert count > before, "remote phase did not traverse the selected environment route"
 previous.write_text(str(count))
-print("Download audit %s: official CONNECTs=%d; API attempts=0" % (sys.argv[3], count - before))
+print("Download audit %s: official CONNECTs=%d; proxied API requests=0" % (sys.argv[3], count - before))
 PY
 }
 python3 "$work/pty-smoke.py" --binary "$app" --home "$e2e_home" --service-name "$service_name" --mode empty --output "$work/pty-empty.txt"
@@ -547,13 +547,17 @@ PY
 python3 - "$work/lazyclash-fixture" "$e2e_home" "$service_name" "$fixture_port" <<'PY'
 from http.client import HTTPConnection
 import json, subprocess, sys, time
+# Includes both ownership checks and the handshake. The fixture exits as
+# soon as it sees three events, even with time left in this window.
+duration = 8
 command = [sys.argv[1], "--home", sys.argv[2], "--service-name", sys.argv[3],
-           "logs", "--lines", "3", "--duration", "4s"]
+           "logs", "--lines", "3", "--duration", f"{duration}s"]
 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 try:
-    for _ in range(12):
-        if process.poll() is not None:
-            break
+    # Ownership checks run before the subscription. Keep generating local
+    # traffic for the observation window, including slower VM startups.
+    deadline = time.monotonic() + duration + 1
+    while process.poll() is None and time.monotonic() < deadline:
         connection = HTTPConnection("127.0.0.1", 7897, timeout=5)
         try:
             connection.request("GET", "http://127.0.0.1:%s/log-event" % sys.argv[4])
@@ -566,7 +570,7 @@ try:
     output, error = process.communicate(timeout=10)
     assert process.returncode == 0, "live-log fixture observation failed"
     entries = json.loads(output)
-    assert 0 < len(entries) <= 3, "bounded live-log observation was empty or exceeded its limit"
+    assert isinstance(entries, list) and 0 < len(entries) <= 3, "bounded live-log observation was empty or exceeded its limit"
     assert any("[TCP]" in entry["message"] for entry in entries), "actual Mihomo traffic event was not captured"
     assert all(entry["time"] and entry["level"] and len(entry["message"].encode()) < 4200 for entry in entries)
     assert b"fixture-private-token" not in output, "subscription credential appeared in logs"

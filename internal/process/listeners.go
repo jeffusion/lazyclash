@@ -9,7 +9,7 @@ import (
 )
 
 // Listener describes a socket in the inspected process network namespace.
-// Owned reports whether the process holds its file descriptor.
+// Owned reports a matching descriptor (Listeners) or UID (AccountListeners).
 type Listener struct {
 	Network string
 	Address netip.AddrPort

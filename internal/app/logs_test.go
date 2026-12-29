@@ -26,6 +26,28 @@ func TestLogsUnavailableStatesDoNotOpenAPIOrChangeService(t *testing.T) {
 	})
 }
 
+func TestLogsRecheckBeforeHandshakeReportsNotReady(t *testing.T) {
+	a, svc := installedApp(t)
+	var pid atomic.Int32
+	pid.Store(101)
+	a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+		return service.Status{Active: true, State: "active", PID: int(pid.Load())}, ctx.Err()
+	}}
+	monitorFixture(t, a, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/version" {
+			t.Error("opened a log stream for a replaced process")
+			http.NotFound(w, r)
+			return
+		}
+		pid.Store(202)
+		fmt.Fprint(w, `{"version":"v1.19.33"}`)
+	})
+	err := a.StreamLogs(t.Context(), func(controller.LogEntry) { t.Error("unexpected log entry") })
+	if !errors.Is(err, ErrLogsNotReady) || !strings.Contains(err.Error(), "Core changed") {
+		t.Fatalf("expected a failed handshake for the replaced process, got %v", err)
+	}
+}
+
 func TestLogsAreReadOnlyAndParentCancellationClosesLiveConnection(t *testing.T) {
 	a, svc := runningApp(t)
 	before, err := installationTree(filepath.Join(a.Home, "installation"))

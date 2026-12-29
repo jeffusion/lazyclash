@@ -3,165 +3,175 @@ package tui
 import (
 	"net"
 	"strconv"
-	"strings"
 
-	"github.com/charmbracelet/x/ansi"
+	tea "charm.land/bubbletea/v2"
 
+	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/proxy"
+	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
-	"github.com/nelvko/lazyclash/internal/tui/theme"
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
-func (m *Model) activationCommand(d *modal.Document, command string) {
-	// Preserve spaces inside quoted paths, including at a soft line break.
-	for line := range strings.SplitSeq(ansi.Hardwrap(layout.Clean(command), d.Width, true), "\n") {
-		d.Lines = append(d.Lines, theme.Render(line, theme.Info, modalBackground, false))
+func (m *Model) saveTerminalDefault() tea.Cmd {
+	p := &m.network
+	if !p.Terminal.Changed() || !m.navigationOptions().networkView().HasAutomaticTerminal() {
+		return nil
 	}
-	m.appendInlineCopy(d, "terminal.copyActivation")
+	ctx := m.newJob("terminal-default")
+	id, backend, draft := m.id, m.backend, p.Terminal
+	p.BeginApply()
+	m.message = m.tr("network.terminalConfig.saving")
+	return tea.Batch(func() tea.Msg {
+		err := backend.SaveTerminalDefault(ctx, draft.OriginalDefault, draft.DefaultEnabled)
+		return networkMsg{id: id, kind: "terminal-default", terminalDefault: draft.DefaultEnabled, err: err}
+	}, m.spinner.Tick)
 }
 
-func (m *Model) appendInlineCopy(d *modal.Document, id string) {
-	button := m.networkEditor().CopyButton(id, true)
-	face := button.Lines[0]
-	x := ansi.StringWidth(d.Lines[len(d.Lines)-1])
-	if x+ansi.StringWidth(face) > d.Width {
-		d.Blank()
-		x = 0
+func (m *Model) terminalEnvironment() network.TerminalEnvironment {
+	var port int
+	if m.snapshotReady && !m.snapshotStale {
+		port = networkview.ManualPort(m.snapshot)
 	}
-	y := len(d.Lines) - 1
-	d.Lines[y] += face
-	for _, hit := range button.Targets {
-		hit.X, hit.Y = x, y
-		d.Targets = append(d.Targets, hit)
+	p := &m.network
+	if p.Parent != nil {
+		p = p.Parent // The account picker suspends the terminal editor.
 	}
+	return network.TerminalEnvironment{Port: port, Shell: m.snapshot.TerminalProxy.Shell, Format: p.Terminal.CopyFormat,
+		AuthRequired: m.snapshot.TerminalAuthRequired}
 }
 
-// Reuse the proxy editor, but only stage its mixed port. The terminal
-// dialog owns the baseline and the single preflight/apply transaction.
-func (m *Model) openTerminalPorts() {
-	if !m.network.Open || m.network.Kind != "terminal" || m.network.Step != "edit" ||
-		m.quitting || !m.snapshot.Installed || !m.navigationOptions().networkView().CanConfigure() {
+func (m *Model) canChooseTerminalFormat() bool {
+	p := &m.network
+	return p.Open && p.Kind == "terminal" && p.Step == "edit" && !m.busy && !m.quitting && m.terminalEnvironment().CanChooseFormat()
+}
+
+func (m *Model) applyTerminalFormat(result widget.MenuResult) {
+	if !result.Closed || !m.canChooseTerminalFormat() {
 		return
 	}
-	parent := m.network
-	parent.Focus, parent.Reveal = "terminal.ports", true
-	p := network.New()
-	p.Open, p.Kind, p.Step, p.Reveal = true, "proxy", "edit", true
-	p.Parent, p.Current = &parent, parent.TerminalProposal()
-	m.network = p
-	m.networkEditor().InitAccess()
-}
-
-func (m *Model) terminalPortLabel(port int) string {
-	if port == 0 {
-		return m.tr("access.disabled")
-	}
-	return strconv.Itoa(port)
-}
-
-func (m *Model) terminalPortChange(d *modal.Document) {
+	m.hover = ""
 	p := &m.network
-	if p.Current.MixedPort != p.Terminal.MixedPort {
-		d.Value(m.tr("access.mixed"), m.tr("ports.portChange", m.terminalPortLabel(p.Current.MixedPort), m.terminalPortLabel(p.Terminal.MixedPort)))
+	p.Focus, p.Reveal = network.TerminalFormatID, true
+	if !shellproxy.SupportsEnvironmentCommand(result.Action, false) {
+		return
+	}
+	p.Terminal.CopyFormat = result.Action
+	env := m.terminalEnvironment()
+	if env.CanApply() {
+		p.Focus = "terminal.copyApply"
+	} else if shellproxy.ManualShell(env.Shell) && env.Port == 0 {
+		p.Focus = "terminal.copyClose"
 	}
 }
 
-func (m *Model) terminalReview(d *modal.Document) {
-	t := &m.network.Terminal
-	m.terminalPortChange(d)
-	if t.OriginalDefault != t.DefaultEnabled {
-		d.Value(m.tr("network.terminalConfig.default"), m.terminalDefaultLabel(t.DefaultEnabled))
-	}
-}
-
-func (m *Model) terminalEndpoint(d *modal.Document) {
-	// Never present a configured or staged listener as a live address.
-	port := m.manualProxy().Port
-	view := m.navigationOptions().networkView()
-	if !view.HasAutomaticTerminal() {
-		if port > 0 {
-			d.Blank()
-		}
-		m.manualAddressControls(d)
-		m.manualViewControls(d)
-	} else if port > 0 {
-		d.Value(m.tr("ports.proxy_address"), net.JoinHostPort(proxy.Host, strconv.Itoa(port)))
-	} else if !networkview.TerminalAuthMismatch(m.snapshot) {
-		d.Value(m.tr("ports.proxy_address"), m.tr(view.ManualStatusKey()))
-	}
-	if saved := m.network.Current.MixedPort; saved != m.network.Terminal.MixedPort {
-		m.terminalPortChange(d)
-	} else if port == 0 || saved != port {
-		d.Value(m.tr("network.terminalConfig.savedPort"), m.terminalPortLabel(saved))
-	}
-	if m.snapshot.Installed && view.CanConfigure() {
-		d.Blank()
-		m.modalRows().Choice(d, "terminal.ports", m.tr("settings.proxyPorts"), m.network.Focus, "", " "+m.icons().Slot(widget.IconDetail))
-	}
-}
-
-func (m *Model) terminalConfigFields(d *modal.Document) {
-	status := m.snapshot.TerminalProxy
-	if status.Shell != "" {
-		d.Value(m.tr("network.terminalConfig.shell"), status.Shell)
-	}
-	view := m.navigationOptions().networkView()
-	issue := view.TerminalIssue()
-	state := status.State
-	if state == "" {
-		state = "unsupported"
-	}
+func (m *Model) terminalInitialFocus() string {
+	env := m.terminalEnvironment()
 	switch {
-	case view.StateUnavailable:
-		d.Value(m.tr("network.terminalConfig.state"), m.tr("dashboard.status.unknown"))
-	case networkview.TerminalAuthMismatch(m.snapshot):
-		d.Value(m.tr("network.terminalConfig.state"), m.tr("dashboard.network.error"))
-		d.Line(theme.Render(m.tr("network.terminalConfig.authMismatch"), theme.Error, modalBackground, false))
-		d.Line(m.tr("network.terminalConfig.checkConfig"))
-	case issue.Reason != "":
-		d.Value(m.tr("network.terminalConfig.state"), m.tr(issue.Reason))
-		if issue.Help != "" {
-			d.Line(m.tr(issue.Help))
-		}
-	case state == "unsupported":
-		d.Value(m.tr("network.terminalConfig.state"), m.tr(view.ManualStatusKey()))
-		if m.snapshot.TerminalCanOpenBash() {
-			d.Hint(m.tr("dashboard.network.temporaryHelp"))
-		} else {
-			d.Hint(m.tr("network.manualConfig.direct"))
-		}
-	case status.RevisionOnly:
-		label := m.terminalDefaultLabel(status.Desired)
-		d.Value(m.tr("network.terminalConfig.state"), m.tr("terminal.state.unchanged", label))
+	case networkview.IntegrationCommand(m.snapshot.TerminalProxy) != "":
+		return "terminal.copyActivation"
+	case m.canUpdateTerminalIntegration():
+		return "terminal.updateIntegration"
+	case env.CanApply():
+		return "terminal.copyApply"
+	case env.Port > 0 && env.AuthRequired:
+		return "terminal.copyCredentialHTTP"
+	case env.Port > 0:
+		return "terminal.copyHTTP"
+	case m.navigationOptions().networkView().HasAutomaticTerminal():
+		return "terminal.default"
+	case shellproxy.ManualShell(env.Shell):
+		return "terminal.copyClose"
 	default:
-		d.Value(m.tr("network.terminalConfig.state"), m.tr("terminal.state."+state))
+		return "ports.cancel"
 	}
-	if m.snapshot.TerminalAuthRequired && m.snapshot.RuntimeSettings.ProxyUserCount > 0 && state != "unsupported" {
-		d.Line(m.tr("network.terminalConfig.authHelp"))
+}
+
+func (m *Model) terminalDocument(d *modal.Document) []modal.Action {
+	p := &m.network
+	if p.Step == "applying" {
+		d.Working(m.spinner.View(), m.tr("network.terminalConfig.saving"))
+		return []modal.Action{{ID: "ports.cancel", Label: m.tr("ports.cancel")}}
+	}
+	view := m.navigationOptions().networkView()
+	env := m.terminalEnvironment()
+	automatic := view.HasAutomaticTerminal()
+	d.Disabled = func(id string) bool { return id == "ports.save" && !p.Terminal.Changed() }
+	name := network.ShellName(env.Shell)
+	if name == "" {
+		name = m.tr("dashboard.status.unknown")
+	}
+	d.Value(m.tr("network.terminalConfig.shell"), name)
+	state, help := m.terminalState(view)
+	d.Value(m.tr("network.terminalConfig.state"), state)
+	address := m.tr("dashboard.status.unavailable")
+	if env.Port > 0 {
+		address = net.JoinHostPort(proxy.Host, strconv.Itoa(env.Port))
+	}
+	d.Value(m.tr("network.manualConfig.address"), address)
+	if help != "" {
+		d.Hint(help)
 	}
 	if detail := view.TerminalDiagnostic(); detail != "" {
 		d.Line(layout.Clean(detail))
 	}
-	if command := networkview.IntegrationCommand(status); command != "" {
-		d.Blank()
-		m.activationCommand(d, command)
-		if status.State == "off" {
+	d.Blank()
+	if networkview.IntegrationCommand(m.snapshot.TerminalProxy) != "" {
+		d.Control("terminal.copyActivation", m.tr("terminal.activationCopy"), p.Focus, widget.ButtonModalSecondary)
+		if m.snapshot.TerminalProxy.State == "off" {
 			d.Hint(m.tr("terminal.loadOnly"))
 		} else {
 			d.Hint(m.tr("terminal.activation"))
 		}
 		d.Blank()
 	}
-	p := &m.network
 	if m.canUpdateTerminalIntegration() {
 		d.Control("terminal.updateIntegration", m.tr("dashboard.network.updateIntegration"), p.Focus, widget.ButtonModalSecondary)
+		d.Blank()
 	}
-	m.terminalEndpoint(d)
+	m.networkEditor().TerminalCommands(d, env, m.menu.SelectOpen(network.TerminalFormatID))
+	if !automatic {
+		return []modal.Action{{ID: "ports.cancel", Label: m.tr("profiles.close")}}
+	}
 	d.Blank()
 	m.networkEditor().ControlSwitch(d, "terminal.default", m.tr("network.terminalConfig.default"), p.Terminal.DefaultEnabled)
-	d.Hint(m.tr("network.terminalConfig.defaultHelp"))
+	return []modal.Action{{ID: "ports.cancel", Label: m.tr("ports.cancel")}, {ID: "ports.save", Label: m.tr("profile_settings.save")}}
+}
+
+func (m *Model) terminalState(view networkview.State) (state, help string) {
+	status := m.snapshot.TerminalProxy
+	issue := view.TerminalIssue()
+	switch {
+	case view.StateUnavailable:
+		return m.tr("dashboard.status.unknown"), ""
+	case networkview.TerminalAuthMismatch(m.snapshot):
+		return m.tr("network.terminalConfig.authMismatch"), m.tr("network.terminalConfig.checkConfig")
+	case issue.Reason != "":
+		if issue.Help != "" {
+			help = m.tr(issue.Help)
+		}
+		return m.tr(issue.Reason), help
+	case status.ShowExternal():
+		state = m.tr("terminal.state.external")
+	case !view.HasAutomaticTerminal():
+		state = m.tr(view.ManualStatusKey())
+	case status.RevisionOnly:
+		state = m.tr("terminal.state.unchanged", m.terminalDefaultLabel(status.Desired))
+	default:
+		state = m.tr("terminal.state." + status.State)
+	}
+	switch {
+	case m.snapshot.TerminalCanOpenBash():
+		help = m.tr("dashboard.network.temporaryHelp")
+	case !view.HasAutomaticTerminal() && !shellproxy.ManualShell(status.Shell):
+		help = m.tr("network.manualConfig.direct")
+	case m.snapshot.TerminalListenerIssue() == app.TerminalCoreStopped && (view.HasAutomaticTerminal() || status.ShowExternal()):
+		help = m.tr("network.manualConfig.stopped")
+	case status.Managed && m.snapshot.TerminalAuthRequired:
+		help = m.tr("network.terminalConfig.authHelp")
+	}
+	return state, help
 }

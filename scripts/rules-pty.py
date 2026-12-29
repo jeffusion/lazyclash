@@ -346,7 +346,8 @@ def exercise(preview, binary, output, language, profile, args):
 
         # A long rule expands its full payload without enabled/hit diagnostics.
         search(terminal, "long-")
-        assert words["navigation.rules.expand"] in terminal.screen.text().splitlines()[-1], "truncated long rule did not advertise full content"
+        wait_until(terminal, lambda: words["navigation.rules.expand"] in terminal.screen.text().splitlines()[-1],
+                   "truncated long rule did not advertise full content")
         terminal.key(b"\r")
         terminal.wait("example.invalid")
         terminal.wait(words["rules.disabled_suffix"])

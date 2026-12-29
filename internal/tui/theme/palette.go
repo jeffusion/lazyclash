@@ -120,6 +120,7 @@ var interfaceSwatches = func() map[color.RGBA]themeSwatches {
 	add(ButtonDangerHoverBackground, 238, 0, "#ecd9da", 224, 7)
 	add(ProxyNodeSelectedBackground, 24, 4, MistSelection, 189, 7)
 	add(ProxyCurrentMember, 251, 15, "#465766", 239, 0)
+	add(ProxyReferenceArrow, 244, 8, ProxyReferenceArrow, 244, 8)
 	add(ProxyNodeEmphasizedBlue, 153, 14, MistBlue, 24, 4)
 	add(ProxyNodeEmphasizedMeta, 188, 7, MistMuted, 240, 0)
 	add(ProxyNodeEmphasizedFast, 157, 10, MistGreen, 22, 0)

@@ -25,12 +25,12 @@ func (m *Model) proxyFrameFor(o dashboardOptions) *proxies.Frame {
 		selector = m.menu.Anchor().ID
 	}
 	return &proxies.Frame{
-		Icons: m.icons(),
+		Icons: m.icons(), ScaledText: m.capabilities.ScaledText(),
 		Model: &m.proxies, Context: m.ctx, Snapshot: m.snapshot, Locale: m.locale,
 		DelayBackend: backend, CoreState: state, CoreEmpty: empty, CoreIdle: m.coreListIdle(), HasCoreEmpty: hasEmpty,
 		Page: m.page, PointerFocus: m.pagePointer, Focus: m.focus, Hover: m.hover, Scroll: m.scroll, Visible: m.targets,
 		Width: m.width, Height: m.height, WideWidth: frame.SidebarMinWidth, BodyWidth: g.Width, BodyTop: g.Y, BodyHeight: g.Height,
-		Shape: m.controlShape(), Theme: m.effectiveTheme(), Dim: m.dashboardDimmed(), Plain: m.lowColor(), Monochrome: m.monochrome(),
+		Shape: m.controlShape(), Theme: m.effectiveTheme(), Dim: m.dimPageControls(), Plain: m.lowColor(), Monochrome: m.monochrome(),
 		Spinner: m.probeSpinner.View(), OpenSelect: selector,
 		SnapshotReady: m.snapshotReady, SnapshotStale: m.listsStale(), Busy: m.busy, Quitting: m.quitting,
 		SidebarOpen: m.sidebarOpen, MenuOpen: m.menu.IsOpen(),
@@ -156,8 +156,30 @@ func (m *Model) updateProxyWheel(event tea.MouseWheelMsg) bool {
 	m.mouse(event)
 	g := m.viewport()
 	m.scroll = min(m.scroll, max(0, m.total-g.Height))
-	if m.scroll != scroll || m.hover != hover || m.sidebar.viewport.YOffset() != sidebarOffset || m.tooltip.open != openTip {
-		m.renderLayout()
+	if m.wheelFrame == nil && (m.scroll != scroll || m.hover != hover || m.sidebar.viewport.YOffset() != sidebarOffset || m.tooltip.open != openTip) {
+		m.renderWheel()
 	}
 	return true
+}
+
+// Wheel reports include the stationary pointer. Re-evaluate it at the new
+// scroll offset without moving keyboard focus or opening a tooltip.
+func (m *Model) scrollProxies(point tea.Mouse, delta int) {
+	g := m.viewport()
+	next := min(max(0, m.scroll+delta), max(0, m.total-g.Height))
+	if next == m.scroll {
+		return
+	}
+	m.dismissScrollNotice()
+	if m.proxyScroll == nil && m.trackProxyScroll() {
+		m.proxyScroll = &proxyScrollViews{initial: m.proxyClickLayout()}
+	}
+	m.scroll = next
+	if point.X >= g.X && point.X < g.X+g.Width && point.Y >= g.Y && point.Y < g.Y+g.Height {
+		frame := m.proxyFrame()
+		if m.wheelFrame != nil {
+			frame.WheelGrid = &m.wheelFrame.grid
+		}
+		m.hover = frame.HoverAt(point.X-g.X, point.Y-g.Y)
+	}
 }

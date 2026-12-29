@@ -8,24 +8,49 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
-	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/service"
 )
+
+// SaveRuntimeSettingsEdit checks an explicit listener edit and, when there are
+// no warnings, consumes the validated candidate under the same instance lock.
+// A nil result means no write was attempted. A changed plan returned without
+// a result or error needs review and the usual ApplyRuntimeSettings recheck.
+func (a *App) SaveRuntimeSettingsEdit(ctx context.Context, original, proposed RuntimeSettings) (RuntimeSettingsPlan, *RuntimeSettingsResult, error) {
+	var plan RuntimeSettingsPlan
+	var result *RuntimeSettingsResult
+	err := a.locked(ctx, func() error {
+		var checked *checkedRuntimeSettings
+		var err error
+		plan, checked, err = a.prepareRuntimeSettingsLocked(ctx, &original, proposed, nil)
+		if err != nil {
+			return err
+		}
+		defer checked.geo.Close()
+		if !plan.Changed || len(plan.Warnings()) != 0 {
+			return nil
+		}
+		// The core validation can take seconds. Preserve the installation
+		// and credential checks that would follow a separate review.
+		current, target, err := a.load()
+		if err != nil {
+			return err
+		}
+		if target != checked.target || current.ID != checked.before.ID || current.BinarySHA != checked.before.BinarySHA {
+			return diag.New("diagnostic.settings.reviewChanged", "installation or service changed since review; review the port settings again")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result = new(RuntimeSettingsResult)
+		return a.applyCheckedRuntimeSettingsLocked(ctx, plan, checked, result)
+	})
+	return plan, result, err
+}
 
 // ApplyRuntimeSettings accepts only a reviewed, unchanged plan. The persistent
 // generation pointer and manifest move together; the existing apply journal
 // restores the previous ports and prior running state after errors or crashes.
 func (a *App) ApplyRuntimeSettings(ctx context.Context, plan RuntimeSettingsPlan) (RuntimeSettingsResult, error) {
-	return a.ApplyTerminalSettings(ctx, plan, TerminalPreferences{}, TerminalPreferences{})
-}
-
-type TerminalPreferences struct {
-	DefaultEnabled bool
-}
-
-// ApplyTerminalSettings commits edited terminal preferences and the reviewed
-// mixed port together. Untouched fields retain the last writer's values.
-func (a *App) ApplyTerminalSettings(ctx context.Context, plan RuntimeSettingsPlan, original, next TerminalPreferences) (RuntimeSettingsResult, error) {
 	var result RuntimeSettingsResult
 	err := a.locked(ctx, func() error {
 		if plan.Current.NewSecret != "" || plan.Proposed.NewSecret != "" || plan.seal == "" || plan.seal != runtimeSettingsSeal(plan) {
@@ -41,37 +66,16 @@ func (a *App) ApplyTerminalSettings(ctx context.Context, plan RuntimeSettingsPla
 		if fresh.guard != plan.guard || fresh.RestartRequired && !plan.RestartRequired {
 			return diag.New("diagnostic.settings.reviewChanged", "installation or service changed since review; review the port settings again")
 		}
-		if original != next {
-			saved, _, err := prefs.Read(a.SettingsDir)
-			if err != nil {
-				return err
-			}
-			if original.DefaultEnabled != next.DefaultEnabled && saved.TerminalDefault != original.DefaultEnabled {
-				return diag.New("network.terminalConfig.defaultChanged", "The new-terminal preference changed while editing. Reopen these settings.")
-			}
-			if !original.DefaultEnabled && next.DefaultEnabled {
-				if err := prepareTerminalIntegration(ctx); err != nil {
-					return err
-				}
-			}
-		}
-		return a.applyCheckedRuntimeSettingsLocked(ctx, fresh, checked, original, next, &result)
+		return a.applyCheckedRuntimeSettingsLocked(ctx, fresh, checked, &result)
 	})
 	return result, err
 }
 
-func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh RuntimeSettingsPlan, checked *checkedRuntimeSettings, originalPrefs, nextPrefs TerminalPreferences, result *RuntimeSettingsResult) error {
+func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh RuntimeSettingsPlan, checked *checkedRuntimeSettings, result *RuntimeSettingsResult) error {
 	active := fresh.Proposed.activeListeners()
 	controllerAddress := active.HTTPControllerAddress()
-	var enabled *bool
-	if originalPrefs != nextPrefs {
-		enabled = &nextPrefs.DefaultEnabled
-	}
 	if !fresh.Changed {
-		if err := a.saveTerminalDefaultLocked(ctx, enabled); err != nil {
-			return err
-		}
-		*result = RuntimeSettingsResult{Settings: fresh.Current, Controller: controllerAddress, Changed: originalPrefs != nextPrefs}
+		*result = RuntimeSettingsResult{Settings: fresh.Current, Controller: controllerAddress}
 		return nil
 	}
 	m := checked.before
@@ -96,23 +100,27 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	defer tx.discard()
 	// Validation may be slow; inspect again immediately before authorizing
 	// any live change. A different running process needs a new user review.
-	status, err := a.Service.Inspect(ctx)
+	status, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return err
 	}
 	if a.settingsIdentity(tx.Old, tx.OldGuard, m.BinarySHA, status) != fresh.guard {
 		return diag.New("diagnostic.settings.checkChanged", "service changed while checking the settings; review them again")
 	}
-	if err := a.verifyService(ctx); err != nil {
-		return err
+	if !fresh.RestartRequired {
+		// A port can be claimed while the candidate is being validated,
+		// even if the instance is stopped. Restarts probe after stopping.
+		if err := a.checkRuntimeListeners(ctx, checked.before, fresh.Proposed, status); err != nil {
+			return err
+		}
 	}
 	// A saved address edited while paused changes only the manifest.
 	// No live patch or recovery restart is needed for that generation switch.
 	hot := fresh.Active && !fresh.RestartRequired && (fresh.accountsChanged || fresh.Current.activeListeners() != active)
 	tx.Active, tx.HotReload, tx.Geo = hot || fresh.RestartRequired, hot, change
 	tx.ListenerPatch = hot && !fresh.accountsChanged
-	if enabled != nil {
-		tx.PreviousTerminalDefault = &originalPrefs.DefaultEnabled
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := tx.begin(); err != nil {
 		return err
@@ -142,15 +150,12 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 		}
 	}
 	if fresh.RestartRequired {
-		stopped, err := a.Service.Inspect(ctx)
+		stopped, err := a.serviceProcess(ctx)
 		if err != nil || stopped.Active {
 			return rollback(errors.Join(diag.New("diagnostic.settings.stopRequired", "managed service did not stop before changing ports"), err))
 		}
 		// Once our old sockets are gone, repeat the preflight without exemptions.
-		if err := a.checkListenerFiles(ctx, fresh.Proposed); err != nil {
-			return rollback(err)
-		}
-		if err := checkRuntimePorts(ctx, manifest{}, fresh.Proposed, service.Status{}); err != nil {
+		if err := a.checkRuntimeListeners(ctx, manifest{}, fresh.Proposed, service.Status{}); err != nil {
 			return rollback(err)
 		}
 	}
@@ -187,23 +192,30 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	if err := ctx.Err(); err != nil {
 		return rollback(err)
 	}
-	if err := a.saveTerminalDefaultLocked(ctx, enabled); err != nil {
-		return rollback(err)
-	}
 	if err := tx.finish(rollback); err != nil {
 		return err
 	}
-	a.retainGenerations(tx.Old, tx.files)
+	// Retiring old generations can scan profile assets. Keep it under the
+	// instance lock, after publishing the live endpoints, even on errors.
+	defer a.retainGenerations(tx.Old, tx.files)
 	*result = RuntimeSettingsResult{Settings: fresh.Proposed, Controller: controllerAddress, Restarted: fresh.RestartRequired, HotApplied: hot, Changed: true}
 	port := result.Settings.LoopbackMixedPort()
 	var desktopErr error
 	if !fresh.Active || port == 0 {
 		desktopErr = a.reconcileManagedDesktop(ctx, 0)
 	} else {
-		desktopErr = a.syncRunningDesktopLocked(ctx)
+		listener := a.systemListener
+		if tx.ListenerPatch {
+			listener = func(ctx context.Context) (int, error) {
+				return tx.patchedSystemListener(ctx, m, checked.binary, status)
+			}
+		}
+		desktopErr = a.syncRunningDesktopLocked(ctx, listener)
 	}
-	if !fresh.Active {
-		port = 0
+	if !fresh.Active && port != 0 {
+		// Saving unrelated settings while stopped cannot confirm a new
+		// endpoint. Keep the current session until the next live observation.
+		return desktopErr
 	}
 	endpoint, err := a.configuredTerminalEndpointLocked(ctx, port, m.proxyUsers)
 	if errors.Is(err, errTerminalAuthRequired) {
@@ -264,7 +276,7 @@ func (a *App) patchSettingsReady(ctx context.Context, from, to manifest, status 
 	if err := a.confirmSettings(ctx, from, to, status); err != nil {
 		return err
 	}
-	if err := a.waitReady(ctx, to); err != nil {
+	if err := a.waitReadyFrom(ctx, to, status); err != nil {
 		return err
 	}
 	return a.checkProfileProcess(ctx, status)

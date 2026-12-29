@@ -53,23 +53,27 @@ func Print(out io.Writer, locale i18n.Localizer) error {
 func Run(ctx context.Context, in io.Reader, out io.Writer, locale i18n.Localizer, preference string) error {
 	env := theme.ColorEnvironment(os.Environ())
 	model := New(locale, preference, colorprofile.Env(env), env.Getenv("NO_COLOR") != "")
-	_, err := terminal.NewProgram(model, out, tea.WithInput(in),
+	_, err := terminal.NewProgramWithInput(model, in, out,
 		tea.WithEnvironment(env), tea.WithContext(ctx), tea.WithoutSignalHandler()).Run()
 	return err
 }
 
 type Model struct {
-	locale                          i18n.Localizer
-	profile                         colorprofile.Profile
-	noColor, auto, blurred, pending bool
-	width, height                   int
-	scene                           sleepcat.Options
-	focus                           string
-	screen                          string
-	targets                         []layout.Region
-	controls                        []control
-	updateStatus                    string
-	CheckRequested                  bool
+	locale                                   i18n.Localizer
+	profile                                  colorprofile.Profile
+	noColor, auto, blurred, pending, covered bool
+	width, height                            int
+	scene                                    sleepcat.Options
+	capabilities                             terminal.Capabilities
+	illustration                             sleepcat.Illustration
+	animation                                terminal.Animation
+	halfStep                                 bool
+	focus, hover                             string
+	screen                                   string
+	targets                                  []layout.Region
+	controls                                 []control
+	updateStatus                             string
+	CheckRequested                           bool
 }
 
 // Tick belongs to a single visit. A late tick from the previous page must
@@ -84,6 +88,12 @@ func New(locale i18n.Localizer, preference string, profile colorprofile.Profile,
 	}
 }
 
+// UseTerminal shares the host's probe, including late protocol and font changes.
+func (m *Model) UseTerminal(c terminal.Capabilities) {
+	m.capabilities = c
+	m.render()
+}
+
 // EnableUpdates adds the dashboard action. Standalone "lazyclash about" stays offline.
 func (m *Model) EnableUpdates() {
 	m.controls = append(slices.Clone(sceneControls), control{updateID, shortcuts.CheckUpdate})
@@ -92,6 +102,13 @@ func (m *Model) EnableUpdates() {
 func (m *Model) SetUpdateStatus(status string) {
 	m.updateStatus = status
 	m.render()
+}
+
+// SetReleaseNotes freezes the backdrop while the host owns the screen.
+// Focus and cover are independent: dismissing while blurred must stay idle.
+func (m *Model) SetReleaseNotes(open bool, status string) tea.Cmd {
+	m.covered, m.updateStatus = open, status
+	return m.refresh()
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -115,6 +132,11 @@ func (m *Model) Handle(msg tea.Msg) (closed bool, cmd tea.Cmd) {
 	m.CheckRequested = false
 	action := ""
 	switch v := msg.(type) {
+	case tea.EnvMsg:
+		probe := m.capabilities.Probe(v, terminal.ImagesOnly, m.noColor)
+		return false, tea.Batch(probe, m.refresh())
+	case tea.ImageSupportMsg, tea.ModeReportMsg:
+		m.capabilities.Update(v)
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
 	case tea.ColorProfileMsg:
@@ -134,7 +156,7 @@ func (m *Model) Handle(msg tea.Msg) (closed bool, cmd tea.Cmd) {
 			return false, nil
 		}
 		m.pending = false
-		if m.blurred {
+		if m.blurred || m.covered || m.capabilities.ReducedMotion() && m.scene.Pet == 0 {
 			return false, nil
 		}
 		m.advance()
@@ -160,6 +182,18 @@ func (m *Model) Handle(msg tea.Msg) (closed bool, cmd tea.Cmd) {
 				return false, nil
 			}
 		}
+	case tea.MouseMotionMsg:
+		hover := ""
+		for _, hit := range m.targets {
+			if hit.H == 1 && hit.Contains(v.X, v.Y) {
+				hover = hit.ID
+				break
+			}
+		}
+		if m.hover == hover {
+			return false, nil
+		}
+		m.hover = hover
 	case tea.MouseClickMsg:
 		if v.Button != tea.MouseLeft {
 			return false, nil
@@ -190,20 +224,52 @@ func (m *Model) Handle(msg tea.Msg) (closed bool, cmd tea.Cmd) {
 	case petID:
 		m.scene.Pet = 1
 	}
+	return false, m.refresh()
+}
+
+func (m *Model) refresh() tea.Cmd {
+	start := time.Now()
 	m.render()
-	// Monochrome and tiny terminals stay idle between gestures. A pending
-	// timer is allowed to expire on blur, without queuing a replacement.
-	if !m.pending && !m.blurred && (m.pixels() || m.scene.Pet > 0) {
-		m.pending = true
-		cmd = tea.Tick(frameInterval, func(time.Time) tea.Msg { return Tick{m} })
+	// An in-flight tick expires normally without queuing a replacement.
+	if m.pending || m.blurred || m.covered || (!m.pixels() || m.capabilities.ReducedMotion()) && m.scene.Pet == 0 {
+		return nil
 	}
-	return false, cmd
+	m.pending = true
+	interval := frameInterval
+	if m.animation.Active() {
+		switch {
+		case m.fastPet():
+			interval /= 2
+		case m.slowIdle():
+			interval *= 2
+		}
+		interval = max(time.Millisecond, interval-time.Since(start))
+	}
+	return tea.Tick(interval, func(time.Time) tea.Msg { return Tick{m} })
+}
+
+// Count idle time in eighths of a second even on larger or remote
+// displays. Keep gesture durations independent of the ambient frame rate.
+func (m *Model) slowIdle() bool {
+	return m.animation.Active() && (m.illustration.Large() || m.capabilities.Remote()) && m.scene.Pet == 0 && m.scene.Transition == 0
+}
+
+func (m *Model) fastPet() bool {
+	return m.animation.Active() && !m.illustration.Large() && !m.capabilities.Remote() && m.scene.Pet != 0
 }
 
 func (m *Model) advance() {
 	o := &m.scene
+	if m.fastPet() && !m.halfStep {
+		m.halfStep = true
+		return
+	}
+	m.halfStep = false
 	if m.pixels() {
 		o.Frame++
+		if m.slowIdle() {
+			o.Frame++
+		}
 	}
 	o.Pet, o.Transition = sleepcat.AdvanceGestures(o.Pet, o.Transition)
 }
@@ -220,9 +286,10 @@ func (m *Model) moveFocus(reverse bool) {
 
 func (m *Model) View() tea.View {
 	view := tea.NewView(m.screen)
+	view.Images = m.keyImages(m.animation.Images(m.capabilities))
 	view.AltScreen = true
 	view.ReportFocus = true
-	view.KeyboardEnhancements.ReportEventTypes = true
+	view.KeyboardEnhancements = terminal.KeyboardEnhancements()
 	view.MouseMode = tea.MouseModeCellMotion
 	return view
 }

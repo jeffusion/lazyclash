@@ -142,7 +142,7 @@ func (a *App) inspectSocketAt(ctx context.Context, socket string, allowRunning b
 		return nil, err
 	}
 	// The backend's ready hook may still be running after Mihomo binds the socket.
-	if (!status.Active && status.State != "activating") || status.PID <= 0 || socketPeerPID(conn.(*net.UnixConn)) != status.PID {
+	if (!status.Active && status.State != "activating") || status.PID <= 0 || !a.matchesPeer(conn.(*net.UnixConn), status.PID) {
 		return nil, occupied
 	}
 	return nil, nil
@@ -196,15 +196,22 @@ func (a *App) listenersReady(ctx context.Context, m manifest, pid int) bool {
 	if udpReady == nil {
 		udpReady = process.OwnsUDP
 	}
-	if !udpReady(pid, []int{m.Port, m.Listeners.SOCKSPort, m.Listeners.TProxyPort}) {
-		return false
-	}
-	if a.hasLiveListeners() && m.Controller != "" && !process.OwnsTCP(pid, m.Controller) {
-		return false
+	checked := m.networkAdmin && os.Geteuid() > 0 && a.hasLiveListeners()
+	if checked {
+		if err := a.confirmListenerSockets(pid, m, m); err != nil {
+			return false
+		}
+	} else {
+		if !udpReady(pid, []int{m.Port, m.Listeners.SOCKSPort, m.Listeners.TProxyPort}) {
+			return false
+		}
+		if a.hasLiveListeners() && m.Controller != "" && !process.OwnsTCP(pid, m.Controller) {
+			return false
+		}
 	}
 	d := net.Dialer{Timeout: 250 * time.Millisecond}
 	if address := m.Listeners.HTTPSAddress; address != "" {
-		if a.hasLiveListeners() && !process.OwnsTCP(pid, address) {
+		if !checked && a.hasLiveListeners() && !process.OwnsTCP(pid, address) {
 			return false
 		}
 		target, err := mihomo.ControllerTarget(address)
@@ -227,7 +234,7 @@ func (a *App) listenersReady(ctx context.Context, m manifest, pid int) bool {
 // A stopped settings edit probes newly configured sockets. A start passes an
 // empty current manifest to probe every socket. For a running instance, hot apply verifies
 // the resulting sockets against the managed PID after Mihomo has rebound them.
-func checkRuntimePorts(ctx context.Context, current manifest, next RuntimeSettings, status service.Status) error {
+func (a *App) checkRuntimePorts(ctx context.Context, current manifest, next RuntimeSettings, status service.Status) error {
 	owned := current.Listeners.Endpoints(current.Controller, current.Port)
 	endpoints := next.ListenerEndpoints()
 	if status.Active && next.AllowLAN && current.Listeners.ProxyListenHost() != next.ProxyListenHost() {
@@ -258,7 +265,7 @@ func checkRuntimePorts(ctx context.Context, current manifest, next RuntimeSettin
 		}
 		if err := probeListener(endpoint); err != nil {
 			var occupied *occupiedListener
-			if status.Active && errors.As(err, &occupied) && redirOwnsUDPConflict(status.PID, current.Listeners, endpoint) {
+			if status.Active && errors.As(err, &occupied) && a.redirOwnsUDPConflict(ctx, status.PID, current, endpoint) {
 				continue
 			}
 			return err

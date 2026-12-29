@@ -2,6 +2,7 @@ package notice
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 )
 
 type View struct {
+	Decorations                 *widget.Decorations
 	Locale                      i18n.Localizer
 	Icons                       widget.Icons
 	Focus, Hover, Page, Spinner string
@@ -77,9 +79,10 @@ func Wrap(body string, firstWidth, width int) []string {
 	return lines
 }
 
+// Card fits its content to the supplied bounds. Callers normally allow
+// MaxWidth columns, but a single free row can use the whole page width.
 func Card(item Item, o View, maxWidth, maxHeight int, compact bool) Overlay {
 	closeID, detailsID := fmt.Sprintf("notification.close.%d", item.ID), fmt.Sprintf("notification.details.%d", item.ID)
-	maxWidth = min(MaxWidth, maxWidth)
 	paint := Colors(item.Kind)
 	if item.GroupTestIssues {
 		paint.marker, paint.Signal = widget.IconAlert, theme.NoticeErrorMark
@@ -92,7 +95,7 @@ func Card(item Item, o View, maxWidth, maxHeight int, compact bool) Overlay {
 	if maxWidth < MinWidth {
 		leading, trailing = 0, 0
 	}
-	prefix := paint.prefix(o.Icons)
+	prefix := paint.prefix(o)
 	beforeBody := leading + ansi.StringWidth(prefix)
 	close := paint.button(closeID, o.Icons.Glyph(widget.IconClose), widget.ButtonIcon, maxWidth, o)
 	closeWidth := ansi.StringWidth(close)
@@ -190,7 +193,15 @@ func Card(item Item, o View, maxWidth, maxHeight int, compact bool) Overlay {
 	if padded {
 		lines = append(lines, fill(""))
 	}
-	row := prefix + layout.Pad(preview[0], firstWidth)
+	firstLine := preview[0]
+	var spinner image.Point
+	if item.Kind == "working" {
+		// Wrap and truncate plain text first. Only the generated progress
+		// prefix, never a glyph in the notification message, is paintable.
+		spinner = image.Pt(beforeBody, len(lines))
+		firstLine = o.Decorations.SpinnerPrefix(firstLine, o.Spinner, paint.foreground)
+	}
+	row := prefix + layout.Pad(firstLine, firstWidth)
 	// Icon buttons start with a focus gutter. It accepts clicks, but hover
 	// feedback and tooltip placement belong to the visible face.
 	iconGutter := uint8(ansi.StringWidth(widget.ButtonOptions{Kind: widget.ButtonIcon}.FocusGutter()))
@@ -230,6 +241,7 @@ func Card(item Item, o View, maxWidth, maxHeight int, compact bool) Overlay {
 	}
 	card := Overlay{
 		ItemID: item.ID, compact: compact,
+		Face: face, Spinner: spinner,
 		Content: strings.Join(lines, "\n"),
 		Bounds:  layout.Region{ID: "notification", W: width, H: len(lines)},
 		Targets: targets,

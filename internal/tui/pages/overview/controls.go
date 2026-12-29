@@ -1,6 +1,7 @@
 package overview
 
 import (
+	"image"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -12,8 +13,9 @@ import (
 )
 
 type overviewControlButton struct {
-	id, label string
-	enabled   bool
+	id, label    string
+	enabled      bool
+	spinnerColor string
 }
 
 func overviewTextBlock(lines []string, width int) layout.Block {
@@ -28,6 +30,7 @@ func overviewButton(o View, button overviewControlButton, kind widget.ButtonKind
 	options := o.buttonOptions(button.id, kind, theme.Panel)
 	options.Disabled = !button.enabled
 	options.Compact = kind == widget.ButtonIcon
+	options.SpinnerColor = button.spinnerColor
 	return widget.Button(button.label, options)
 }
 
@@ -52,7 +55,11 @@ func overviewLinkHeading(o View, width int, title, detail, id string) layout.Blo
 	if hit.W == headingLinkSpace {
 		arrow = " " + arrow
 	}
-	line := layout.Pad(label, hit.X) + theme.Render(layout.Pad(arrow, hit.W), color, theme.Panel, o.Dim)
+	arrow = layout.Pad(arrow, hit.W)
+	if hit.W == headingLinkSpace && !focused {
+		arrow = o.Shape.Decorations.Icon(widget.IconLink, arrow, color)
+	}
+	line := layout.Pad(label, hit.X) + theme.Render(arrow, color, theme.Panel, o.Dim)
 	return layout.Block{Lines: []string{line}, Targets: []layout.Region{hit}}
 }
 
@@ -89,13 +96,17 @@ func overviewHeading(o View, title string) string {
 	return theme.Render(lipgloss.NewStyle().Bold(true).Render(title), theme.Foreground, theme.Panel, o.Dim)
 }
 
+func (o View) cardTitle(icon widget.CardIcon, title string, width int) string {
+	return o.Icons.Heading(o.Shape.Decorations, icon, title, theme.Foreground, width)
+}
+
 // Match overviewLabelSlot's two-cell gap. A heading may use the full line
 // only when the trailing controls already need their own row.
 func overviewActionTitle(o View, width int, icon widget.CardIcon, title, right string) string {
 	if room := width - ansi.StringWidth(right) - 2; ansi.StringWidth(title) <= room {
 		width = room
 	}
-	return overviewHeading(o, o.Icons.CardTitle(icon, title, width))
+	return overviewHeading(o, o.cardTitle(icon, title, width))
 }
 
 func overviewEmptyPanel(o View, width int, heading, notice layout.Block, minBodyHeight int) cardBlock {
@@ -114,14 +125,14 @@ func overviewPanel(o View, width int, heading, content layout.Block, footer *lay
 	if !o.compactSummary {
 		b.Blank()
 	}
-	bodyY := top + len(b.Lines)
+	b.bodyOrigin = image.Pt(left, top+len(b.Lines))
 	b.Append(content)
 	if footer != nil {
 		b.footerY = top + len(b.Lines)
 		b.Append(*footer)
 	}
 	b.Lines = overviewSurface(b.Lines, width, len(b.Lines)+2, o)
-	b.highlightBodyRows(o, width, bodyY, content, rows)
+	b.highlightBodyRows(o, width, b.bodyOrigin.Y, content, rows)
 	visible := b.Targets[:0]
 	for _, target := range b.Targets {
 		target.X += left
@@ -199,6 +210,6 @@ func (o View) switchOptions(id, surface string) widget.SwitchOptions {
 	}
 	return widget.SwitchOptions{
 		Surface: surface, Focused: o.Focus == id, Hovered: o.Hover == id && o.OpenSelect == "", Dim: o.Dim,
-		Capsule: o.Shape == widget.ShapeCapsule, Plain: o.PlainSwitches || o.PlainButtons, Position: position,
+		Decorations: o.Shape.Decorations, Capsule: o.Shape.Capsule, Plain: o.PlainSwitches || o.PlainButtons, Position: position,
 	}
 }

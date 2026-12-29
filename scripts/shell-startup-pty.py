@@ -171,6 +171,13 @@ def run_scenario(name, shell_name, login_file, packaged, output):
                 started.expect(r'"state":"off","installed":true,"loaded":true[^\r\n]*"pending":false')
                 started.send("printf '\\nLC_ORIGINAL:%s\\n' \"$http_proxy\"")
                 started.expect(r"\r?\nLC_ORIGINAL:http://existing.example:8080\r?\n")
+                if name == "bash-array":
+                    # A startup sync alone cannot show whether this Bash runs
+                    # every PROMPT_COMMAND element when a later request arrives.
+                    started.send(shlex.quote(str(binary)) + " off && printf '\\nLC_QUEUED\\n'")
+                    started.expect(r"\r?\nLC_QUEUED\r?\n")
+                    started.send("printf '\\nLC_AFTER_OFF:%s\\n' \"${http_proxy+set}\"")
+                    started.expect(r"\r?\nLC_AFTER_OFF:\r?\n")
             finally:
                 started.close()
         return {"name": name, "shell": shell_name, "startup": startup_argv,

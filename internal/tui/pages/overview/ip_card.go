@@ -44,6 +44,7 @@ func overviewIPCard(o View, width int) cardBlock {
 	spinning := available && state.loading
 	if spinning {
 		refresh.label = theme.Render(o.probeFrame(), theme.ProxyNodeEmphasizedBlue, theme.Panel, o.Dim)
+		refresh.spinnerColor = theme.ProxyNodeEmphasizedBlue
 		// Preserve the focus of a manually refreshed card while its request finishes.
 		refresh.enabled = refresh.enabled && o.Focus == refresh.id
 		o.Hover = ""

@@ -18,9 +18,11 @@ const (
 	ProgressRounded
 	ProgressSegmented
 	ProgressStrip // Color-only, low horizontal track.
+	progressUnderline
 )
 
 type Progress struct {
+	Decorations                    *Decorations
 	Style                          ProgressStyle
 	Width                          int
 	FullColor, EmptyColor, Surface string
@@ -38,6 +40,10 @@ func (p Progress) ViewAs(fraction float64) string {
 	p.EmptyColor = cmp.Or(p.EmptyColor, theme.Divider)
 	p.Surface = cmp.Or(p.Surface, theme.Background)
 	fraction = min(1, max(0, fraction))
+	return p.Decorations.meter(Meter{Progress: p, Fraction: fraction}, p.face(fraction))
+}
+
+func (p Progress) face(fraction float64) string {
 	full, empty := '━', '─'
 	switch p.Style {
 	case ProgressRounded:

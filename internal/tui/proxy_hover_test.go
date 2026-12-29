@@ -72,11 +72,23 @@ func BenchmarkProxyHover(b *testing.B) {
 						event = reconciledProxyHoverMsg{event.(tea.MouseMotionMsg)}
 					}
 					next, _ := m.Update(event)
-					m = next.(Model)
+					m = *next.(*Model)
 					_ = m.View()
 				}
 			})
 		}
+	}
+}
+
+func TestProxyMotionKeepsPreviousFrame(t *testing.T) {
+	m := proxyHoverModel(t, 48)
+	one := findTarget(t, m, "node.0.1")
+	two := findTarget(t, m, "node.0.2")
+	first, _ := m.Update(tea.MouseMotionMsg{X: one.X, Y: one.Y})
+	paint := first.View().Content
+	second, _ := first.Update(tea.MouseMotionMsg{X: two.X, Y: two.Y})
+	if first.(*Model).hover != one.ID || second.(*Model).hover != two.ID || first.View().Content != paint {
+		t.Fatal("later pointer motion changed the previous frame")
 	}
 }
 
@@ -181,9 +193,9 @@ func TestProxyHoverShowsFullNameOnlyForTruncatedCard(t *testing.T) {
 			if cmd != nil || m.tooltip.open != "" || m.tooltip.bounds.W != 0 || m.hover != card.ID {
 				t.Fatal("leaving the name for the same card's protocol row did not close the hover tooltip")
 			}
-			m, _ = update(m, special(tea.KeyF1))
+			m, _ = update(m, key("?"))
 			if !m.tooltip.keyboard || m.tooltip.bounds != bounds || m.focus != card.ID {
-				t.Fatal("F1 should open the same anchored tooltip without changing focus")
+				t.Fatal("? should open the same anchored tooltip without changing focus")
 			}
 			m, _ = update(m, special(tea.KeyEscape))
 
@@ -241,7 +253,7 @@ func TestProxyNameTooltipUsesSpaceBetweenCardTextRows(t *testing.T) {
 			previousText := strings.Split(m.screen, "\n")[previousTextY]
 			card := findTarget(t, m, m.focus)
 			nameY := card.Y + m.proxyFrame().CardPadding()
-			m, _ = update(m, special(tea.KeyF1))
+			m, _ = update(m, key("?"))
 			bounds := m.tooltip.bounds
 			wantY := nameY + 1
 			if tc.above {
@@ -279,11 +291,11 @@ func TestProxyNameTooltipRevealsNameClippedByPinnedHeader(t *testing.T) {
 	if cmd != nil || m.tooltip.pointer.ID != "" {
 		t.Fatal("hovering a visible card with its name clipped triggered a tooltip")
 	}
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	revealed := findTarget(t, m, m.focus)
 	tooltip := m.tooltip.bounds
 	if !m.tooltip.keyboard || revealed.Tooltip.Text != name || tooltip.W == 0 || tooltip.Y != revealed.Y+m.proxyFrame().CardPadding()+1 {
-		t.Fatalf("F1 should reveal the name and put the tooltip below it, clear of the pinned header: card=%+v, tip=%+v", revealed, tooltip)
+		t.Fatalf("? should reveal the name and put the tooltip below it, clear of the pinned header: card=%+v, tip=%+v", revealed, tooltip)
 	}
 }
 

@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -150,33 +149,17 @@ func TestRuleProviderRequestsKeepCredentialsAndHTTPFailuresPrivate(t *testing.T)
 func TestRuleProviderRequestsCancelAndPreserveShortClientTimeout(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPut} {
 		t.Run(method, func(t *testing.T) {
-			finished := make(chan struct{})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if method == http.MethodGet {
-					_, _ = fmt.Fprint(w, `{"providers":`)
-					w.(http.Flusher).Flush()
-				}
-				<-r.Context().Done()
-				close(finished)
-			}))
-			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-			defer cancel()
-			client := Client{BaseURL: server.URL}
-			var err error
+			var partial string
 			if method == http.MethodGet {
-				_, err = client.RuleProviders(ctx)
-			} else {
-				err = client.UpdateRuleProvider(ctx, "fixture")
+				partial = `{"providers":`
 			}
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("provider cancellation lost: %v", err)
-			}
-			select {
-			case <-finished:
-			case <-time.After(time.Second):
-				t.Fatal("cancelled provider request remained open")
-			}
+			checkRequestCancellation(t, partial, func(ctx context.Context, client Client) error {
+				if method == http.MethodGet {
+					_, err := client.RuleProviders(ctx)
+					return err
+				}
+				return client.UpdateRuleProvider(ctx, "fixture")
+			})
 		})
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))

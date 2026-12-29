@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from pty_driver import ANSI, PROFILE_UPDATE_ICON, Screen, Terminal, cell_width, char_width
+from pty_driver import ANSI, PROFILE_UPDATE_ICON, Screen, Terminal, cell_width, char_width, wait_runtime_review
 
 LOG_FOLLOWING = "Live · Following"
 
@@ -25,10 +25,55 @@ def wait_log_subscription(terminal):
                         "Log subscription did not become ready", timeout=20)
 
 
-def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
-    def status():
-        return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=15))
+def wait_install_result(terminal, expected):
+    # A committed install/start can outlive its first service status read.
+    # Retry only the read, and still require the original result.
+    def ready():
+        screen = terminal.screen.text()
+        return expected in screen or ("Could not refresh the service status." in screen
+                                      and "[Refresh]" in screen)
 
+    terminal.wait_until(ready, "Installation did not show " + expected, timeout=120, read_first=False)
+    if expected not in terminal.screen.text():
+        terminal.click_text("[Refresh]")
+        terminal.wait(expected, timeout=120)
+
+
+def wait_runtime_rules(terminal):
+    # After a listener restart a fresh rules read competes with status
+    # checks. Retry only a timed-out read, once, using the page shortcut.
+    def loaded_or_timed_out():
+        text = terminal.screen.text()
+        return "All remaining traffic" in text or (
+            "Could not load rules" in text and "context deadline exceeded" in text and "Retry" in text)
+
+    terminal.wait_until(loaded_or_timed_out, "Rules did not load after listener changes", timeout=20)
+    if "All remaining traffic" not in terminal.screen.text():
+        terminal.key(b"\x12")  # Ctrl+R
+        terminal.wait("All remaining traffic")
+
+
+def installed_status(instance):
+    # The wizard may still be refreshing the newly registered systemd unit
+    # while the CLI inspects it. Use the same deadline as the PTY startup
+    # check on an emulated guest. Never repeat an installation or start.
+    return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=120))
+
+
+def leave_started_install(terminal, start_mark):
+    # Called only after an independent status read confirms an active PID.
+    # A slow dashboard refresh can leave the completed wizard on screen.
+    terminal.settle()
+    text = terminal.screen.text()
+    # A recovered status read can show the plain running label. Only
+    # consider diagnostics from this start, not earlier wizard actions.
+    recovered = "Running" in text and "refresh current state:" in terminal.text()[start_mark:]
+    if ("Installation complete" in text and ("● Running" in text or recovered)
+            and "[View overview]" in text and "Import config" in text):
+        terminal.click_text("[View overview]")
+
+
+def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
     terminal.click_text("Start core")
     terminal.wait("Start port conflict")
     terminal.wait(str(occupied_port))
@@ -38,7 +83,7 @@ def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
         raise AssertionError("Start conflict did not focus Cancel\n" + terminal.screen.text())
     terminal.key(b"\r")
     terminal.wait_absent("Start port conflict")
-    observed = status()
+    observed = installed_status(instance)
     if observed["MixedPort"] != occupied_port or observed["Service"]["Active"]:
         raise AssertionError("Cancel changed the stored port or started the service")
 
@@ -63,8 +108,8 @@ def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
             raise AssertionError("Missing port recommendation\n" + screen)
         expected = int(match.group(1))
         terminal.click_text("Use this port and start")
-    terminal.wait("Running", timeout=30)
-    observed = status()
+    wait_install_result(terminal, "Running")
+    observed = installed_status(instance)
     if (not observed["Service"]["Active"] or observed["Service"]["PID"] <= 0
             or observed["MixedPort"] != expected or expected == occupied_port):
         raise AssertionError("Started service or stored port did not match the selected port")
@@ -110,9 +155,11 @@ def main():
             terminal.key(b"3")
             terminal.wait("Go to installation")
             for columns, rows in [(80, 24), (120, 32)]:
-                terminal.resize(columns, rows)
-                terminal.wait("Go to installation")
-                terminal.settle()
+                terminal.resize_until(
+                    columns, rows,
+                    lambda: "q Quit" in "".join(terminal.screen.cells[-1])
+                    and "Go to installation" in terminal.screen.text(),
+                    f"Profile controls did not reflow at {columns}x{rows}")
                 if "Subscription URL or config path" in terminal.screen.text():
                     raise AssertionError("uninstalled profile page exposed a source input")
             terminal.click_text("Go to installation")
@@ -143,7 +190,8 @@ def main():
             terminal.wait("Download and install")
             terminal.key(b"\x1b")
             terminal.wait("q Quit")
-            terminal.resize(120, 40)
+            terminal.resize_until(120, 40, lambda: "q Quit" in "".join(terminal.screen.cells[-1]),
+                                  "Installation controls did not reflow at 120x40")
 
             # First two version checks pass (preflight and recheck), while the
             # staged executable's third -v blocks inside the real install job.
@@ -213,8 +261,10 @@ def main():
             terminal.local_ready(args.mihomo_bin)
             mark = len(terminal.text())
             terminal.key(b"\r")
-            terminal.wait("is installed and verified", after=mark)
-            terminal.wait("Import config")
+            # On emulated Linux the real version probes, config validation
+            # and systemd registration can outlast the normal UI deadline.
+            terminal.wait("is installed and verified", timeout=240, after=mark)
+            wait_install_result(terminal, "Import config")
             terminal.wait("Start core")
             if args.conflict_port:
                 for unexpected in (f"127.0.0.1:{args.conflict_port} is unavailable", "Start port conflict", "Change port"):
@@ -224,26 +274,25 @@ def main():
             terminal.wait_absent("Import config")
             terminal.key(b"1")
             terminal.wait("Start core")
+            start_mark = len(terminal.text())
             if args.mode == "install-local-start" and args.conflict_port:
                 start_with_port_conflict(terminal, instance, args.conflict_port, args.mixed_port)
             elif args.mode == "install-local-start":
                 subprocess.run(instance.fixture("settings", "ports", "--mixed-port", str(args.mixed_port)), check=True,
                                capture_output=True, timeout=30)
 
-                def service_status():
-                    result = subprocess.run(instance.product("status", "--json"), check=True, capture_output=True, timeout=15)
-                    return json.loads(result.stdout)["Service"]
-
-                if service_status()["Active"]:
+                if installed_status(instance)["Service"]["Active"]:
                     raise AssertionError("Installation started the service before the explicit Start core action")
                 terminal.click_text("Start core")
-                terminal.wait("Running", timeout=30)
-                active = service_status()
+                wait_install_result(terminal, "Running")
+                active = installed_status(instance)["Service"]
                 if not active["Active"] or active["PID"] <= 0:
                     raise AssertionError("Start core did not start the dedicated service")
             else:
                 terminal.key(b"\x1b")
                 terminal.wait("Stopped")
+            if args.mode == "install-local-start":
+                leave_started_install(terminal, start_mark)
             terminal.wait_absent("Import config")
             terminal.exit()
         elif args.mode == "no-profile":
@@ -261,8 +310,7 @@ def main():
                 parser.error("runtime-settings requires explicit unprivileged test/fixture ports")
 
             def cli(*arguments):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=60)
+                completed = instance.run_captured(*arguments, default_timeout=60)
                 if completed.returncode:
                     raise AssertionError("Dedicated settings test invocation failed: " + " ".join(arguments[:2]))
                 return completed.stdout
@@ -284,12 +332,12 @@ def main():
                 terminal.key(b"\x05\x15" + str(value).encode("ascii"))
 
             def confirm_restart(before):
-                terminal.wait("Apply & restart")
+                wait_runtime_review(terminal, "Apply & restart")
                 terminal.wait("active connections will be interrupted")
                 if json.loads(cli("settings", "show")) != before:
                     raise AssertionError("Settings changed before restart confirmation")
                 terminal.click_text("Apply & restart")
-                terminal.wait_controller_saved()
+                terminal.wait_controller_saved(restart=True)
 
             terminal.resize(160, 45)
             terminal.key(b"7")
@@ -319,7 +367,7 @@ def main():
                 terminal.wait("Mixed Port")
                 terminal.wait(str(args.mixed_port))
             terminal.key(b"\r")
-            terminal.wait_absent("Edit Proxy Ports")
+            terminal.wait_proxy_port_saved(args.mixed_port)
             proxy_applied = dict(initial, mixed_port=args.mixed_port)
             if json.loads(cli("settings", "show")) != proxy_applied:
                 raise AssertionError("Applying proxy ports also changed the controller")
@@ -340,8 +388,8 @@ def main():
                 raise AssertionError("The API access key was not visible in its editor")
             if "Local control socket" in terminal.screen.text() or "control.sock" in terminal.screen.text():
                 raise AssertionError("External control exposed the private management socket")
-            x, y = terminal.screen.require_text("API listening address")
-            terminal.click(x+4, y+2)
+            # The label focuses the address in both stacked and wide layouts.
+            terminal.click_text("API listening address")
             address = "127.0.0.1:%d" % args.controller_port
             replace_input(address)
             terminal.wait(address)
@@ -392,11 +440,12 @@ def main():
                     check_version(HTTPConnection("127.0.0.1", args.controller_port, timeout=5),
                                   {"Authorization": "Bearer " + controller_secret})
 
+            runtime_stage = "checking the running core after listener changes"
             terminal.key(b"2")
             terminal.wait("Proxy providers")
             terminal.wait("PROXY")
             terminal.key(b"5")
-            terminal.wait("All remaining traffic")
+            wait_runtime_rules(terminal)
             terminal.key(b"6")
             wait_log_subscription(terminal)
             connection = HTTPConnection("127.0.0.1", args.mixed_port, timeout=5)
@@ -422,8 +471,7 @@ def main():
             terminal.exit()
         elif args.mode == "rules":
             def cli(*arguments, success=True):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=20)
+                completed = instance.run_captured(*arguments)
                 if (completed.returncode == 0) != success:
                     raise AssertionError("Dedicated rule test invocation returned unexpected status: " + " ".join(arguments[:2]))
                 return completed.stdout
@@ -470,10 +518,10 @@ def main():
             if not args.fixture_port or not 1024 <= args.fixture_port <= 65535:
                 parser.error("--fixture-port must be the dedicated loopback fixture's unprivileged port")
 
-            def cli(*arguments, success=True):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=20)
-                if (completed.returncode == 0) != success:
+            def cli(*arguments, failure=None):
+                completed = instance.run_captured(*arguments)
+                if ((completed.returncode == 0) != (failure is None)
+                        or failure is not None and failure not in completed.stderr):
                     raise AssertionError("Dedicated log test invocation returned unexpected status: " + " ".join(arguments[:2]))
                 return completed.stdout
 
@@ -525,6 +573,9 @@ def main():
             terminal.key(b"\r")
             terminal.wait("Search logs")
             terminal.wait("[TCP]")
+            # The result can already be visible while the search field owns
+            # focus. Wait for its footer to close before toggling hints.
+            terminal.wait("q Quit")
             terminal.key(b"\x14")
             terminal.wait_absent("q Quit")
             terminal.wait("[TCP]")
@@ -537,7 +588,8 @@ def main():
                 raise AssertionError("Display resume invented a GAP log entry")
 
             cli("core", "stop")
-            cli("logs", "--lines", "1", "--duration", "1s", success=False)
+            # A delayed ownership check is not evidence that the core stopped.
+            cli("logs", "--lines", "1", "--duration", "8s", failure=b"Core is stopped")
             terminal.wait("Capture ended")
             stopped = json.loads(cli("status", "--json"))["Service"]
             if stopped["Active"] or stopped["State"] != "inactive":
@@ -558,8 +610,7 @@ def main():
                 parser.error("--connection-id is required for runtime mode")
 
             def cli(*arguments):
-                completed = subprocess.run(instance.command(*arguments), stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE, timeout=20)
+                completed = instance.run_captured(*arguments)
                 if completed.returncode:
                     raise AssertionError("Dedicated test invocation failed: " + " ".join(arguments[:2]))
                 return completed.stdout
@@ -585,19 +636,27 @@ def main():
                                 "Connection details did not show the reviewed ID")
             terminal.resize(60, 20)
             terminal.wait("Connection details")
+            terminal.wait("Close this connection")
             terminal.resize(120, 40)
-            terminal.settle()
+            # The narrow inspector also has a close button. Its label can
+            # survive a resize until the wide view redraws at a new position.
+            terminal.wait_until(lambda: detail_id.search(terminal.screen.text()),
+                                "Resized inspector did not show the reviewed ID")
             terminal.click_text("Close this connection")
+            # The button disappears when the request starts. Wait for the
+            # live stream to observe the result before taking the same
+            # instance lock in an independent controller read.
+            terminal.wait_until(lambda: "Connection is no longer active" in terminal.screen.text()
+                                or "Closed · read only" in terminal.screen.text(),
+                                "The reviewed connection did not become inactive", timeout=12)
             terminal.wait_absent("Close this connection")
-            deadline = time.monotonic() + 8
-            while any(item["id"] == args.connection_id for item in (json.loads(cli("connections"))["connections"] or [])):
-                if time.monotonic() >= deadline:
-                    raise AssertionError("The reviewed connection is still present after clicking Close")
-                terminal.read(0.1)
-            # Closing the final fixture connection must retain already counted
-            # bytes; the active list is not a substitute for cumulative totals.
-            closed = json.loads(cli("stats"))
-            if closed["Connections"]["uploadTotal"] <= 0 or closed["Connections"]["downloadTotal"] <= 0:
+            # Check the reviewed ID and the core's cumulative counters in
+            # one independent observation. Collecting a second full set of
+            # metrics would also wait for two unrelated memory samples.
+            closed = json.loads(cli("connections"))
+            if any(item["id"] == args.connection_id for item in (closed["connections"] or [])):
+                raise AssertionError("The reviewed connection is still present after clicking Close")
+            if closed["uploadTotal"] <= 0 or closed["downloadTotal"] <= 0:
                 raise AssertionError("Closing connections lost their cumulative bytes")
 
             terminal.wait("Esc Dismiss")
@@ -696,7 +755,11 @@ def main():
         if controller_secret:
             # PTY waits include the screen. Emit only known public labels for diagnostics.
             labels = ("Confirm changes", "Changes to apply", "Save", "Apply settings",
-                      "Apply & restart", "reopen the editor", "unavailable", "API access key", "Back to Settings")
+                      "Apply & restart", "reopen the editor", "unavailable", "API access key", "Back to Settings",
+                      "Applying runtime settings", "Runtime settings applied", "Could not refresh the dashboard",
+                      "Could not publish", "Edit Proxy Ports", "Proxy Ports", "Enter Edit ports", "Enter Choose language",
+                      "Edit External Control (API)", "Enter Edit HTTP(S) Listener", "Loading rules",
+                      "Could not load rules", "context deadline exceeded", "Retry", "All remaining traffic")
             visible = ", ".join(label for label in labels if terminal.screen.find_text(label))
             raise AssertionError(f"{runtime_stage}: {str(exc).splitlines()[0]} (visible: {visible})") from None
         raise

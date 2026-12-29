@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,7 +22,11 @@ import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
-func TestInstallCLIUsesVersionTextAndReleaseFilesWithoutGitHubAPI(t *testing.T) {
+type metadataTransport func(*http.Request) (*http.Response, error)
+
+func (f metadataTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestInstallCLIChecksReleaseDigestIndependentlyOfMirror(t *testing.T) {
 	const version = "v1.20.0"
 	const official = "https://github.com/MetaCubeX/mihomo/releases/"
 	assetPath := "/" + official + "download/" + version + "/mihomo-linux-arm64-" + version + ".gz"
@@ -93,7 +98,15 @@ func TestInstallCLIUsesVersionTextAndReleaseFilesWithoutGitHubAPI(t *testing.T) 
 	defer server.Close()
 	a, svc := installBackend(t)
 	a.Resolve = (release.Resolver{Arch: "arm64"}).Resolve
-	a.DownloadRelease = nil // Exercise the instance-scoped downloader used by the TUI and CLI.
+	metadata := &http.Client{Transport: metadataTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != "https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/"+version {
+			return nil, fmt.Errorf("unexpected metadata URL %s", req.URL.Redacted())
+		}
+		data := fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":%q,"browser_download_url":%q,"size":%d,"state":"uploaded","digest":"sha256:%x"}]}`,
+			version, filepath.Base(assetPath), assetPath[1:], archive.Len(), sha256.Sum256(archive.Bytes()))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	a.DownloadRelease = (release.Downloader{PartialPath: filepath.Join(a.Home, ".core-download.partial"), Metadata: metadata}).Download
 	a.DownloadGeo = geodata.Download
 	a.Version = mihomo.BinaryVersion
 	run := func(wantFailure bool, args ...string) string {
@@ -105,11 +118,6 @@ func TestInstallCLIUsesVersionTextAndReleaseFilesWithoutGitHubAPI(t *testing.T) 
 		cmd.SetArgs(append([]string{"--download-method", "accelerated", "--acceleration-prefix", server.URL + "/"}, args...))
 		if err := cmd.ExecuteContext(t.Context()); (err != nil) != wantFailure {
 			t.Fatalf("install %v: err=%v wantFailure=%t\n%s", args, err, wantFailure, diagnostics.String())
-		}
-		for line := range strings.SplitSeq(diagnostics.String(), "\n") {
-			if !strings.HasPrefix(line, "geo") && (strings.Contains(line, "SHA256") || strings.Contains(line, "metadata")) {
-				t.Fatalf("core download claims upstream digest or metadata validation: %s", line)
-			}
 		}
 		return out.String()
 	}

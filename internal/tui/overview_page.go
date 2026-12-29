@@ -1,10 +1,15 @@
 package tui
 
 import (
+	"image"
+
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/tui/internal/frame"
 	"github.com/nelvko/lazyclash/internal/tui/internal/networkview"
+	"github.com/nelvko/lazyclash/internal/tui/internal/terminal"
+	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/pages/overview"
 )
 
@@ -60,4 +65,44 @@ func (m *Model) revealWebsiteCard() {
 func (m *Model) overviewFrame() overview.View {
 	o := m.navigationOptions()
 	return o.overviewView(dashboardGeometry(o))
+}
+
+// Both charts are anchored to the scrolling body. Keep a single source for
+// the visible fragments, including when part of the plot is behind a dialog.
+func (m *Model) placeChart(traffic *overview.TrafficPlot, download layout.Region, g frame.Geometry) terminal.Raster {
+	if m.page != "overview" || m.about != nil || m.lowColor() || !m.capabilities.CanRenderImages() {
+		return terminal.Raster{}
+	}
+	layer := m.contentLayer()
+	if layer != layerPage && layer != layerDrawer && !m.showsBackdrop() {
+		return terminal.Raster{}
+	}
+	var box image.Rectangle
+	switch {
+	case download.W > 0 && download.H > 0:
+		box = image.Rect(download.X, download.Y, download.X+download.W, download.Y+download.H)
+	case traffic != nil:
+		box = traffic.Bounds
+	default:
+		return terminal.Raster{}
+	}
+	box = box.Add(image.Pt(g.X, g.Y-m.scroll))
+	clip := box.Intersect(image.Rect(g.X, g.Y, g.X+g.Width, g.Y+g.Height))
+	if layer == layerDrawer {
+		// Only the leading columns are covered. Keep the same pixel
+		// coordinates, so closing the drawer just reveals the hidden end.
+		clip.Min.X = max(clip.Min.X, frame.SidebarWidth)
+	}
+	if clip.Empty() || !m.capabilities.CanRenderAt(clip.Min.Y, clip.Dy(), m.height) ||
+		m.dialogLayerOpen() && clip.In(regionBox(m.dialogBounds)) {
+		return terminal.Raster{}
+	}
+	last, cell, light := m.chartImage.Image, m.capabilities.CellSize(), m.effectiveTheme() == prefs.ThemeLight
+	var img image.RGBA64Image
+	if download.W > 0 && download.H > 0 {
+		img = m.inlineInstallState().Transfers.Rates.Raster(last, box.Size(), cell, m.pageImageProfile(), light)
+	} else {
+		img = traffic.Raster(last, cell, m.pageImageProfile(), light)
+	}
+	return m.capabilities.Plot(terminal.Raster{Image: img, Bounds: box, Clip: clip}, m.chartImage)
 }

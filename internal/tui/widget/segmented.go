@@ -1,6 +1,7 @@
 package widget
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -22,8 +23,11 @@ type SegmentedSize uint8
 const (
 	SegmentedAuto        SegmentedSize = iota // Pad when the whole group fits on one row.
 	SegmentedCompact                          // Keep only the cells for the two ends.
-	SegmentedComfortable                      // Also pad wrapped rows if their breaks stay the same.
+	SegmentedComfortable                      // Prefer a wide rail while preserving row breaks.
 )
+
+// Room for the label and both pairs of rounded ends, even for short labels.
+const comfortableSegmentWidth = 12
 
 // Segmented displays one page-owned selection. Moving keyboard focus
 // never changes that selection. Each hit region covers the whole segment.
@@ -81,11 +85,16 @@ func (s Segmented) dimensions(width int) (segmentWidth, perRow int) {
 	segmentWidth = min(width, contentWidth+2) // focus gutter and trailing padding
 	// Glyph and color detection can change the end cells without moving siblings.
 	if s.Size != SegmentedCompact {
-		n := len(s.Items)
+		n, preferred := len(s.Items), segmentWidth+2
 		if s.Size == SegmentedComfortable {
 			n = min(n, width/segmentWidth)
+			if n == len(s.Items) {
+				preferred = max(preferred, comfortableSegmentWidth)
+			}
 		}
-		if (segmentWidth+2)*n <= width-max(0, s.Reserve) {
+		room := (width - max(0, s.Reserve)) / n
+		// Add matching pairs so a resize never shifts a label off center.
+		for segmentWidth+2 <= min(room, preferred) {
 			segmentWidth += 2
 		}
 	}
@@ -114,11 +123,16 @@ func (s Segmented) LayoutWithCount(width int) (layout.Block, bool) {
 	if perRow == 0 {
 		return b, false
 	}
+	marks := cmp.Or(s.Shape.Decorations, s.Shape.SegmentPadding)
+	var rail *segmentRail
+	if marks != nil && s.rounded(w) && s.Size != SegmentedCompact && perRow >= len(s.Items) {
+		rail = &segmentRail{width: w, surface: cmp.Or(s.Surface, theme.Background), graphics: s.Shape.Decorations != nil}
+	}
 	for start := 0; start < len(s.Items); start += perRow {
 		var row strings.Builder
 		items := s.Items[start:min(start+perRow, len(s.Items))]
 		for col, item := range items {
-			face, counted := s.face(item, w, col == 0, col == len(items)-1)
+			face, counted := s.face(item, w, col == 0, col == len(items)-1, rail)
 			row.WriteString(face)
 			if item.ID == s.Selected {
 				selectedCount = counted
@@ -127,17 +141,25 @@ func (s Segmented) LayoutWithCount(width int) (layout.Block, bool) {
 				b.Targets = append(b.Targets, layout.Region{ID: item.ID, X: col * w, Y: len(b.Lines), W: w, H: 1})
 			}
 		}
-		b.Lines = append(b.Lines, row.String())
+		line := row.String()
+		if rail != nil {
+			line = marks.mark(line, rail.place)
+		}
+		b.Lines = append(b.Lines, line)
 	}
 	return b, selectedCount
 }
 
-func (s Segmented) face(item Segment, width int, first, last bool) (string, bool) {
+func (s Segmented) rounded(width int) bool {
+	return (s.Shape.Capsule || s.Shape.Decorations != nil) && !s.Dim && !s.Plain && width >= 3
+}
+
+func (s Segmented) face(item Segment, width int, first, last bool, group *segmentRail) (string, bool) {
 	selected := item.ID == s.Selected
 	blocked := s.Disabled || item.Disabled
 	hovered := item.ID == s.Hovered && !blocked
 	focused := item.ID == s.PointerFocus.Keyboard(s.Focused) && !blocked
-	rounded := s.Shape == ShapeCapsule && !s.Dim && !s.Plain && width >= 3
+	rounded := s.rounded(width)
 	ink, surface := theme.Muted, theme.FilledFieldSurface(hovered, blocked)
 	marker := " "
 	if selected {
@@ -187,10 +209,7 @@ func (s Segmented) face(item Segment, width int, first, last bool) (string, bool
 	}
 	label = emphasis.Styled(label)
 	if rounded {
-		parent := s.Surface
-		if parent == "" {
-			parent = theme.Background
-		}
+		parent := cmp.Or(s.Surface, theme.Background)
 		rail := theme.FilledFieldSurface(false, blocked)
 		if selected && !blocked {
 			ink, surface = theme.PrimaryButtonForeground, theme.PrimaryButtonBackground
@@ -208,14 +227,28 @@ func (s Segmented) face(item Segment, width int, first, last bool) (string, bool
 			r = parent
 		}
 		head, tail := theme.Render(" ", ink, surface, false), theme.Render(" ", ink, surface, false)
-		if selected || first || hovered {
+		if s.Shape.Capsule && (selected || first || hovered) {
 			head = capsuleLeft(surface, l)
 		}
-		if selected || last || hovered {
+		if s.Shape.Capsule && (selected || last || hovered) {
 			tail = capsuleRight(surface, r)
 		}
 		body := strings.Repeat(" ", left) + label + count + strings.Repeat(" ", max(0, right-1))
-		return head + theme.Render(body, ink, surface, false) + tail, count != ""
+		face := head + theme.Render(body, ink, surface, false) + tail
+		if !selected && !hovered {
+			if !first {
+				l = ""
+			}
+			if !last {
+				r = ""
+			}
+		}
+		if group != nil {
+			group.add(surface, rail, l, r, min(left+1, right))
+		} else if d := s.Shape.Decorations; d != nil {
+			face = d.capsule(face, surface, l, r)
+		}
+		return face, count != ""
 	}
 	return theme.Render(padding, theme.Focus, surface, s.Dim) + theme.Render(label, ink, surface, s.Dim) +
 		theme.Render(count+strings.Repeat(" ", right), theme.Muted, surface, s.Dim), count != ""

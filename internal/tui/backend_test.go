@@ -174,6 +174,22 @@ func (f *fakeBackend) PrepareRuntimeSettingsEdit(ctx context.Context, current, s
 	restart := active && (current.HTTPControllerAddress() != settings.HTTPControllerAddress() || settings.NewSecret != "")
 	return app.RuntimeSettingsPlan{Current: current, Proposed: settings, ControllerHost: host, Active: active, Changed: current != settings, RestartRequired: restart, AppliedProfile: f.snapshot.Applied}, ctx.Err()
 }
+func (f *fakeBackend) SaveRuntimeSettingsEdit(ctx context.Context, current, settings app.RuntimeSettings) (app.RuntimeSettingsPlan, *app.RuntimeSettingsResult, error) {
+	return fakeSaveRuntimeSettings(ctx, f, current, settings)
+}
+
+func fakeSaveRuntimeSettings(ctx context.Context, f Backend, current, settings app.RuntimeSettings) (app.RuntimeSettingsPlan, *app.RuntimeSettingsResult, error) {
+	plan, err := f.PrepareRuntimeSettingsEdit(ctx, current, settings)
+	if err != nil || !plan.Changed || len(plan.Warnings()) != 0 {
+		return plan, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return plan, nil, err
+	}
+	result, err := f.ApplyRuntimeSettings(ctx, plan)
+	return plan, &result, err
+}
+
 func (f *fakeBackend) SaveBypassRules(_ context.Context, original, custom proxy.BypassRules) error {
 	if f.snapshot.BypassRules != original {
 		return errors.New("changed bypass list")
@@ -184,15 +200,15 @@ func (f *fakeBackend) SaveBypassRules(_ context.Context, original, custom proxy.
 	return nil
 }
 
-func (f *fakeBackend) ApplyTerminalSettings(ctx context.Context, plan app.RuntimeSettingsPlan, original, next app.TerminalPreferences) (app.RuntimeSettingsResult, error) {
-	result, err := f.ApplyRuntimeSettings(ctx, plan)
-	if err == nil {
-		if original.DefaultEnabled != next.DefaultEnabled {
-			f.snapshot.TerminalDefault = next.DefaultEnabled
-		}
-		result.Changed = result.Changed || original != next
+func (f *fakeBackend) SaveTerminalDefault(ctx context.Context, original, enabled bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return result, err
+	if f.snapshot.TerminalDefault != original {
+		return errors.New("changed terminal preference")
+	}
+	f.snapshot.TerminalDefault = enabled
+	return nil
 }
 
 func (f *fakeBackend) ApplyRuntimeSettings(ctx context.Context, plan app.RuntimeSettingsPlan) (app.RuntimeSettingsResult, error) {
@@ -208,6 +224,16 @@ func (f *fakeBackend) StreamLogs(ctx context.Context, emit func(controller.LogEn
 	}
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+type actionRefreshProbe struct {
+	*fakeBackend
+	snapshots int
+}
+
+func (b *actionRefreshProbe) Snapshot(ctx context.Context) (app.Snapshot, error) {
+	b.snapshots++
+	return b.fakeBackend.Snapshot(ctx)
 }
 
 func (f *fakeBackend) Snapshot(context.Context) (app.Snapshot, error) {

@@ -39,9 +39,10 @@
   "settings.themeSaved": "Theme saved",
   "settings.iconStyle": "Icon Style",
   "settings.chooseIconStyle": "Choose icon style",
+  "settings.iconStyle.auto": "Auto (HD)",
   "settings.iconStyle.basic": "Basic",
   "settings.iconStyle.nerd": "Nerd Fonts",
-  "settings.iconStyle.tooltip": "Basic icons need no extra font.\nPreview Nerd Fonts to check icon alignment.\nSet fallback fonts in your local terminal.",
+  "settings.iconStyle.tooltip": "Auto uses built-in icons when graphics are available.\nOther terminals use basic symbols.\nSelect Nerd Fonts to preview your local font.",
   "settings.iconStyle.preview": "Nerd Fonts preview",
   "settings.iconStyle.config": "Config",
   "settings.iconStyle.locate": "Locate",
@@ -73,8 +74,8 @@
   "settings.network": "Proxy Settings",
   "settings.mihomo": "Core Settings",
   "settings.ipv6": "IPv6",
-  "settings.ipv6.tooltip": "Controls IPv6 support in Mihomo. TUN forces IPv6 on.\nipv6",
-  "settings.tunIPv6On": "Enabled (TUN)",
+  "settings.ipv6TUN": "Restarting rebuilds the TUN interface and routes.",
+  "settings.ipv6.tooltip": "Controls IPv6 support in Mihomo. TUN checks for an IPv6 route before creating the interface. You can review any required restart before saving.\nipv6",
   "settings.unifiedDelay": "Unified Delay",
   "settings.logLevel": "Log Level",
   "settings.tcpConcurrent": "TCP Concurrency",
@@ -183,5 +184,6 @@
   "settings.tcpConcurrent.tooltip": "Tries all resolved IP addresses in parallel and uses the first successful connection.\ntcp-concurrent",
   "settings.tab.access.compact": "Ports",
   "settings.tab.network.compact": "Net & DNS",
-  "settings.tab.resources.compact": "Runtime"
+  "settings.tab.resources.compact": "Runtime",
+  "settings.removeGrant": "Also revoke TUN permission for this instance. A user installation requires sudo. Separately started copies may retain access until they exit."
 }

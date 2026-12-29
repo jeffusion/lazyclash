@@ -209,3 +209,38 @@ func TestProfileChecksCannotOutliveExit(t *testing.T) {
 	queued()
 	<-done
 }
+
+func TestSavedProfileKeepsPlaceThroughValidation(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		position int
+		order    []string
+	}{
+		{"first", 0, []string{"new", "old"}},
+		{"last", 1, []string{"old", "new"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := &fakeBackend{snapshot: app.Snapshot{Installed: true, Applied: "old", Profiles: []string{"old"}, ProfileDetails: profileFixtures("old")}}
+			m := profileInteractionsModel(b, 160, 40)
+			saved := app.ProfileSaveResult{ProfileInfo: app.ProfileInfo{ID: "new", Name: "new"}, Position: tt.position}
+			check := m.finishProfileSave(saved, false)
+			defer m.cancelProfileCheck("new")
+			m.layout()
+			if !slices.Equal(m.snapshot.Profiles, tt.order) || m.snapshot.ProfileDetails[tt.position].ID != "new" {
+				t.Fatalf("pending cards = %v, want %v", m.snapshot.Profiles, tt.order)
+			}
+			// Start moving horizontally while the new card is still checking.
+			m, _ = update(m, key("a"), special(tea.KeyEscape), special(tea.KeyDown), special(tea.KeyRight))
+			if m.focus != "profile.1" || (m.focusedProfileCheck() == "new") != (tt.position == 1) {
+				t.Fatalf("pending focus = %q, checking %q", m.focus, m.focusedProfileCheck())
+			}
+			b.snapshot.Profiles, b.snapshot.ProfileDetails = tt.order, profileFixtures(tt.order...)
+			m = finishProfileJob(t, m, check)
+			m, _ = update(m, special(tea.KeyEnter))
+			if m.form != "profile-settings" || m.name != tt.order[1] {
+				t.Fatalf("Enter opened %q for %q, want settings for %q", m.form, m.name, tt.order[1])
+			}
+			m.cancel()
+		})
+	}
+}

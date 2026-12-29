@@ -5,6 +5,7 @@ No real core, managed data, network or service is used. Optional PNGs redraw cap
 cells and colors; they are not native terminal-app screenshots.
 """
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -81,7 +82,10 @@ def assert_core_affordance(terminal, words, scenario, profile, expect_focus=Fals
     else:
         status = "● " + words["dashboard.status.running"]
 
-    body = ["".join(row[x:right]).strip() for row in cells[y + (1 if compact else 2):]]
+    # The plain heading leaves a cell after its chevron. The closing
+    # bracket of the lifecycle button can occupy that last cell below.
+    body_end = right + 1 if profile == "no-color" else right
+    body = ["".join(row[x:body_end]).strip() for row in cells[y + (1 if compact else 2):]]
     assert body and body[0].startswith(status), "missing state below the core heading: " + repr(body[:3])
     clock = r"\b[0-9]{2,}:[0-5][0-9]:[0-5][0-9]\b"
     running = scenario not in ("stopped", "unavailable")
@@ -141,23 +145,64 @@ def inspect_core_management(preview, terminal, output, words, scenario, args, mo
     assert "Enter " + words["navigation.controls.manageCore"] in terminal.screen.text().splitlines()[-1]
 
 
-def tab_controls(terminal, expected, underlined, headings):
+def wait_ip_refresh_hover(terminal, x, y, accent, surface):
+    # A quiet PTY may still show the idle icon from keyboard traversal.
+    terminal.wait_until(lambda: terminal.screen.styles[y][x][:2] == (accent, surface),
+                        "IP refresh icon did not show its hover style",
+                        timeout=4, interval=0.03, read_first=False)
+
+
+def tab_to_next_control(terminal, moved=None):
+    # A quiet PTY can still be displaying the previous focus. Advance one
+    # control per completed redraw, even on a slow machine.
+    before = len(terminal.raw)
+    terminal.send(b"\t")
+    terminal.wait_until(lambda: len(terminal.raw) > before and (moved is None or moved()),
+                        "Tab did not redraw keyboard focus",
+                        timeout=4, interval=0.03)
+
+
+def tab_to_cards(terminal):
+    # Navigation can still show the bottom of the page. Wait for the outline
+    # before reading a title: the service scope alone can look like a compact heading.
+    tab_to_next_control(terminal, lambda: any("┌" in row for row in terminal.screen.cells))
+    terminal.settle()
+
+
+def tab_controls(terminal, expected, modes, headings, profile):
     expected = expected + headings
 
     def has_focus(label):
         if label in headings:
             return heading_focused(terminal, label)
-        if label in underlined:
+        if label in modes:
+            if profile == "no-color":
+                # On a 12-cell segment the marker can be three blanks from the label.
+                pattern = r"[›+] {0,3}" + re.escape(label) + r"(?=\s|$)"
+                return any(re.search(pattern, row) for row in terminal.screen.text().splitlines())
             return any(terminal.screen.styles[y][x][3] == 1 for x, y in text_points(terminal, label))
         return focused(terminal, label)
+
+    def current():
+        return {label for label in expected if has_focus(label)}
+
+    def site_focus():
+        # Offline site menus share a footer and only move the focus marker.
+        return tuple(site for site in DEFAULT_SITES if focused(terminal, site))
 
     seen = set()
     for _ in range(30):
         terminal.settle()
-        seen.update(label for label in expected if has_focus(label))
+        active = current()
+        seen.update(active)
         if seen == set(expected):
             return
-        terminal.key(b"\t")
+        # A clock update can arrive before the Tab redraw. Adjacent mode
+        # buttons share a footer, so also check which control has focus.
+        footer = terminal.screen.cells[-1].copy()
+        sites = site_focus()
+        tab_to_next_control(terminal, lambda: terminal.screen.cells[-1] != footer or current() != active
+                            or site_focus() != sites)
     raise AssertionError("Tab did not reveal controls: " + repr(set(expected) - seen) + "\n" + terminal.screen.text())
 
 
@@ -166,7 +211,7 @@ def focus_control(terminal, label, check=focused):
         terminal.settle()
         if check(terminal, label):
             return
-        terminal.key(b"\t")
+        tab_to_next_control(terminal)
     raise AssertionError("Tab did not focus: " + label + "\n" + terminal.screen.text())
 
 
@@ -267,7 +312,7 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
         close = words["profiles.close"]
         close_button = f"›[{close}]" if profile == "no-color" else f"› {close}"
         for heading, title, marker in (("dashboard.field.systemProxy", "network.systemConfig.title", words["bypass.offline"]),
-                                       ("dashboard.network.virtualNIC", "network.tunConfig.title", close_button)):
+                                       ("dashboard.network.tun", "network.tunConfig.title", close_button)):
             click_point(terminal, terminal.screen.setting_control(words[heading], "⚙"))
             terminal.wait(words[title])
             terminal.wait(marker)
@@ -292,7 +337,7 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
     sections = [("terminal", words["terminal.title"], words["network.terminalConfig.title"])]
     if scenario == "pending":
         sections.append(("system", words["dashboard.field.systemProxy"], words["network.systemConfig.title"]))
-        sections.append(("tun", words["dashboard.network.tun"], words["network.tunConfig.hostTitle"]))
+        sections.append(("tun", words["dashboard.network.tun"], words["network.tunConfig.title"]))
     for section, heading, title in sections:
         terminal.settle()
         point = terminal.screen.setting_control(heading, "⚙")
@@ -305,20 +350,19 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
             terminal.wait("GNOME")
             terminal.wait(words["system.enable"])
         if section == "terminal":
-            terminal.wait("bash")
+            terminal.wait("Bash")
             terminal.wait(words["profile_settings.save"])
             if scenario in ("stopped", "unavailable"):
-                saved = words["network.terminalConfig.savedPort"]
-                terminal.wait(saved)
-                assert terminal.screen.setting_control(saved, "17897"), "missing saved port readout"
+                terminal.wait(words["dashboard.status.unavailable"])
+                assert "127.0.0.1:17897" not in terminal_dialog_text(terminal, words, profile), "editor exposed a stale port"
             else:
                 terminal.wait("127.0.0.1:17897")
             for hidden in ("19097", "private-user", "private-password", "private-path", "private-token", "private-fragment"):
                 assert hidden not in terminal.screen.text(), "terminal editor leaked controller details: " + hidden
         for w, h in ((160, 45), (80, 24), (40, 16)):
-            terminal.resize(w, h)
-            terminal.settle()
-            terminal.wait(title)
+            terminal.resize_until(
+                w, h, lambda: text_point(terminal, title) and text_point(terminal, cancel),
+                f"Network dialog did not reflow at {w}x{h}")
             left, top, right, _ = check_network_modal(terminal, title, profile)
             assert "─" in terminal.screen.cells[top+2][left+1:right], "missing proxy dialog divider"
             if h >= 24:
@@ -329,23 +373,26 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
             terminal.wait(title)
             terminal.wait(cancel)
             preview.capture(terminal, output, f"{section}-config-{w}x{h}", args)
-        terminal.resize(160, 45)
-        terminal.settle()
+        # A delayed SIGWINCH can leave the entire 40x16 dialog visible.
+        # Wait for the footer in the expanded area before reading its bounds.
+        old_rows = terminal.screen.rows
+        terminal.resize_until(
+            160, 45, lambda: text_point(terminal, title) and any(y >= old_rows for _, y in text_points(terminal, cancel)),
+            "Network dialog did not return to 160x45")
         if section == "tun" and scenario == "pending":
             terminal.wait(cancel)
             # Host policy is a readout here. The saved policy differs from
             # the running state, and leaving the dialog must not change either.
             terminal.wait(words["diagnostic.snapshot.tunMismatch"])
-            for key, state in (("runtime", "off"), ("policy", "on")):
+            for key, state in (("runtime", "tun.notApplied"), ("policy", "dashboard.control.on")):
                 label = words["network.tunConfig." + key]
-                assert terminal.screen.setting_control(label, words["dashboard.control." + state])
+                assert terminal.screen.setting_control(label, words[state])
         if section == "tun":
             # The backdrop can contain the same Chinese word in a status label.
             left, top, right, bottom = check_network_modal(terminal, title, profile)
             point = next((x, y) for x, y in text_points(terminal, cancel) if left < x < right and top < y < bottom)
-            # The Chinese mismatch explanation also contains the word "save".
-            footer = "".join(terminal.screen.cells[point[1]][left:right])
-            assert words["profile_settings.save"] not in footer, footer
+            # Saving an unchanged editor must leave every field inherited.
+            terminal.wait(words["tun.settings.pinned"])
             click_point(terminal, point)
         else:
             terminal.key(b"\x1b")
@@ -360,14 +407,23 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
         terminal.key(b"\x1b")
         terminal.wait_absent(words[modal_action[section]])
         terminal.settle()
+
+    def resize_bypass(width, height):
+        # A growing terminal can briefly retain both section labels from
+        # the compact layout. Wait for the right-aligned action to move.
+        def ready():
+            save = text_point(terminal, words["profile_settings.save"])
+            return save and save[0] >= width // 2
+
+        terminal.resize_until(width, height, ready, f"Bypass dialog did not reflow at {width}x{height}")
+
     title = words["network.bypassConfig.title"]
     click_point(terminal, terminal.screen.setting_control(title, "❯"))
     terminal.wait(words["bypass.common"])
     terminal.wait(words["bypass.systemSection"])
     terminal.settle()
     assert words["bypass.effective"] not in terminal.screen.text()
-    terminal.resize(80, 24)
-    terminal.settle()
+    resize_bypass(80, 24)
     terminal.wait(words["bypass.terminalSection"])
     terminal.wait(words["bypass.systemSection"])
     preview.capture(terminal, output, "bypass-80x24", args)
@@ -387,8 +443,7 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
     terminal.key(b"\t\r")
     terminal.wait("192.168.0.0/16")
     terminal.settle()
-    terminal.resize(160, 45)
-    terminal.settle()
+    resize_bypass(160, 45)
     for scope in ("terminal", "system"):
         heading = words["bypass." + scope + "Section"]
         terminal.click_text(heading)
@@ -398,14 +453,12 @@ def inspect_network_editors(preview, terminal, output, words, profile, scenario,
         terminal.click_text(heading)
         terminal.wait_absent(words["bypass.effective"])
         terminal.settle()
-    terminal.resize(40, 16)
-    terminal.settle()
+    resize_bypass(40, 16)
     terminal.key(b"\x1b[Z" * 3)
     terminal.key(b"\x1b[A" * 3)
     terminal.wait("corp.example")
     preview.capture(terminal, output, "bypass-40x16", args)
-    terminal.resize(160, 45)
-    terminal.settle()
+    resize_bypass(160, 45)
     terminal.key(b"\x1b")
     terminal.wait_absent(words["bypass.common"])
     terminal.key(b"\r")
@@ -440,6 +493,8 @@ def subscription_usage(terminal, *, overview=True):
 
 
 def assert_card_outline(terminal, profile, complete=True):
+    terminal.wait_until(lambda: any("┌" in row for row in terminal.screen.cells),
+                        "Card outline did not appear", timeout=4, interval=0.03, read_first=False)
     cells = terminal.screen.cells
     corners = [(x, y) for y, row in enumerate(cells) for x, value in enumerate(row) if value == "┌"]
     assert len(corners) == 1, "card focus did not draw exactly one top-left corner"
@@ -471,18 +526,19 @@ def inspect_network_card(terminal, outline, words, scenario):
     assert card_text.count("›") == 1, "network card needs one settings entry"
     title = words["dashboard.overview.network"]
     assert any(title in line and "›" in line for line in card_rows), "configuration must be in the header"
-    assert words["terminal.title"] in card_text, "fixture shell must always remain visible"
-    tun = words["dashboard.network.tun" if scenario == "pending" else "dashboard.network.virtualNIC"]
+    # When a narrow row needs a short label both names change together.
+    compact = words["dashboard.field.systemProxy"] not in card_text
+    shell = words["dashboard.network.terminalShort" if compact else "terminal.title"]
+    assert shell in card_text, "fixture shell must always remain visible"
+    tun = words["dashboard.network.tun"]
     assert tun in card_text, card_text
-    desktop = words["dashboard.field.systemProxy"]
-    if desktop not in card_text:
-        desktop = words["dashboard.network.desktopShort"]
-    names = (words["terminal.title"], desktop, tun)
+    desktop = words["dashboard.network.desktopShort" if compact else "dashboard.field.systemProxy"]
+    names = (shell, desktop, tun)
     rows = [next(i for i, line in enumerate(card_rows) if name in line) for name in names]
     assert rows[0] < rows[1] < rows[2], card_text
     # Basic mode uses the slider for steady state and the gear for details.
     for i, row in enumerate(rows):
-        check_network_switch(card_rows[row], on=i == 2 and scenario == "pending")
+        check_network_switch(card_rows[row], on=False)
         assert " ›" not in card_rows[row].rstrip(), card_text
     if scenario == "running":
         assert "○" not in card_rows[rows[0]], card_text
@@ -568,8 +624,11 @@ def inspect_row_cards(preview, terminal, output, width, height, words, profile, 
                 mode_titles = route_mode_titles(preview, terminal, words, x, y, right, bottom)
                 check_segmented_selection(terminal, mode_titles, selected, profile)
                 modes = mode_titles["rule"][1] - y
-                assert modes == 3 and lines[1:3] == ["", ""], lines
-                assert lines[4] == lines[6] == "", lines
+                assert modes == 3 and lines[1] == lines[6] == "", lines
+                if profile == "no-color":
+                    assert lines[2] == lines[4] == "", lines
+                else:
+                    assert lines[2] and set(lines[2]) == {"▁"} and lines[4] == "▔" * len(lines[2]), lines
             if scenario in ("running", "pending", "drift", "direct", "stopped"):
                 detail = {
                     "running": "AUTO ▾ → 新加坡 02",
@@ -623,8 +682,7 @@ def inspect_row_cards(preview, terminal, output, width, height, words, profile, 
     assert ip["x"] == right["x"] and ip["y"] == websites["y"], "IP card does not align with the website card"
     (output / ("card-geometry-%dx%d.json" % (width, height))).write_text(json.dumps(dict(zip(names, geometry)), indent=2) + "\n")
     return_navigation(terminal, words)
-    terminal.key(b"\t")
-    terminal.settle()
+    tab_to_cards(terminal)
 
 
 def assert_fixture_ip(terminal, words):
@@ -796,9 +854,11 @@ def exercise_mode_read_error(preview, terminal, output, words, profile, report, 
             assert label.strip() not in screen, screen
         preview.capture(terminal, output, f"mode-read-error-{width}x{height}", args)
     click_point(terminal, titles["direct"][:2])
-    terminal.wait_until(lambda: segment_focused(terminal, titles, "direct", profile),
-                        "failed retry lost the saved segment's focus")
     terminal.wait(diagnostic[:15])
+    # A click preserves logical focus for Enter, but hides keyboard decoration.
+    terminal.wait_until(lambda: words["dashboard.overview.reapplyMode"] in terminal.screen.text().splitlines()[-1],
+                        "failed retry lost the saved segment's action")
+    assert not segment_focused(terminal, titles, "direct", profile), "mouse retry showed keyboard focus"
     terminal.key(b"\r")
     terminal.wait(direct_route)
     terminal.exit()
@@ -1520,40 +1580,142 @@ def exercise_profile_state(preview, terminal, output, words, profile, scenario, 
     print(f"PASS {scenario}: overview title and actions, proxy empty state and navigation", flush=True)
 
 
-def open_terminal_settings(terminal, words):
+def open_terminal_settings(terminal, words, *, manual=False):
+    # The initial compact frame can show the same heading at a different position.
+    terminal.wait_until(lambda: "".join(terminal.screen.cells[-1]).strip(), "Missing full-height overview footer")
     terminal.click(*heading_point(terminal, words["dashboard.overview.network"]))
     # Both cards are named Proxy Settings. Wait for the actual settings row.
     terminal.wait("17897 ❯")
     terminal.settle()
     click_point(terminal, terminal.screen.setting_control(words["terminal.title"], "⚙"))
-    terminal.wait(words["profile_settings.save"])
+    terminal.wait(words["network.terminalConfig.title"])
+    terminal.wait(words["profiles.close" if manual else "profile_settings.save"])
     terminal.settle()
 
 
-def exercise_manual_credentials(preview, terminal, output, words, args):
-    import base64
+def clipboard_command(terminal, words, point=None):
+    offset = len(terminal.raw)
+    if point is None:
+        terminal.key(b"\r")
+    else:
+        terminal.click(*point)
+    terminal.wait(words["notification.copyRequested"])
+    pattern = re.compile(rb"\x1b\]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\\\)")
+    terminal.wait_until(lambda: pattern.search(terminal.raw, offset), "missing clipboard payload")
+    return base64.b64decode(pattern.search(terminal.raw, offset)[1], validate=True)
 
-    copy = "⧉"
-    receipt = words["notification.copyRequested"]
+
+def terminal_dialog_text(terminal, words, profile):
+    left, top, right, bottom = check_network_modal(terminal, words["network.terminalConfig.title"], profile)
+    return "\n".join("".join(row[left:right]) for row in terminal.screen.cells[top:bottom])
+
+
+def exercise_terminal_settings(preview, terminal, output, words, profile, report, args):
     terminal.wait(words["terminal.title"])
     open_terminal_settings(terminal, words)
+    help_text = words["network.terminalConfig.defaultHelp"]
+    label = words["network.manualConfig.variables"]
+    for width, height in ((120, 32), (80, 24), (40, 16)):
+        terminal.resize(width, height)
+        terminal.settle()
+        terminal.wait(label)
+        text = terminal_dialog_text(terminal, words, profile)
+        assert text.count("Bash") == 2 and text.count("127.0.0.1:17897") == 1, text
+        lines = text.splitlines()
+        label_row = next(y for y, line in enumerate(lines) if label in line)
+        action_row = next(y for y, line in enumerate(lines) if re.search("Bash.*⧉", line))
+        assert action_row == label_row or (width == 40 and action_row == label_row + 1), text
+        labels = (words["network.terminalConfig.shell"], words["network.terminalConfig.state"],
+                  words["network.manualConfig.address"])
+        rows = [y for y, line in enumerate(lines) if any(label in line for label in labels)]
+        step = 1 if height == 16 else 2
+        assert len(rows) == 3 and rows[1] - rows[0] == rows[2] - rows[1] == step, text
+        assert words["network.terminalConfig.default"] in text and help_text[:16] not in text
+        assert words["network.manualConfig.closeCommand"] not in text and "socks5h://" not in text
+        preview.capture(terminal, output, f"terminal-settings-{width}x{height}", args)
+    terminal.resize(120, 32)
+    terminal.settle()
+    row = terminal.screen.require_text(label)[1]
+    x, y = next(point for point in text_points(terminal, "⧉") if point[1] == row)
+    terminal.hover(x, y)
+    terminal.wait_until(lambda: any(abs(tx - x) < 6 and abs(ty - y) <= 2
+                                   for tx, ty in text_points(terminal, words["tooltip.copy"])),
+                        "missing short copy hint next to the icon")
+    assert words["network.manualConfig.applyHelp"][:14] not in terminal.screen.text()
+    preview.capture(terminal, output, "copy-hover-120x32", args)
+    terminal.key(b"?")
+    terminal.wait(words["network.manualConfig.applyHelp"][:14])
+    preview.capture(terminal, output, "copy-help-120x32", args)
+    terminal.key(b"\x1b")
+    terminal.wait_absent(words["network.manualConfig.applyHelp"][:14])
+    terminal.key(b"\t?")
+    terminal.wait(help_text[:16])
+    preview.capture(terminal, output, "default-help-120x32", args)
+    terminal.key(b"\x1b")
+    terminal.wait_absent(help_text[:16])
+    terminal.key(b"\x1b[Z")
+    command = clipboard_command(terminal, words)
+    http, socks = b'"http://127.0.0.1:17897"', b'"socks5h://127.0.0.1:17897"'
+    addresses = [(b"http_proxy", http), (b"https_proxy", http), (b"all_proxy", socks),
+                 (b"HTTP_PROXY", http), (b"HTTPS_PROXY", http), (b"ALL_PROXY", socks)]
+    assert command.splitlines() == [b"export " + name + b"=" + url for name, url in addresses]
+    terminal.wait_absent(words["notification.copyRequested"])
+    offset = len(terminal.raw)
+    terminal.key(b"\x1b[Z\r")
+    terminal.wait("PowerShell")
+    terminal.settle()
+    preview.capture(terminal, output, "copy-format-120x32", args)
+    terminal.key(b"\x1b")
+    terminal.wait_absent("PowerShell")
+    # A click changes only the command syntax. The detected shell and
+    # selected preference keep their original values.
+    terminal.click(*max(text_points(terminal, "Bash"), key=lambda point: point[1]))
+    terminal.wait("PowerShell")
+    terminal.click_text("Fish")
+    terminal.wait_absent("PowerShell")
+    terminal.settle()
+    text = terminal_dialog_text(terminal, words, profile)
+    assert "Bash" in text and "Fish" in text and "⧉" in text, text
+    assert b"\x1b]52;" not in terminal.raw[offset:]
+    preview.capture(terminal, output, "copy-fish-120x32", args)
+    row = terminal.screen.require_text("Fish")[1]
+    copy = next(point for point in text_points(terminal, "⧉") if point[1] == row)
+    command = clipboard_command(terminal, words, copy)
+    assert command.splitlines() == [b"set -gx " + name + b" " + url for name, url in addresses]
+    for current, target, prefix in (("Fish", "Nushell", b"$env."), ("Nushell", "PowerShell", b"$env:")):
+        terminal.wait_absent(words["notification.copyRequested"])
+        terminal.click_text(current)
+        terminal.wait(target)
+        terminal.click_text(target)
+        terminal.wait_absent("Bash / Zsh / Dash")
+        terminal.settle()
+        command = clipboard_command(terminal, words)
+        assert command.splitlines() == [prefix + name + b" = " + url for name, url in addresses]
+    terminal.key(b"\x1b")
+    terminal.exit()
+    calls = json.loads(report.read_text())
+    assert calls["terminal_changes"] == calls["settings_reads"] == calls["settings_writes"] == 0, calls
+    print("PASS terminal settings, verified address, environment clipboard and question mark help", flush=True)
+
+
+def exercise_manual_credentials(preview, terminal, output, words, profile, args):
+    receipt = words["notification.copyRequested"]
+    terminal.wait(words["terminal.title"])
+    open_terminal_settings(terminal, words, manual=True)
     terminal.wait(words["network.manualConfig.setup"])
     for width, height in ((160, 45), (40, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
-        terminal.wait("http://")
-        _, first_y = terminal.screen.require_text("http://")
-        address_copy = terminal.screen.require_text(copy, first_row=first_y, last_row=first_y+3)
-        if (width, height) == (40, 24):
-            for scheme in ("http://", "socks5h://"):
-                _, y = terminal.screen.require_text(scheme)
-                _, auth_y = terminal.screen.require_text(words["settings.proxyUserinfo"] + "@", first_row=y, last_row=y+2)
-                host = "127.0.0.1:17897"
-                x, _ = terminal.screen.require_text(host, first_row=auth_y+1, last_row=auth_y+2)
-                copy_x, _ = terminal.screen.require_text(copy, first_row=auth_y+1, last_row=auth_y+2)
-                assert copy_x == x + len(host) + 2, "copy icon is not next to its own address"
+        terminal.wait(words["network.manualConfig.authCommandHelp"][:15])
+        assert "pty-fixture" not in terminal.screen.text()
+        assert "http://" not in terminal_dialog_text(terminal, words, profile)
         preview.capture(terminal, output, f"manual-addresses-{width}x{height}", args)
-        terminal.click(*address_copy)
+        if width == 160:
+            command = clipboard_command(terminal, words)
+            assert b"pty-fixture" not in command and b"127.0.0.1" in command and b"NO_PROXY" not in command.upper()
+            terminal.wait_absent(receipt)
+            terminal.key(b"\t")  # The picker will return to this action after each copy.
+        terminal.key(b"\r")
         terminal.wait("tablet")
         preview.capture(terminal, output, f"accounts-{width}x{height}", args)
         offset = len(terminal.raw)
@@ -1618,7 +1780,7 @@ def exercise_desktop(preview, terminal, output, words, report, profile, args):
         cells = terminal.screen.cells
         terminal_y = text_point(terminal, words["terminal.title"])[1]
         desktop_y = text_point(terminal, words["dashboard.field.systemProxy"])[1]
-        tun_y = text_point(terminal, words["dashboard.network.virtualNIC"])[1]
+        tun_y = text_point(terminal, words["dashboard.network.tun"])[1]
         assert terminal_y < desktop_y < tun_y, terminal.screen.text()
         for y in (terminal_y, desktop_y, tun_y):
             check_network_switch("".join(cells[y]), on=y == desktop_y)
@@ -1635,33 +1797,22 @@ def exercise_desktop(preview, terminal, output, words, report, profile, args):
     terminal.exit()
     calls = json.loads(report.read_text())
     assert calls["service_changes"] == calls["terminal_changes"] == calls["tun_changes"] == calls["settings_writes"] == 0, calls
-    print("PASS desktop and terminal switches, restore hint and user TUN action", flush=True)
+    print("PASS desktop and terminal switches, disable hint and user TUN action", flush=True)
 
 
 def exercise_activation_command(preview, terminal, output, words, args):
-    import base64
-
     terminal.wait(words["dashboard.network.pending"])
     open_terminal_settings(terminal, words)
-    for line in words["network.terminalConfig.defaultHelp"].splitlines():
-        terminal.screen.require_text(line)
-    preview.capture(terminal, output, "terminal-default-160x45", args)
+    terminal.wait(words["terminal.activationCopy"])
+    preview.capture(terminal, output, "activation-command-160x45", args)
     terminal.resize(40, 24)
     terminal.settle()
-    command = "source '/home/demo/.config/lazyclash/shell/bash.sh'"
-    copy = "⧉"
-    copy_x, y = terminal.screen.require_text(copy)
-    last_x, _ = terminal.screen.require_text("bash.sh'", first_row=y, last_row=y+1)
-    assert copy_x - last_x - len("bash.sh'") == 2
+    terminal.wait(words["terminal.activationCopy"])
     preview.capture(terminal, output, "activation-command-40x24", args)
-    offset = len(terminal.raw)
-    terminal.key(b"\r")
-    terminal.wait(words["notification.copyRequested"])
-    expected = b"\x1b]52;c;" + base64.b64encode(command.encode())
-    terminal.wait_until(lambda: expected in terminal.raw[offset:], "Enter did not copy the full activation command")
+    assert clipboard_command(terminal, words) == b"source '/home/demo/.config/lazyclash/shell/bash.sh'"
     terminal.key(b"\x1b")
     terminal.exit()
-    print("PASS 40x24 activation command, two-cell gap and immediate Enter to copy", flush=True)
+    print("PASS 40x24 activation command and immediate Enter to copy", flush=True)
 
 
 def check_terminal_hint(preview, terminal, output, words, args, key):
@@ -1685,7 +1836,7 @@ def exercise_temporary_bash(preview, terminal, output, words, report, args):
     terminal.wait(words["terminal.useNow"])
     terminal.key(b"\t\r")
     terminal.wait_absent(words["terminal.temporaryTitle"])
-    assert words["network.manualConfig.viewApply"] not in terminal.screen.text()
+    assert words["network.manualConfig.variables"] not in terminal.screen.text()
     terminal.key(b"\r")
     for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
@@ -1703,42 +1854,26 @@ def exercise_temporary_bash(preview, terminal, output, words, report, args):
 def exercise_manual_commands(preview, terminal, output, words, args):
     terminal.wait(words["terminal.title"])
     check_terminal_hint(preview, terminal, output, words, args, "manual")
-    open_terminal_settings(terminal, words)
+    open_terminal_settings(terminal, words, manual=True)
     terminal.wait(words["network.manualConfig.setup"])
-    terminal.wait(words["network.manualConfig.viewRestore"])
-    for width, height in ((160, 45), (40, 16)):
+    terminal.wait(words["network.manualConfig.closeCommand"])
+    for width, height in ((120, 32), (80, 24), (40, 16)):
         terminal.resize(width, height)
         terminal.settle()
-        focus_control(terminal, words["network.manualConfig.viewApply"])
-        for which in ("viewApply", "viewRestore"):
-            label = words["network.manualConfig." + which]
-            if which == "viewRestore":
-                terminal.key(b"\x1b[Z\x1b[Z")
-            terminal.wait_until(lambda: focused(terminal, label), "Command did not receive focus: " + label)
-            preview.capture(terminal, output, f"manual-{which}-{width}x{height}", args)
-            offset = len(terminal.raw)
-            terminal.key(b"\r")
-            prompt = words["network.manualConfig.viewHelp"].encode()
-            terminal.wait_until(lambda: prompt in terminal.raw[offset:], "missing terminal command output", require_complete=False)
-            raw = bytes(terminal.raw[offset:])
-            command = raw.rsplit(b"\x1b[?1049l", 1)[-1].split(prompt, 1)[0]
-            assert b"\x1b[?1049l" in raw and b"\x1b]52;" not in raw and b"manual" in command.lower() and len(command) > 300, "selection must use the normal terminal"
-            offset = len(terminal.raw)
-            terminal.key(b"\r")
-            terminal.wait_until(lambda: b"\x1b[?1049h" in terminal.raw[offset:] and focused(terminal, label),
-                                "Terminal did not return to the selected command")
-            terminal.settle()
+        text = terminal.screen.text()
+        assert words["network.terminalConfig.default"] not in text
+        assert words["profiles.close"] in text and "127.0.0.1:17897" in text
+        preview.capture(terminal, output, f"manual-{width}x{height}", args)
+    apply = clipboard_command(terminal, words)
+    assert b"127.0.0.1:17897" in apply and b"NO_PROXY" not in apply.upper() and b"ALL_PROXY" in apply
+    terminal.key(b"\t")
+    close = clipboard_command(terminal, words)
+    assert b"HTTP_PROXY" in close and b"all_proxy" in close and b"127.0.0.1:17897" not in close and b"NO_PROXY" not in close.upper()
     terminal.key(b"\x1b")
-    terminal.wait_absent(words["network.manualConfig.viewRestore"])
+    terminal.wait_absent(words["network.manualConfig.closeCommand"])
     terminal.wait("Enter " + words["network.terminalConfig.title"])
-    assert terminal.screen.setting_control(words["terminal.title"], "⚙")
-    terminal.key(b"\r")
-    terminal.wait(words["network.manualConfig.setup"])
-    focus_control(terminal, words["network.manualConfig.viewRestore"])
-    terminal.key(b"\x1b")
-    terminal.wait_absent(words["network.manualConfig.viewRestore"])
     terminal.exit()
-    print("PASS selectable restore/apply commands in native scrollback at 160x45 and 40x16", flush=True)
+    print("PASS manual environment and close clipboard commands at 120x32, 80x24 and 40x16", flush=True)
 
 
 def exercise(preview, binary, output, language, profile, scenario, args):
@@ -1759,28 +1894,59 @@ def exercise(preview, binary, output, language, profile, scenario, args):
     terminal = fixture_terminal(preview, binary, report, language, profile, fixture)
     try:
         if scenario == "tun-notices":
-            terminal.wait(words["dashboard.network.virtualNIC"])
-            for confirm, outcome in (("tun.grant", "tun.enabled"), ("tun.disable", "tun.disabled")):
+            terminal.wait(words["dashboard.network.tun"])
+            for confirm, pending, outcome in (
+                ("tun.grant", "tun.authorizing", "tun.enabled"),
+                ("tun.disable", "tun.disabling", "tun.disabled"),
+                ("tun.enable", "tun.enabling", "tun.enabled"),
+            ):
                 x, y = terminal.screen.require_text(words["dashboard.overview.network"])
                 right = terminal.screen.cells[y].index("›", x)
-                _, row = terminal.screen.require_text(words["dashboard.network.virtualNIC"])
+                _, row = terminal.screen.require_text(words["dashboard.network.tun"])
                 terminal.click(right - 2, row)
                 terminal.wait(words[confirm])
-                terminal.key(b"\t\r")
                 if confirm == "tun.grant":
-                    terminal.wait(words["tun.authorizing"])
-                terminal.wait(words["tun.applying"])
+                    terminal.settle()
+                    preview.capture(terminal, output, "grant-160x45", args)
+                terminal.key(b"\t\r")
+                terminal.wait(words[pending])
                 terminal.wait(words[outcome])
                 shown = time.monotonic()
                 preview.capture(terminal, output, outcome, args)
                 assert words["tun.authorizing"] not in terminal.screen.text()
-                assert words["tun.applying"] not in terminal.screen.text()
+                assert words[pending] not in terminal.screen.text()
                 terminal.wait_absent(words[outcome])
                 assert time.monotonic() - shown >= 2.7, "TUN result disappeared too soon"
                 assert words["tun.authorizing"] not in terminal.screen.text()
             preview.capture(terminal, output, "cleared", args)
+            edit = words["dashboard.overview.network"]
+            click_point(terminal, heading_point(terminal, edit))
+            terminal.wait("17897 ❯")
+            terminal.settle()
+            click_point(terminal, terminal.screen.setting_control(words["dashboard.network.tun"], "⚙"))
+            terminal.wait(words["tun.settings.pinned"])
+            terminal.wait("1500")
+            terminal.wait("Mips")
+            terminal.settle()
+            for w, h in ((160,45), (80,24), (120,32), (160,45)):
+                terminal.resize(w, h)
+                terminal.settle()
+                terminal.wait(words["network.tunConfig.title"])
+                preview.capture(terminal, output, f"settings-{w}x{h}", args)
+            terminal.key(b"\x1b[B")
+            terminal.settle()
+            terminal.key(b"\r")
+            terminal.wait("gVisor")
+            terminal.wait("Mixed")
+            terminal.settle()
+            preview.capture(terminal, output, "stack-160x45", args)
+            terminal.key(b"\x1b")
+            terminal.wait_absent("gVisor")
+            terminal.key(b"\x1b")
+            terminal.wait_absent(words["network.tunConfig.policy"])
             terminal.exit()
-            assert json.loads(report.read_text())["tun_changes"] == 2
+            report_data = json.loads(report.read_text())
+            assert report_data["tun_changes"] == 3 and report_data["settings_writes"] == 0, report_data
             print(f"PASS {language}/{profile}: TUN authorization, enable and disable notices", flush=True)
             return
         if scenario == "start-limit":
@@ -1821,8 +1987,11 @@ def exercise(preview, binary, output, language, profile, scenario, args):
         if scenario == "desktop":
             exercise_desktop(preview, terminal, output, words, report, profile, args)
             return
+        if scenario == "terminal-settings":
+            exercise_terminal_settings(preview, terminal, output, words, profile, report, args)
+            return
         if scenario == "manual-credentials":
-            exercise_manual_credentials(preview, terminal, output, words, args)
+            exercise_manual_credentials(preview, terminal, output, words, profile, args)
             return
         if scenario == "temporary-bash":
             exercise_temporary_bash(preview, terminal, output, words, report, args)
@@ -1853,6 +2022,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                     terminal.wait(words[title])
                     if stage == "activate":
                         terminal.screen.require_text(words["terminal.activateTitle"])
+                        terminal.screen.require_text(words["terminal.activationCopy"])
                         terminal.screen.require_text(words["wizard.cancel"])
                         terminal.screen.require_text("exit")
                     preview.capture(terminal, output, f"{stage}-{width}x{height}", args)
@@ -1934,10 +2104,19 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             assert words["profiles.refresh_failed"] in screen, "profile card hid its unapplied changes"
 
         if scenario == "running":
+            def resize_overview(width, height):
+                # The clipped old layout can still show the quota without its
+                # expiry. Wait for the footer to reach the new bottom right.
+                quit_hint = words["dashboard.footer.quit"]
+                expected = (width - 2 - cell_width(quit_hint), height - 1)
+                terminal.resize_until(
+                    width, height,
+                    lambda: terminal.screen.find_text(quit_hint, first_row=height - 1) == expected,
+                    f"Overview footer did not reflow at {width}x{height}")
+
             action_positions = None
             for rows in (32, 33):
-                terminal.resize(120, rows)
-                terminal.settle()
+                resize_overview(120, rows)
                 assert subscription_usage(terminal) == expiry
                 positions = (text_point(terminal, words["dashboard.overview.service"]), text_point(terminal, lifecycle))
                 assert all(positions) and (action_positions is None or positions == action_positions), \
@@ -1951,21 +2130,18 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                 else:
                     assert "Mihomo · " + words["settings.userService"] in terminal.screen.text()
                 preview.capture(terminal, output, f"first-pair-120x{rows}", args)
-            terminal.resize(120, 10)
-            terminal.settle()
+            resize_overview(120, 10)
             assert_core_affordance(terminal, words, scenario, profile)
             assert "12.0 KB/s" in terminal.screen.text(), "short sidebar left the overview without rates"
             preview.capture(terminal, output, "short-sidebar-card-uptime", args)
             for width, height in ((93, 24), (94, 24), (80, 27), (80, 28)):
-                terminal.resize(width, height)
-                terminal.settle()
+                resize_overview(width, height)
                 screen = terminal.screen.text()
                 for value in ("2.2 MB/s", "12.0 KB/s", "AUTO ▾ → 新加坡 02"):
                     assert value in screen, f"{width}x{height} lost {value!r}:\n{screen}"
                 assert subscription_usage(terminal) == expiry
                 preview.capture(terminal, output, f"overview-{width}x{height}", args)
-            terminal.resize(160, 45)
-            terminal.settle()
+            resize_overview(160, 45)
 
         # The first observation may already focus a card. Start explicitly from
         # navigation before checking both safe Enter transitions.
@@ -1999,8 +2175,9 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             if scenario == "running" and width in (40, 80):
                 terminal.wait("12.0 KB/s")
                 screen = terminal.screen.text()
+                shell = words["dashboard.network.terminalShort" if width == 40 else "terminal.title"]
                 for text in (words["settings.userService"], words["dashboard.core.stop"],
-                             "日常订阅", words["terminal.title"], words["dashboard.network.virtualNIC"], "2.2 MB/s"):
+                             "日常订阅", shell, words["dashboard.network.tun"], "2.2 MB/s"):
                     assert text in screen, f"compact overview lost {text!r}:\n{screen}"
                 if width == 80:
                     assert subscription_usage(terminal) == expiry
@@ -2011,8 +2188,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             assert_borderless(terminal)
             preview.capture(terminal, output, "navigation-%dx%d" % (width, height), args)
             # Navigation's next Tab stop is the safe card-browsing surface.
-            terminal.key(b"\t")
-            terminal.settle()
+            tab_to_cards(terminal)
             assert_card_outline(terminal, profile, complete=scenario == "running" or height >= 32)
             preview.capture(terminal, output, "card-focus-%dx%d" % (width, height), args)
             if width >= 120:
@@ -2036,22 +2212,26 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                             assert_fixture_ip(terminal, words)
                             preview.capture(terminal, output, "ipInfo-card-%dx%d" % (width, height), args)
                 return_navigation(terminal, words)
-                terminal.key(b"\t")
-                terminal.settle()
+                tab_to_cards(terminal)
+            # Enter moves focus from the card to its heading. A quiet PTY
+            # before that frame can still contain the old card outline.
+            title = core_heading(terminal, words, scenario)
             terminal.key(b"\r")
+            terminal.wait_until(lambda: heading_focused(terminal, title), "Enter did not focus the core heading",
+                                timeout=4, interval=0.03, read_first=False)
             terminal.settle()
             assert_borderless(terminal)
             assert_core_affordance(terminal, words, scenario, profile, expect_focus=True)
             preview.capture(terminal, output, "control-focus-%dx%d" % (width, height), args)
             if width == 80:
                 inspect_core_management(preview, terminal, output, words, scenario, args, mouse=True)
-            terminal.key(b"\t")
+            tab_to_next_control(terminal, lambda: not heading_focused(terminal, title))
             terminal.settle()
             if scenario != "unavailable":
                 assert focused(terminal, lifecycle), "Tab from Manage did not focus the core switch"
             headings = [core_heading(terminal, words, scenario), words["dashboard.profile.active"],
                         words["dashboard.overview.network"], words["dashboard.overview.route"]]
-            tab_controls(terminal, expected, modes if profile != "no-color" else (), headings)
+            tab_controls(terminal, expected, modes, headings, profile)
             preview.capture(terminal, output, "tab-revealed-%dx%d" % (width, height), args)
             footer = terminal.screen.text().splitlines()[-1]
             if width < 54:
@@ -2072,7 +2252,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
                     x = terminal.screen.cells[y].index(refresh, title[0])
                     if terminal.screen.cells[y][x - 2] == "›":
                         break
-                terminal.key(b"\t")
+                tab_to_next_control(terminal)
             else:
                 raise AssertionError("Tab did not focus IP refresh")
             screen = terminal.screen
@@ -2084,6 +2264,8 @@ def exercise(preview, binary, output, language, profile, scenario, args):
             surface = screen.styles[y][stamp_x][1]
             for column, color in ((stamp_x, idle), (x, accent)):
                 mouse_event(terminal, 35, (column, y), "M")
+                if column == x and profile != "no-color":
+                    wait_ip_refresh_hover(terminal, x, y, accent, surface)
                 terminal.settle()
                 assert screen.cells[y][x - 2] == "›", "IP refresh lost its keyboard marker"
                 if profile != "no-color":
@@ -2127,7 +2309,7 @@ def exercise(preview, binary, output, language, profile, scenario, args):
         assert calls["website_github"] == calls["website_google"] == calls["website_cloudflare"] == calls["website_bilibili"] == 0, calls
         assert calls["service_changes"] == calls["modes"] == calls["selections"] == 0, calls
         assert calls["tun_changes"] == calls["terminal_changes"] == 0, calls
-        assert calls["settings_reads"] == 3 and calls["settings_writes"] == 0, calls
+        assert calls["settings_reads"] == 1 and calls["settings_writes"] == 0, calls
         assert calls["runtime_queries"] > 0, calls
         if scenario in ("stopped", "unavailable"):
             assert calls["ip_lookups"] == 0, calls
@@ -2153,7 +2335,7 @@ def main():
     parser.add_argument("--binary", type=Path, help="Use an existing TUI test binary (default: build a temporary one)")
     parser.add_argument("--lang", choices=["en", "zh-Hans"], action="append")
     parser.add_argument("--profile", choices=["truecolor", "256", "no-color"], action="append")
-    parser.add_argument("--scenario", choices=["running", "desktop", "stopped", "start-limit", "tun-notices", "unavailable", "mode-read-error", "drift", "pending", "direct", "ip-route", "websites", "manage-websites", "website-diagonal", "website-list", "manual-dash", "manual-nu", "manual-credentials", "activation-command", "terminal-toggle", "terminal-start", "temporary-bash", *PROFILE_SCENARIOS], action="append")
+    parser.add_argument("--scenario", choices=["running", "desktop", "stopped", "start-limit", "tun-notices", "unavailable", "mode-read-error", "drift", "pending", "direct", "ip-route", "websites", "manage-websites", "website-diagonal", "website-list", "manual-dash", "manual-nu", "manual-credentials", "activation-command", "terminal-settings", "terminal-toggle", "terminal-start", "temporary-bash", *PROFILE_SCENARIOS], action="append")
     sys.dont_write_bytecode = True
     import pty_driver as preview
     preview.capture_arguments(parser)

@@ -3,18 +3,11 @@ package widget
 import "github.com/nelvko/lazyclash/internal/tui/theme"
 
 // Shape is chosen by the caller. The zero value keeps rectangular faces.
-type Shape uint8
-
-const (
-	ShapeSquare Shape = iota
-	ShapeCapsule
-)
-
-func ShapeFor(capsule bool) Shape {
-	if capsule {
-		return ShapeCapsule
-	}
-	return ShapeSquare
+type Shape struct {
+	Capsule     bool // The terminal has both Powerline semicircles.
+	Decorations *Decorations
+	// Segment padding uses blank cells even on text-only terminals.
+	SegmentPadding *Decorations
 }
 
 // Each Powerline half occupies one of the control's existing padding cells.

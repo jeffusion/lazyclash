@@ -136,3 +136,29 @@ func TestInlineProfileEditorHeaderOnlyUsesShortMenuWording(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineProfileEditorSavesCompleteWindowedCRLFDocument(t *testing.T) {
+	const head = "# header\r\nrules:\r\n"
+	const row = "  - DOMAIN,edge.example.invalid,DIRECT\r\n"
+	const end = "  - MATCH,DIRECT"
+	original := head + strings.Repeat(row, 480) + end
+	m := inlineProfileEditorFixture(t, original)
+	var saved string
+	m.backend.(*profileClickBackend).saveDocument = func(_ context.Context, doc app.ProfileDocument, raw []byte) error {
+		if string(doc.Bytes) != original {
+			t.Fatal("opening the editor changed the original bytes")
+		}
+		saved = string(raw)
+		return nil
+	}
+	m, _ = update(m, tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl}, paste("\n# tail"))
+	m, _ = update(m, special(tea.KeyEscape), special(tea.KeyEnter))
+	if saved != "" || !m.profileDialogs.editor.inline.dirty {
+		t.Fatal("cancel and resume lost the pending changes")
+	}
+	m, cmd := update(m, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	m, _ = update(m, profileJobMessage(t, cmd))
+	if saved != original+"\r\n# tail" || m.failure != "" {
+		t.Fatal("saved bytes did not include the offscreen CRLF prefix and edited tail")
+	}
+}

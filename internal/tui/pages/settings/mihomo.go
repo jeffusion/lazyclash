@@ -38,7 +38,8 @@ func settingsTabs(o Options, width, inset int) layout.Block {
 	const minGap, maxGap = 2, 4
 	inner := width - 2*inset
 	tabs := widget.Tabs{
-		Variant: widget.LineTabs, Inset: inset,
+		Decorations: o.Decorations,
+		Variant:     widget.LineTabs, Inset: inset,
 		Selected: o.Tab.ID(), Focused: o.Focus, Plain: o.Monochrome, Dim: o.Dim,
 	}
 	total := 0
@@ -179,9 +180,6 @@ func coreSettingsRows(o Options, tab Tab, width int) []settingsRow {
 		rows = append(rows, o.group("settings.controlAPI"), externalControl)
 	case Network:
 		ipv6 := withTip(toggle("settings.ipv6"), "settings.ipv6.tooltip")
-		if s.TUN {
-			ipv6 = settingsRow{label: ipv6.label, tip: ipv6.tip, control: settingsReadOnly, value: tr("settings.tunIPv6On")}
-		}
 		keepAlive := tr("dashboard.control.off")
 		if p.KeepAlive().Enabled {
 			keepAlive = tr("dashboard.control.on")

@@ -17,6 +17,8 @@ import (
 	"github.com/nelvko/lazyclash/internal/mihomo"
 	"github.com/nelvko/lazyclash/internal/mihomo/release"
 	"github.com/nelvko/lazyclash/internal/prefs"
+	"github.com/nelvko/lazyclash/internal/service"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
@@ -28,6 +30,7 @@ type InstallPlan struct {
 	ExistingVersion   string
 	RunningVersion    string
 	ServiceActive     bool
+	NetworkAuthorized bool
 	Operation         string
 	FreeBytes         uint64
 	DiskKnown         bool
@@ -140,6 +143,7 @@ func (a *App) prepareInstallLocked(ctx context.Context, asset release.Info, loca
 		if err != nil {
 			block(err)
 		} else {
+			p.NetworkAuthorized = m.networkAdmin
 			p.ExistingVersion = m.Version
 			p.Operation = "update"
 			if m.Version == p.Release.Version {
@@ -158,13 +162,19 @@ func (a *App) prepareInstallLocked(ctx context.Context, asset release.Info, loca
 				if err == nil && status.Active && p.BlockedReason == "" {
 					p.RunningVersion, err = a.client(m, status.PID).Version(ctx)
 					if err != nil {
-						p.Warnings = append(p.Warnings, "Running service version is unavailable; the running process will be left untouched")
+						if p.NetworkAuthorized && p.Operation != "use existing" {
+							block(err)
+						} else {
+							p.Warnings = append(p.Warnings, "Running service version is unavailable; the running process will be left untouched")
+						}
 					}
 				}
 			}
-			raw, _ := json.Marshal([]string{target, m.ID, m.BinarySHA, m.SHA, m.Version, state, p.RunningVersion})
+			raw, _ := json.Marshal([]string{target, m.ID, m.BinarySHA, m.SHA, m.Version, state, p.RunningVersion, fmt.Sprint(m.networkAdmin)})
 			p.guard = digest(raw)
-			if p.Operation != "use existing" && state == "active" {
+			if p.Operation != "use existing" && m.networkAdmin {
+				p.Warnings = append(p.Warnings, "Replacing an authorized core requires administrator approval and restarts a running core")
+			} else if p.Operation != "use existing" && state == "active" {
 				p.Warnings = append(p.Warnings, "The running Mihomo process will keep its current binary until an explicit restart")
 			}
 		}
@@ -189,7 +199,7 @@ func (a *App) prepareInstallLocked(ctx context.Context, asset release.Info, loca
 		}
 	}
 	probeDirs := []string{a.Home}
-	if info, err := os.Lstat(filepath.Dir(bin)); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+	if info, err := os.Lstat(filepath.Dir(bin)); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && !p.NetworkAuthorized {
 		probeDirs = append(probeDirs, filepath.Dir(bin))
 	}
 	for _, dir := range probeDirs {
@@ -223,7 +233,7 @@ func planSeal(p InstallPlan) string {
 	return digest(append(raw, []byte(p.guard+"\x00"+p.localSHA+fmt.Sprint(p.reinstall))...))
 }
 
-// InstallCore never stops or restarts a running service. A plan is an immutable
+// Authorized replacements restart a running service. A plan is an immutable
 // review result; it is checked again under the same lock used for publication.
 func (a *App) InstallCore(ctx context.Context, plan InstallPlan, cfg download.Config, progress func(download.Progress)) (InstallResult, error) {
 	var result InstallResult
@@ -266,7 +276,7 @@ func (a *App) InstallCore(ctx context.Context, plan InstallPlan, cfg download.Co
 
 // installCoreLocked shares staging and validation between installation and upgrade.
 func (a *App) installCoreLocked(ctx context.Context, fresh InstallPlan, cfg download.Config, progress func(download.Progress), upgrading bool) (InstallResult, error) {
-	restart := upgrading && fresh.ServiceActive
+	restart := (upgrading || fresh.NetworkAuthorized) && fresh.ServiceActive
 	result := InstallResult{InstalledVersion: fresh.Release.Version, RunningVersion: fresh.RunningVersion, Operation: fresh.Operation, ActualPath: fresh.ActualPath, RestartRequired: fresh.ServiceActive && fresh.RunningVersion != fresh.Release.Version}
 	if fresh.Operation == "use existing" {
 		return result, nil
@@ -300,7 +310,7 @@ func (a *App) installCoreLocked(ctx context.Context, fresh InstallPlan, cfg down
 	} else if a.DownloadRelease != nil {
 		err = a.DownloadRelease(ctx, newBin, fresh.Release, cfg, progress)
 	} else {
-		err = release.Download(ctx, newBin, partial, fresh.Release, cfg, progress)
+		err = (release.Downloader{PartialPath: partial}).Download(ctx, newBin, fresh.Release, cfg, progress)
 	}
 	if err != nil {
 		return result, err
@@ -322,7 +332,7 @@ func (a *App) installCoreLocked(ctx context.Context, fresh InstallPlan, cfg down
 	if version != fresh.Release.Version {
 		return result, diag.New("diagnostic.install.stagedVersion", "staged Mihomo version differs from the reviewed version")
 	}
-	if upgrading {
+	if upgrading || fresh.NetworkAuthorized {
 		status, err := a.Service.Inspect(ctx)
 		if err != nil {
 			return result, err
@@ -332,10 +342,14 @@ func (a *App) installCoreLocked(ctx context.Context, fresh InstallPlan, cfg down
 		}
 	}
 	report("deploy", "Validating configuration and committing the staged installation")
+	asset := fresh.Release.Asset
+	if fresh.Local != "" {
+		asset = ""
+	}
 	if fresh.Operation == "install" {
-		err = a.installFreshLocked(ctx, newBin, version, func(detail string) { report("deploy", detail) })
+		err = a.installFreshLocked(ctx, newBin, version, asset, func(detail string) { report("deploy", detail) })
 	} else {
-		err = a.replaceCoreLocked(ctx, newBin, version, restart, progress)
+		err = a.replaceCoreLocked(ctx, newBin, version, asset, restart, progress)
 	}
 	if err != nil {
 		return result, err
@@ -361,7 +375,7 @@ type coreJournal struct {
 
 // A restarting upgrade keeps its rollback journal until the new process is
 // ready. Ordinary installation retains its existing no-restart contract.
-func (a *App) replaceCoreLocked(ctx context.Context, newBin, version string, restart bool, progress func(download.Progress)) (result error) {
+func (a *App) replaceCoreLocked(ctx context.Context, newBin, version, asset string, restart bool, progress func(download.Progress)) (result error) {
 	m, deployed, err := a.loadCurrent()
 	if err != nil {
 		return err
@@ -377,34 +391,60 @@ func (a *App) replaceCoreLocked(ctx context.Context, newBin, version string, res
 		return err
 	}
 	defer candidate.Close()
-	if candidate.filesChanged() {
-		status, err := a.profileServiceStatus(ctx)
+	var status service.Status
+	if candidate.filesChanged() || m.networkAdmin {
+		status, err = a.profileServiceStatus(ctx)
 		if err != nil {
 			return err
 		}
+	}
+	if candidate.filesChanged() {
 		if status.Active && !restart {
 			return diag.New("diagnostic.geo.runningRepair", "the replacement core needs different GEO files; stop the service before replacing it without a restart")
 		}
-		// Repair the deployed generation first. Its old binary must also accept
-		// these exact files, since the binary replacement may still roll back.
+		// The old binary must also accept these exact files because the
+		// binary replacement can still roll back after a GEO repair.
 		if err := a.validateGeoCandidateConfig(ctx, bin, cfg, candidate); err != nil {
 			return err
 		}
-		if err := a.publishPreparedGeo(ctx, old, m, cfg, status, candidate); err != nil {
-			return err
-		}
-		m, deployed, err = a.loadCurrent()
-		if err != nil {
-			return err
-		}
-		old, cfg = deployed.target, deployed.raw
 	}
+	previous := m
 	oldSHA := m.BinarySHA
 	m.BinarySHA, err = fileDigest(newBin)
 	if err != nil {
 		return err
 	}
-	m.Version = version
+	m.Version, m.CoreAsset = version, asset
+	allowOccupied := false
+	if m.networkAdmin {
+		if status.Active != restart {
+			return generationChanged()
+		}
+		if os.Geteuid() != 0 {
+			return a.publishPermission(ctx, previous, m, deployed, cfg, newBin, status, false, candidate)
+		}
+		// System instances keep their root-owned binary replacement and
+		// restart journal. Approval still precedes a possible GEO repair.
+		req := tun.Change{Approval: a.tunApproval(m), Operation: tun.NewOperation(), Previous: oldSHA}
+		approval, err := a.authorizePermission(ctx, req, newBin, deployed, status)
+		if err != nil {
+			return err
+		}
+		if err := approval.Close(); err != nil {
+			return err
+		}
+		allowOccupied = a.dormantUpgrade(ctx, previous, status)
+	}
+	if candidate.filesChanged() {
+		if err := a.publishPreparedGeo(ctx, old, previous, cfg, status, candidate); err != nil {
+			return err
+		}
+		previous, deployed, err = a.loadCurrent()
+		if err != nil {
+			return err
+		}
+		old, cfg, m.GeoSources = deployed.target, deployed.raw, previous.GeoSources
+	}
 	tx, err := a.stageGeneration(old, m, cfg, candidate)
 	if err != nil {
 		return err
@@ -462,12 +502,18 @@ func (a *App) replaceCoreLocked(ctx context.Context, newBin, version string, res
 		if err := a.restartReady(ctx, m); err != nil {
 			return diag.New("diagnostic.upgrade.restart", "new Mihomo failed to restart; attempting rollback: %w", err)
 		}
-		running, err := a.client(m, 0).Version(ctx)
-		if err != nil {
-			return err
-		}
-		if mihomo.CompareVersions(running, version, mihomo.ChannelStable) != mihomo.UpdateCurrent {
-			return diag.New("diagnostic.upgrade.runningVersion", "running Mihomo does not match the upgraded version; attempting rollback")
+		if m.networkAdmin {
+			if err := a.confirmPermission(ctx, m, tx.New, allowOccupied); err != nil {
+				return diag.New("diagnostic.upgrade.restart", "new Mihomo failed to restart; attempting rollback: %w", err)
+			}
+		} else {
+			running, err := a.client(m, 0).Version(ctx)
+			if err != nil {
+				return err
+			}
+			if mihomo.CompareVersions(running, version, mihomo.ChannelStable) != mihomo.UpdateCurrent {
+				return diag.New("diagnostic.upgrade.runningVersion", "running Mihomo does not match the upgraded version; attempting rollback")
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {

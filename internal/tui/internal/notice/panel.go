@@ -155,7 +155,7 @@ func (p *Panel) renderContents(items []Item, width, height int, options View) (s
 func (p *Panel) renderDetail(item Item, locale i18n.Localizer, options View) (string, []layout.Region) {
 	paint := Colors(item.Kind)
 	body, extra := Body(item, locale, ""), Extra(item)
-	prefix := paint.prefix(options.Icons)
+	prefix := paint.prefix(options)
 	prefixWidth := ansi.StringWidth(prefix)
 	id := fmt.Sprintf("notification.panel.dismiss.%d", item.ID)
 	close := paint.button(id, options.Icons.Glyph(widget.IconClose), widget.ButtonIcon, p.Bounds.W, options)

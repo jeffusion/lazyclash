@@ -27,27 +27,17 @@ func (o State) statusText(summary, detail string) string {
 
 func (o State) DesktopStatus() widget.StatusControl {
 	control := o.networkStatus()
-	on, action := o.desktop()
-	control.Toggle.On, control.Toggle.Disabled = on, action == ""
-	if !o.HasDesktop() || o.StateUnavailable {
+	s := o.Snapshot.SystemProxy
+	control.Toggle.On = s.State == "on"
+	control.Toggle.Disabled = o.Busy || o.StateUnavailable || !o.HasDesktop() ||
+		!(s.State == "on" && s.CanDisable || s.State == "off" && s.CanEnable)
+	switch {
+	case o.StateUnavailable:
 		control.Message = o.Locale.T("dashboard.status.unknown")
-		if !o.StateUnavailable {
-			control.Message = o.Locale.T("dashboard.status.unavailable")
-		}
-		return control
-	}
-	state := o.Snapshot.SystemProxy.State
-	switch state {
-	case "on", "off":
-	case "unavailable", "unapplied", "conflict":
-		control.Toggle.Disabled = true
-		control.Message, control.Color = o.Locale.T("system.summary."+state), theme.Warning
-	case "error":
-		control.Toggle.Disabled = true
+	case !o.HasDesktop():
+		control.Message = o.Locale.T("dashboard.status.unavailable")
+	case s.State != "on" && s.State != "off":
 		control.Message = o.Locale.T("dashboard.status.unknown")
-	default:
-		control.Message = o.Locale.T("dashboard.status.unknown")
-		return control
 	}
 	if o.desktopPending() {
 		control.Toggle.Pending, control.Message = true, o.statusText("dashboard.network.updating", "system.updating")
@@ -87,6 +77,15 @@ func (o State) TerminalStatus() widget.StatusControl {
 		}
 		return control
 	}
+	if t.ShowExternal() {
+		control.Message = o.statusText("dashboard.network.external", "terminal.state.external")
+		if s.TerminalCanOpenBash() {
+			control.HintKey = "dashboard.network.temporaryHelp"
+		} else if t.State == "unsupported" {
+			control.HintKey = "dashboard.network.manualHelp"
+		}
+		return control
+	}
 	switch t.State {
 	case "off", "on":
 	case "uninstalled":
@@ -114,7 +113,7 @@ func (o State) TerminalStatus() widget.StatusControl {
 		switch key {
 		case "dashboard.network.temporary":
 			control.HintKey, control.Color = "dashboard.network.temporaryHelp", theme.Accent
-		case "dashboard.network.manual", "network.manualConfig.setup", "network.manualConfig.address":
+		case "network.manualConfig.setup":
 			key = "dashboard.network.manual"
 			control.HintKey = "dashboard.network.manualHelp"
 		}
@@ -128,17 +127,27 @@ func (o State) TerminalStatus() widget.StatusControl {
 func (o State) TUNStatus() widget.StatusControl {
 	tr, s := o.Locale.T, o.Snapshot
 	control := o.networkStatus()
-	// The switch edits the saved policy, including when Mihomo has yet to apply it.
 	control.Toggle.On = s.TUN
+	if s.Service.Active && s.TUNActual != nil {
+		control.Toggle.On = *s.TUNActual
+	}
 	switch {
 	case o.StateUnavailable:
 		control.Toggle.Disabled, control.Message = true, tr("dashboard.status.unknown")
 	case !s.Capabilities.TUN.Supported || !s.Installed:
 		control.Toggle.Disabled, control.Message = true, tr("dashboard.status.unavailable")
+	case o.PendingOperation == "tun.enabling" || o.PendingOperation == "tun.disabling":
+		control.Toggle.Pending, control.Message = true, tr(o.PendingOperation)
 	case o.PendingOperation == "tun":
 		control.Toggle.Pending, control.Message = true, o.statusText("dashboard.network.updating", "tun.applying")
 	case o.TUNIssue() != "":
 		control.Toggle.Disabled, control.Message = true, tr("dashboard.status.unknown")
+	case s.TUNNetworkError:
+		control.Toggle.Disabled, control.Message, control.Color = true, tr("tun.network_error"), theme.Warning
+	case s.TUNOccupied:
+		control.Toggle.Disabled, control.Message, control.Color = true, tr("tun.occupied"), theme.Warning
+	case s.Capabilities.TUNNeedsRepair:
+		control.Message, control.Color = tr("tun.repair"), theme.Warning
 	case !s.Service.Active && (s.Service.State == "inactive" || s.Service.State == "failed"):
 		control.OnLabel = tr("tun.onNextStart")
 	case o.TUNRoutingUnknown():
@@ -170,12 +179,8 @@ func (o State) ManualStatusKey() string {
 		return issue.Reason
 	case o.Snapshot.TerminalProxy.CanStartBash:
 		return "dashboard.status.unknown"
-	case o.Overview:
-		return "dashboard.network.manual"
-	case shellproxy.ManualShell(o.Snapshot.TerminalProxy.Shell):
-		return "network.manualConfig.setup"
 	default:
-		return "network.manualConfig.address"
+		return "network.manualConfig.setup"
 	}
 }
 
@@ -200,21 +205,5 @@ func ActivationCommand(status shellproxy.Status) string {
 	return ""
 }
 
-func (o State) HostTUN() bool {
-	c := o.Snapshot.Capabilities
-	return c.TUNScope == "host" || c.TUNScope == "" && c.Scope == "system"
-}
-
-func (o State) TUNSettingsTitleKey() string {
-	if o.HostTUN() {
-		return "network.tunConfig.hostTitle"
-	}
-	return "network.tunConfig.title"
-}
-
-func (o State) TUNLabel() string {
-	if o.HostTUN() {
-		return o.Locale.T("dashboard.network.tun")
-	}
-	return o.Locale.T("dashboard.network.virtualNIC")
-}
+func (o State) TUNSettingsTitleKey() string { return "network.tunConfig.title" }
+func (o State) TUNLabel() string            { return o.Locale.T("dashboard.network.tun") }

@@ -106,6 +106,9 @@ func (m *Model) mouse(event tea.MouseMsg) tea.Cmd {
 		m.notificationAction(m.notification.Panel.Mouse(event))
 		return nil
 	case layerMenu:
+		if click, ok := event.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft && m.routeMembers != nil && m.routeMembers.choices != nil {
+			return m.applyRouteMember(m.memberClick(click))
+		}
 		return m.applyMenuResult(m.menu.Mouse(event))
 	case layerNetwork:
 		if handled, cmd := m.textareaMouse(event); handled {
@@ -167,6 +170,8 @@ func (m *Model) mouse(event tea.MouseMsg) tea.Cmd {
 			m.wizard.Scroll = max(0, m.wizard.Scroll+d)
 		} else if m.page == "logs" {
 			m.applyLogs(m.logs.Scroll(d, m.logViewport()))
+		} else if m.page == "proxies" && layer == layerPage {
+			m.scrollProxies(k, d)
 		} else {
 			m.scroll = max(0, m.scroll+d)
 		}

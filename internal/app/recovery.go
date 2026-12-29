@@ -26,8 +26,6 @@ type reloadProcess struct {
 }
 
 type pending struct {
-	PreviousTerminalDefault *bool `json:"previous_terminal_default,omitempty"`
-
 	Geo                *geoTransition `json:"geo,omitempty"`
 	Reloading          *reloadProcess `json:"reloading,omitempty"`
 	ModePatch          bool           `json:"mode_patch,omitempty"`
@@ -47,9 +45,10 @@ func cleanupContext() (context.Context, context.CancelFunc) {
 }
 
 const (
-	applyJournalName   = "apply-pending.json"
-	coreJournalName    = "core-pending.json"
-	installJournalName = "install-pending.json"
+	permissionJournalName = "permission-pending.json"
+	applyJournalName      = "apply-pending.json"
+	coreJournalName       = "core-pending.json"
+	installJournalName    = "install-pending.json"
 )
 
 // Read-only observers must leave interrupted transactions for a managing process.
@@ -65,7 +64,7 @@ func (a *App) hasRecoveryJournalExcept(owner string) (bool, error) {
 }
 
 func (a *App) hasGenerationJournalExcept(owner string) (bool, error) {
-	return a.journalExists(owner, coreJournalName, applyJournalName, installJournalName, removalJournalName)
+	return a.journalExists(owner, permissionJournalName, coreJournalName, applyJournalName, installJournalName, removalJournalName)
 }
 
 func (a *App) journalExists(owner string, names ...string) (bool, error) {
@@ -110,6 +109,9 @@ func (a *App) recoverWithApply(ctx context.Context, expected []byte) error {
 
 func (a *App) recoverGenerations(ctx context.Context, expected []byte) error {
 	if expected == nil {
+		if err := a.recoverPermission(ctx, nil); err != nil {
+			return err
+		}
 		if err := a.recoverCore(ctx, nil); err != nil {
 			return err
 		}
@@ -153,9 +155,6 @@ func (a *App) recoverGenerations(ctx context.Context, expected []byte) error {
 		return diag.New("diagnostic.recovery.invalidJournal", "invalid recovery journal; manual inspection required")
 	}
 	if p.HotReload && (p.OldGuard == "" || p.NewGuard == "") {
-		return diag.New("diagnostic.recovery.invalidJournal", "invalid recovery journal; manual inspection required")
-	}
-	if p.PreviousTerminalDefault != nil && (p.TUNChange != nil || p.OldGuard == "" || p.NewGuard == "") {
 		return diag.New("diagnostic.recovery.invalidJournal", "invalid recovery journal; manual inspection required")
 	}
 	if p.TUNChange != nil && (!p.HotReload || p.ListenerPatch || p.ModePatch || !tun.ValidOperation(p.TUNChange.Operation) || p.OldGuard == "" || p.NewGuard == "") {
@@ -290,9 +289,6 @@ func (a *App) recoverGenerations(ctx context.Context, expected []byte) error {
 		if readyErr != nil {
 			return diag.New("diagnostic.recovery.serviceFailed", "configuration restored but service recovery failed: %w", readyErr)
 		}
-	}
-	if err := a.saveTerminalDefaultLocked(ctx, p.PreviousTerminalDefault); err != nil {
-		return err
 	}
 	if p.Geo != nil {
 		return a.finishGeoJournal(p, raw)

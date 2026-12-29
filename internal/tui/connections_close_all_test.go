@@ -271,21 +271,59 @@ func TestConnectionInspectorCannotActivateHiddenCloseAfterResize(t *testing.T) {
 	}
 }
 
-type connectionsRefreshProbe struct {
-	*fakeBackend
-	snapshots int
-}
-
-func (b *connectionsRefreshProbe) Snapshot(ctx context.Context) (app.Snapshot, error) {
-	b.snapshots++
-	return b.fakeBackend.Snapshot(ctx)
+func TestConnectionCloseOnlyRefreshesSettingsWhenNeeded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		all     bool
+		failed  bool
+		pending bool
+		reads   int
+	}{
+		{name: "single"},
+		{name: "all", all: true},
+		{name: "failure", failed: true, reads: 1},
+		{name: "refresh in flight", all: true, pending: true, reads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &actionRefreshProbe{fakeBackend: &fakeBackend{
+				closeConnection: func(context.Context, string, time.Time) error {
+					if tc.failed {
+						return errors.New("connection ownership changed")
+					}
+					return nil
+				},
+				closeAllConnections: func(context.Context) error { return nil },
+			}}
+			m := connectionsModel(t, b.fakeBackend)
+			m.backend = b
+			if tc.pending {
+				m.refreshCoreStatus()
+				defer m.stopCoreStatus()
+			}
+			var cmd tea.Cmd
+			if tc.all {
+				m, _ = clickTarget(t, m, "conn.close-all")
+				m, cmd = update(m, key("y"))
+			} else {
+				m, _ = update(m, key("x"))
+				m, cmd = clickTarget(t, m, "conn.close")
+			}
+			m, _ = update(m, actionCmd(t, cmd)())
+			if m.busy || b.snapshots != tc.reads || (m.failure != "") != tc.failed {
+				t.Fatalf("busy=%t snapshots=%d failure=%q", m.busy, b.snapshots, m.failure)
+			}
+			if !tc.failed && len(m.filteredConnections()) != 2 {
+				t.Fatal("the close receipt invented a replacement connection sample")
+			}
+		})
+	}
 }
 
 func TestConnectionsRetiredRefreshKeysCannotReadSnapshotOrRestart(t *testing.T) {
 	for _, detail := range []bool{false, true} {
 		for _, input := range []tea.KeyPressMsg{key("g"), {Code: 'r', Mod: tea.ModCtrl}} {
 			t.Run(fmt.Sprintf("detail=%v/%s", detail, input.String()), func(t *testing.T) {
-				b := &connectionsRefreshProbe{fakeBackend: &fakeBackend{}}
+				b := &actionRefreshProbe{fakeBackend: &fakeBackend{}}
 				m := connectionsModel(t, b.fakeBackend)
 				m.backend = b
 				if detail {

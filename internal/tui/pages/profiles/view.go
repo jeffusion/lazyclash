@@ -70,7 +70,7 @@ func (m View) profilesInstallNotice(width int, empty bool) layout.Block {
 		notice.Lines = append(notice.Lines, strings.Split(layout.Wrap(theme.Render(reason, theme.Warning, theme.Background, false), width), "\n")...)
 		return notice
 	}
-	options := widget.ButtonOptions{Kind: widget.ButtonPrimary, Surface: theme.Background,
+	options := widget.ButtonOptions{Decorations: m.Decorations, Kind: widget.ButtonPrimary, Surface: theme.Background,
 		Focused: m.Focus == "profiles.install", Hovered: m.Hover == "profiles.install", Disabled: m.Quitting, Plain: m.Plain, Dim: m.Dim}
 	room := width
 	if !empty {
@@ -116,7 +116,7 @@ func (m View) Toolbar(width int) layout.Block {
 	if importing {
 		actionID, label, kind = CancelImportID, cancelLabel, widget.ButtonText
 	}
-	action := widget.Button(label, widget.ButtonOptions{Kind: kind, Surface: theme.Background, Compact: true, Plain: m.Plain,
+	action := widget.Button(label, widget.ButtonOptions{Decorations: m.Decorations, Kind: kind, Surface: theme.Background, Compact: true, Plain: m.Plain,
 		Width: ansi.StringWidth(cancelLabel), Hovered: m.Hover == actionID, Focused: m.Focus == actionID,
 		Disabled: m.Quitting || m.Busy && !importing})
 	var trailing layout.Block
@@ -127,7 +127,7 @@ func (m View) Toolbar(width int) layout.Block {
 		}
 		trailing = layout.Block{Lines: []string{action}, Targets: []layout.Region{hit}}
 	}
-	body := widget.Input(input, widget.InputOptions{ID: "profiles.url", Icons: m.Icons, ClearID: "profiles.url.clear", ClearHovered: m.Hover == "profiles.url.clear", ClearFocused: m.Focus == "profiles.url.clear", Width: fieldWidth, Surface: theme.Background,
+	body := widget.Input(input, widget.InputOptions{Decorations: m.Decorations, ID: "profiles.url", Icons: m.Icons, ClearID: "profiles.url.clear", ClearHovered: m.Hover == "profiles.url.clear", ClearFocused: m.Focus == "profiles.url.clear", Width: fieldWidth, Surface: theme.Background,
 		Focused: m.Focus == "profiles.url", Hovered: m.Hover == "profiles.url", Invalid: invalid,
 		Disabled: disabled, Trailing: trailing, TrailingActiveWhenDisabled: importing && !m.Quitting})
 	if inline {
@@ -163,7 +163,7 @@ func (m View) buttonOptions(b button, surface string) widget.ButtonOptions {
 	if b.Primary {
 		kind = widget.ButtonPrimary
 	}
-	options := widget.ButtonOptions{Kind: kind, Surface: surface,
+	options := widget.ButtonOptions{Decorations: m.Decorations, Kind: kind, Surface: surface,
 		Focused: m.Focus == b.ID && b.ID != "", Hovered: m.Hover == b.ID && b.ID != "",
 		Disabled: b.ID == "" || m.Busy || m.Quitting, Plain: b.ID != "" && m.Plain}
 	if b.ID == "profiles.add" {
@@ -177,7 +177,7 @@ func (m View) toolbarButtons(width int) layout.Block {
 	const faceWidth = 8
 	importLabel := m.Locale.T("profiles.add")
 	if m.ImportActive {
-		importLabel = m.Spinner + " " + m.Locale.T("profiles.importing_short")
+		importLabel = m.Decorations.Spinner(m.Spinner+" ", theme.Muted) + m.Locale.T("profiles.importing_short")
 	}
 	buttons := []button{{"profiles.add", importLabel, true}, {"profiles.create", m.Locale.T("profiles.create"), false}}
 	body := layout.Block{Lines: []string{""}}
@@ -244,11 +244,8 @@ func (m View) paintProfileCard(grid Grid, index, width, height int, reason []str
 	prefix, grip := "", ""
 	focused := dragging && d.SourceFocused || !dragging && m.Focus == id
 	if nameStart > 1 {
-		grip = m.Icons.DragGrip(dragging, draggable && !d.Active() && hovered, surface, false)
-		// The Nerd slot includes a pointer cell. Keep the glyph itself when
-		// the profile title uses the compact two-cell inset instead of adding
-		// an ellipsis while truncating that slot.
-		prefix = layout.Slice(grip, 0, nameStart-1)
+		grip = m.Icons.DragGrip(m.Decorations, nameStart-1, dragging, draggable && !d.Active() && hovered, surface, false)
+		prefix = layout.Pad(grip, nameStart-1)
 	}
 	// Keep the keyboard focus marker in the last cell before the name.
 	if nameStart > 0 {
@@ -282,7 +279,11 @@ func (m View) paintProfileCard(grid Grid, index, width, height int, reason []str
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	picture := profileCardSurface(lines, width, surface, selected, titleRow > 0 && !m.Plain && !m.Dim)
+	rail := widget.NoRail
+	if selected {
+		rail = widget.RailLeft
+	}
+	picture := m.profileCardSurface(lines, width, surface, rail, titleRow > 0 && !m.Plain && !m.Dim)
 	if detailHit.ID != "" && m.Focus == detailHit.ID && detailHit.X > 1 && !background {
 		marker := theme.Render(widget.IconFocus, theme.Focus, surface, false)
 		layout.PutRows(picture, detailHit.X-1, detailHit.Y, marker, width)
@@ -290,7 +291,13 @@ func (m View) paintProfileCard(grid Grid, index, width, height int, reason []str
 	// Only the content and original top padding belong to the card's hit area.
 	parent := layout.Region{ID: id, W: width, H: len(picture), TitleRow: uint8(titleRow + 1)}
 	if grid.bottomEdge {
-		picture = append(picture, profileCardEdge(width, surface, selected, false))
+		picture = append(picture, m.Decorations.GridEdge(width, surface, rail, false))
+	} else if !m.Dim && !m.Plain {
+		if titleRow == 0 {
+			picture[0] = m.Decorations.CompactGridRow(picture[0], surface, selected, true)
+		}
+		last := len(picture) - 1
+		picture[last] = m.Decorations.CompactGridRow(picture[last], surface, selected, false)
 	}
 	var targets []layout.Region
 	x, labelWidth := 1+nameStart, ansi.StringWidth(label)
@@ -301,7 +308,7 @@ func (m View) paintProfileCard(grid Grid, index, width, height int, reason []str
 		}
 	}
 	if draggable && labelWidth > 0 {
-		// F1 belongs to the card. Pointer events over the name go to its drag handle.
+		// Keyboard help belongs to the card. Pointer events over the name go to its drag handle.
 		titleHit := layout.Region{ID: dragID, X: x, Y: titleRow, W: labelWidth, H: 1, Tooltip: parent.Tooltip}
 		if titleHit.Tooltip.Text != "" {
 			titleHit.Tooltip.TextAnchor = image.Rect(0, 0, labelWidth, 1)
@@ -337,7 +344,8 @@ func (m View) profileCardDetails(info app.ProfileInfo, area layout.Region, surfa
 	}
 	width := area.W
 	details := profileview.Details(info, time.Now(), m.Locale, width, profileview.DetailOptions{
-		Surface: surface, Status: status, LabelExpiry: true,
+		Decorations: m.Decorations,
+		Surface:     surface, Status: status, LabelExpiry: true,
 	})
 	cancel := ""
 	progressWidth := width
@@ -475,7 +483,7 @@ func (m View) validationDownload(validation Validation, surface string, width, p
 		ratio := min(1, float64(p.Downloaded)/float64(p.Total))
 		percent := fmt.Sprintf("%.0f%%", ratio*100)
 		if room := progressWidth - ansi.StringWidth(details[row]) - percentWidth - 1; room >= 10 {
-			bar := widget.Progress{Style: widget.ProgressThin, Width: room, Surface: surface, FullColor: theme.Accent, EmptyColor: theme.Border}
+			bar := widget.Progress{Decorations: m.Decorations, Style: widget.ProgressThin, Width: room, Surface: surface, FullColor: theme.Accent, EmptyColor: theme.Border}
 			details[row] = layout.Pair(details[row], bar.ViewAs(ratio), progressWidth-percentWidth)
 		}
 		details[row] = layout.Pair(details[row], percent, progressWidth)
@@ -579,28 +587,15 @@ func (m View) appendProfileCardTargets(hits []layout.Region, card layout.Region,
 	return append(hits, card)
 }
 
-func profileCardEdge(width int, surface string, selected, top bool) string {
-	fill, stripe := "▀", "▘"
-	if top {
-		fill, stripe = "▄", "▖"
-	}
-	start := ""
-	if selected {
-		start = theme.Render(stripe, theme.Accent, theme.Background, false)
-		width--
-	}
-	return start + theme.Render(strings.Repeat(fill, width), surface, theme.Background, false)
-}
-
-func profileCardSurface(lines []string, width int, surface string, selected, halfTop bool) []string {
+func (m View) profileCardSurface(lines []string, width int, surface string, rail widget.GridRail, halfTop bool) []string {
 	marker := " "
-	if selected {
+	if rail != widget.NoRail {
 		marker = theme.Render("▌", theme.Accent, surface, false)
 	}
 	rows := make([]string, len(lines))
 	for i, line := range lines {
 		if i == 0 && halfTop {
-			rows[i] = profileCardEdge(width, surface, selected, true)
+			rows[i] = m.Decorations.GridEdge(width, surface, rail, true)
 			continue
 		}
 		rows[i] = theme.Render(layout.Pad(marker+layout.Crop(line, max(0, width-3)), width), theme.Foreground, surface, false)

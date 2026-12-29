@@ -1,6 +1,10 @@
 {
   "diagnostic.api.selectUncertain": "The selection may have taken effect. Check the proxy list. %w",
   "diagnostic.runtime.selectionChanged": "The core, configuration or proxy member changed. Check the current proxy list.",
+  "proxies.list_changed": "The list changed. Click again when it settles.",
+  "proxies.list_unconfirmed": "Wait for the list to settle, close this notice, then click the node.",
+  "proxies.menu_changed": "Click again once it settles.",
+  "proxies.menu_unconfirmed": "Click here, then pick a node.",
   "proxies.search_placeholder": "Search proxy groups or nodes…",
   "proxies.search_group_placeholder": "Search nodes in this group…",
   "proxies.search_no_members_match": "No matching nodes",
@@ -46,6 +50,7 @@
   "proxies.timeout": "Timeout",
   "proxies.test_failed": "Failed",
   "proxies.switching": "Switching",
+  "proxies.checking_selection": "Checking the selected node…",
   "proxies.locate.tooltip": "Locate current node",
   "proxies.test.no_latency": "%s returned no latency results",
   "proxies.test.timeouts": "%d timed out",

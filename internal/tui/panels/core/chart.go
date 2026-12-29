@@ -51,39 +51,46 @@ func (h Rates) observe(p download.Progress, now time.Time) Rates {
 	return append(h[:len(h):len(h)], next)
 }
 
-// Map timestamps to horizontal distance. A resumed byte offset is only a
-// baseline. Draw neither an initial spike nor a line across missing samples.
-func (h Rates) plot(width, height int) []byte {
-	cells := make([]byte, width*height)
-	if len(h) == 0 || width == 0 || height == 0 {
-		return cells
-	}
+// Each segment uses the same normalized time and rate in both renderers.
+// A resumed offset is only a baseline. Never connect across a missing rate.
+func (h Rates) segments(draw func(x0, y0, x1, y1 float64)) {
 	var peak float64
 	for _, p := range h {
 		peak = max(peak, p.rate)
 	}
 	if peak <= 0 {
-		return cells
+		return
 	}
 	end := h[len(h)-1].At
 	span := max(time.Second, end.Sub(h[0].At))
-	plot := func(x, y int) {
-		cells[y/4*width+x/2] |= layout.BrailleBit(x, y)
-	}
-	var prevX, prevY int
+	var prevX, prevY float64
 	for i, p := range h {
 		if p.rate <= 0 {
 			continue
 		}
-		x := int(math.Round((1 - float64(end.Sub(p.At))/float64(span)) * float64(width*2-1)))
-		y := int(math.Round((1 - 0.92*p.rate/peak) * float64(height*4-1)))
-		if i > 0 && h[i-1].rate > 0 {
-			layout.RasterLine(prevX, prevY, x, y, plot)
-		} else {
-			plot(x, y)
+		x := 1 - float64(end.Sub(p.At))/float64(span)
+		y := 1 - .92*p.rate/peak
+		if i == 0 || h[i-1].rate <= 0 {
+			prevX, prevY = x, y
 		}
+		draw(prevX, prevY, x, y)
 		prevX, prevY = x, y
 	}
+}
+
+func (h Rates) plot(width, height int) []byte {
+	cells := make([]byte, width*height)
+	if width == 0 || height == 0 {
+		return cells
+	}
+	plot := func(x, y int) {
+		cells[y/4*width+x/2] |= layout.BrailleBit(x, y)
+	}
+	col := func(x float64) int { return int(math.Round(x * float64(width*2-1))) }
+	row := func(y float64) int { return int(math.Round(y * float64(height*4-1))) }
+	h.segments(func(x0, y0, x1, y1 float64) {
+		layout.RasterLine(col(x0), row(y0), col(x1), row(y1), plot)
+	})
 	return cells
 }
 

@@ -132,8 +132,7 @@ rules: ["MATCH,PROXY"]
 	httpClient := &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	client := Client{BaseURL: "http://" + controller, Secret: secret, HTTP: httpClient}
 	stopDefault := startIntegrationCore(t, ctx, bin, home, paths["default"], client)
-	mixedAddress := net.JoinHostPort("127.0.0.1", strconv.Itoa(mixedPort))
-	waitIntegrationMixed(t, ctx, mixedAddress)
+	waitIntegrationListener(t, ctx, mixedPort)
 	if cfg, err := client.Configuration(ctx); err != nil || cfg.Mode != "rule" {
 		t.Fatalf("fresh core mode: %q, error %v", cfg.Mode, err)
 	}
@@ -156,19 +155,20 @@ rules: ["MATCH,PROXY"]
 	proxyTransport := &http.Transport{Proxy: http.ProxyURL(proxy)}
 	t.Cleanup(proxyTransport.CloseIdleConnections)
 	throughCore := &http.Client{Transport: proxyTransport, Timeout: 2 * time.Second}
-	resp, err := throughCore.Get(origin.URL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.URL, nil)
 	testutil.NoError(t, err)
+	resp := integrationProxyGET(t, throughCore, req)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("fresh core could not reach the local origin: HTTP %d", resp.StatusCode)
 	}
 	stopDefault()
 	stop := startIntegrationCore(t, ctx, bin, home, paths["full"], client)
+	waitIntegrationListener(t, ctx, mixedPort)
 	configuration, err := client.Configuration(ctx)
 	if err != nil || configuration.Mode != "rule" || configuration.TUN {
 		t.Fatal("real core did not expose the expected runtime settings")
 	}
-	waitIntegrationMixed(t, ctx, mixedAddress)
 	testutil.NoError(t, client.Select(ctx, "PROXY", "REJECT"))
 	reload := func(path string, wantStatus int) {
 		t.Helper()
@@ -215,7 +215,9 @@ rules: ["MATCH,PROXY"]
 	if !slices.Equal(added, []string{"custom-node", "DIRECT"}) {
 		t.Fatalf("Mihomo did not expose the new group with its configured members: %v", added)
 	}
-	assertIntegrationSelection(t, ctx, client, "REJECT")
+	if !hasIntegrationSelection(t, ctx, client, "REJECT") {
+		t.Fatal("real core did not retain the selected node after reload")
+	}
 	reload(invalidPath, http.StatusBadRequest)
 	assertPatchedRules()
 	outside := filepath.Join(t.TempDir(), "outside.yaml")
@@ -226,25 +228,59 @@ rules: ["MATCH,PROXY"]
 	assertPatchedRules()
 	stop()
 	startIntegrationCore(t, ctx, bin, home, paths["full"], client)
-	assertIntegrationSelection(t, ctx, client, "REJECT")
+	waitIntegrationListener(t, ctx, mixedPort)
+	// On restart the listener can accept connections while the selector
+	// still reports its default. Wait for the saved choice to be restored.
+	waitIntegrationReady(t, ctx, "saved proxy selection", func(ctx context.Context) bool {
+		return hasIntegrationSelection(t, ctx, client, "REJECT")
+	})
 }
 
-func waitIntegrationMixed(t *testing.T, ctx context.Context, address string) {
+// The API can answer /version before Mihomo applies the configuration.
+// Wait for the fixture's listener or rules before testing its behavior.
+func waitIntegrationReady(t *testing.T, ctx context.Context, what string, ready func(context.Context) bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	for {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", address)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
+	for !ready(ctx) {
 		select {
 		case <-ctx.Done():
-			t.Fatal("real mixed listener is not ready")
+			t.Fatalf("real core %s not ready", what)
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
+}
+
+func waitIntegrationListener(t *testing.T, ctx context.Context, port int) {
+	t.Helper()
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	waitIntegrationReady(t, ctx, "proxy listener", func(ctx context.Context) bool {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", address)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+}
+
+// Proxy listeners can accept connections briefly before the core can
+// forward them. Retry only a 502 from a loopback fixture during startup.
+// Keep the request context alive for callers that stream the response.
+func integrationProxyGET(t *testing.T, client *http.Client, req *http.Request) *http.Response {
+	t.Helper()
+	var response *http.Response
+	waitIntegrationReady(t, req.Context(), "HTTP forwarding", func(context.Context) bool {
+		resp, err := client.Do(req)
+		testutil.NoError(t, err)
+		if resp.StatusCode == http.StatusBadGateway {
+			_ = resp.Body.Close()
+			return false
+		}
+		response = resp
+		return true
+	})
+	return response
 }
 
 func integrationBinary(t *testing.T) string {
@@ -418,14 +454,14 @@ func startIntegrationCore(t *testing.T, ctx context.Context, bin, home, config s
 	}
 }
 
-func assertIntegrationSelection(t *testing.T, ctx context.Context, client Client, want string) {
+func hasIntegrationSelection(t *testing.T, ctx context.Context, client Client, want string) bool {
 	t.Helper()
 	groups, err := client.Groups(ctx)
 	testutil.NoError(t, err)
 	for _, group := range groups {
 		if group.Name == "PROXY" && group.Now == want {
-			return
+			return true
 		}
 	}
-	t.Fatal("real core did not retain the selected node")
+	return false
 }

@@ -2,12 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
-
-	"golang.org/x/sys/unix"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
@@ -65,44 +61,71 @@ func (a *App) terminalProxyStatus() shellproxy.Status {
 
 // SetTerminalProxy saves intent without changing the core's lifecycle.
 func (a *App) SetTerminalProxy(ctx context.Context, enabled bool) error {
-	return a.setTerminalProxy(ctx, enabled, false)
+	if enabled {
+		return a.enableTerminalProxy(ctx, false)
+	}
+	_, err := a.disableTerminalProxy(ctx, false)
+	return err
+}
+
+// DisableTerminalProxy handles an explicit CLI off, even for a loaded shell
+// that is already off. The result tells the caller whether a hook can act.
+func (a *App) DisableTerminalProxy(ctx context.Context) (bool, error) {
+	return a.disableTerminalProxy(ctx, true)
+}
+
+func (a *App) disableTerminalProxy(ctx context.Context, explicit bool) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	m, err := shellproxy.New()
+	if err != nil {
+		return false, err
+	}
+	s, err := m.Current()
+	if err != nil {
+		return false, err
+	}
+	if s.State == "unsupported" {
+		return false, diag.New("diagnostic.shell.interactive", "Terminal proxy requires an interactive Bash, Zsh or Fish session on Linux")
+	}
+	// Turning a pending TUI switch back off revokes the request. Only an
+	// acknowledged takeover permits the TUI to clear customized addresses.
+	if !explicit && !s.Managed {
+		return s.Loaded, m.CancelEnable(a.terminalEndpoint(0))
+	}
+	return s.Loaded, m.Set(false, a.terminalEndpoint(0))
 }
 
 // EnsureTerminalProxy starts a stopped core if necessary. Only the calling
 // shell's hook can apply the request when the prompt returns.
 func (a *App) EnsureTerminalProxy(ctx context.Context) (shellproxy.Status, error) {
-	if err := a.setTerminalProxy(ctx, true, true); err != nil {
+	if err := a.enableTerminalProxy(ctx, true); err != nil {
 		return shellproxy.Status{}, err
 	}
 	return a.terminalProxyStatus(), nil
 }
 
-func (a *App) setTerminalProxy(ctx context.Context, enabled, startIfStopped bool) error {
+func (a *App) enableTerminalProxy(ctx context.Context, startIfStopped bool) error {
 	m, err := shellproxy.New()
 	if err != nil {
 		return err
 	}
 	s, err := m.Current()
 	// An interrupted startup-file transaction can be resumed by the next enable.
-	if err != nil && !(enabled && errors.Is(err, shellproxy.ErrInstallPending)) {
+	if err != nil && !errors.Is(err, shellproxy.ErrInstallPending) {
 		return err
 	}
 	if s.State == "unsupported" {
-		if enabled && s.CanStartBash {
+		if s.CanStartBash {
 			return diag.New("diagnostic.shell.temporary", "This shell cannot switch the proxy automatically. Run lazyclash, turn on Terminal Proxy and choose Enable now to open Bash with the proxy enabled.")
 		}
 		return diag.New("diagnostic.shell.interactive", "Terminal proxy requires an interactive Bash, Zsh or Fish session on Linux")
 	}
-	if !enabled {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return m.Set(false, a.terminalEndpoint(0))
-	}
 	if startIfStopped && !s.Loaded && s.Diagnostic != nil {
 		return s.Diagnostic
 	}
-	if !s.Installed && !s.Loaded {
+	if s.State == "outdated" || errors.Is(s.Diagnostic, shellproxy.ErrInstallPending) || !s.Installed && !s.Loaded {
 		// Check the endpoint before editing startup files. A concurrent stop
 		// during installation must win, so only the first check may start it.
 		if err := a.locked(ctx, func() error {
@@ -164,6 +187,10 @@ func (a *App) terminalEndpointLocked(ctx context.Context, startIfStopped bool) (
 		// Starting can publish a new generation. Verify its actual listener.
 		return a.terminalEndpointLocked(ctx, false)
 	}
+	return a.observedTerminalEndpointLocked(ctx, m, status)
+}
+
+func (a *App) observedTerminalEndpointLocked(ctx context.Context, m manifest, status service.Status) (shellproxy.Endpoint, error) {
 	port, err := a.liveLoopbackPort(ctx, m, status, false)
 	if err != nil {
 		return shellproxy.Endpoint{}, err
@@ -234,78 +261,34 @@ func prepareTerminalIntegration(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) saveTerminalDefaultLocked(ctx context.Context, enabled *bool) error {
-	if enabled == nil {
+// SaveTerminalDefault changes future attachments only. Preferences are shared
+// across instances, so recheck the edited value under the preferences lock.
+func (a *App) SaveTerminalDefault(ctx context.Context, original, enabled bool) error {
+	if original == enabled {
 		return nil
 	}
-	values, old, err := prefs.Read(a.SettingsDir)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if values.TerminalDefault == *enabled {
-		return nil
-	}
-	values.TerminalDefault = *enabled
-	return prefs.Write(ctx, a.SettingsDir, values, old)
-}
-
-func (a *App) TerminalDefaultNamespace(ctx context.Context) string {
-	// Startup must stay responsive when another management operation owns the lock.
-	// A combined port/default save publishes preferences before removing its journal.
-	for range 3 {
-		enabled, retry := a.observeTerminalDefault(ctx)
-		if !retry {
-			if enabled {
-				return a.proxyNamespace()
+	return prefs.EditFile(ctx, a.SettingsDir, func(p *prefs.Values) (bool, error) {
+		if p.TerminalDefault != original {
+			return false, diag.New("network.terminalConfig.defaultChanged", "The new-terminal preference changed while editing. Reopen these settings.")
+		}
+		if enabled {
+			if err := prepareTerminalIntegration(ctx); err != nil {
+				return false, err
 			}
-			break
 		}
-	}
-	return ""
+		p.TerminalDefault = enabled
+		return true, nil
+	})
 }
 
-func (a *App) observeTerminalDefault(ctx context.Context) (enabled, retry bool) {
-	path := filepath.Join(a.SettingsDir, prefs.Filename)
-	// Pin the inode across both reads. A rollback can replace preferences and
-	// remove its journal between reads, even if neither read returns an error.
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return false, false
-	}
-	defer file.Close()
-	before, err := file.Stat()
-	if err != nil || !before.Mode().IsRegular() {
-		return false, false
-	}
+// The preferences file is atomically replaced. There is no need to inspect
+// the core's journal or wait for a running management operation on startup.
+func (a *App) TerminalDefaultNamespace(ctx context.Context) string {
 	saved, err := a.ReadPreferences(ctx)
-	if err != nil {
-		return false, false
+	if err != nil || !saved.TerminalDefault {
+		return ""
 	}
-	enabled = saved.TerminalDefault
-	raw, err := store.Read(filepath.Join(a.Home, "apply-pending.json"))
-	switch {
-	case err == nil:
-		var entry pending
-		if json.Unmarshal(raw, &entry) != nil || !generationName.MatchString(entry.Old) || !generationName.MatchString(entry.New) {
-			return false, false
-		}
-		if entry.PreviousTerminalDefault != nil && (entry.Geo == nil || !entry.Geo.Committed) {
-			enabled = *entry.PreviousTerminalDefault
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return false, false
-	}
-	after, err := os.Lstat(path)
-	if err != nil {
-		return false, false
-	}
-	if !os.SameFile(before, after) {
-		return false, true
-	}
-	return enabled, false
+	return a.proxyNamespace()
 }
 
 // ResolveTerminalDefault observes the live endpoint before a waiting shell takes over.
@@ -328,9 +311,37 @@ func (a *App) ResolveTerminalDefault(ctx context.Context, m *shellproxy.Manager)
 	if pending {
 		return errors.New("terminal proxy is waiting for installation recovery")
 	}
-	endpoint, err := a.terminalEndpointLocked(ctx, false)
+	// Avoid hashing a stopped core at every prompt. Check the owned process
+	// without querying login policy, before doing the full file verification.
+	status, err := a.terminalProcess(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.Active || serviceChanging(status) {
+		return errors.New("terminal proxy is waiting for the core")
+	}
+	filesCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	mf, _, err := a.readCurrent(filesCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	// Do not spend the short listener probe deadline on file verification.
+	ctx, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer stop()
+	endpoint, err := a.observedTerminalEndpointLocked(ctx, mf, status)
 	if err != nil {
 		return err
 	}
 	return m.ResolveDefault(ctx, endpoint)
+}
+
+func (a *App) terminalProcess(ctx context.Context) (service.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if manager, ok := a.Service.(*service.Systemd); ok {
+		bin, config, data := a.paths()
+		return manager.InspectOwnedProcess(ctx, bin, config, data)
+	}
+	return a.verifiedProcess(ctx)
 }

@@ -60,7 +60,7 @@ func RailID(home bool, row int) string {
 	}
 }
 
-var PreviewTabs = [...]string{"source", "effective", "diff", "diagnostics"}
+var PreviewTabs = [...]string{"source", "effective", "diff", "diagnostics", "tun"}
 
 // Use the same concise type in the rail, a narrow detail, and the expanded
 // document. The editor's action title remains separate.
@@ -250,7 +250,8 @@ func (v View) Rail(width, height int) layout.Block {
 		titleWidth := width - 4 - indent - ansi.StringWidth(detail)
 		body := " " + marker + strings.Repeat(" ", 1+indent) + v.railLabel(index, bg, titleWidth)
 		if detail != "" {
-			body += " " + theme.Render(detail, theme.Muted, bg, false)
+			detail = v.Decorations.TrailingIcon(" "+detail, widget.IconDetail, theme.Muted)
+			body += theme.Render(detail, theme.Muted, bg, false)
 		}
 		hit := layout.Region{ID: id, Y: len(rail.Lines), W: width, H: 1}
 		rail.Lines = append(rail.Lines, theme.Render(layout.Pad(body, width), theme.Foreground, bg, false))

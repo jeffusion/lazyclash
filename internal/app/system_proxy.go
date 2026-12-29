@@ -2,17 +2,19 @@ package app
 
 import (
 	"context"
-	"errors"
-	"strings"
+	"os"
+	"path/filepath"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/prefs"
+	"github.com/nelvko/lazyclash/internal/process"
 	"github.com/nelvko/lazyclash/internal/proxy"
 	"github.com/nelvko/lazyclash/internal/proxy/sysproxy"
+	"github.com/nelvko/lazyclash/internal/service"
 )
 
-// SystemProxyStatus describes the calling desktop and the observed local listener.
-// CanDisable also allows relinquishing ownership after an external edit.
+// State answers whether the desktop points to this instance. Mode and
+// Address describe the desktop itself, including other proxies.
 type SystemProxyStatus struct {
 	Bypass     BypassPreview `json:"-"`
 	Desktop    string
@@ -21,126 +23,125 @@ type SystemProxyStatus struct {
 	Port       int
 	CanEnable  bool
 	CanDisable bool
+	// The endpoint and exception lists are local UI details. Keep the
+	// public status JSON independent of other applications' addresses.
+	Mode    string `json:"-"`
+	Address string `json:"-"`
 }
 
 func (a *App) SetSystemProxy(ctx context.Context, enabled bool) error {
-	owner := a.proxyNamespace()
 	if !enabled {
-		// Restoring the desktop must also work after a remote uninstall or a
-		// broken installation. The desktop backend serializes ownership changes.
-		return sysproxy.Set(ctx, owner, 0, nil)
+		// The desktop lock is sufficient. Even a broken or missing core
+		// must not prevent the user from turning the system proxy off.
+		return sysproxy.Set(ctx, a.proxyNamespace(), 0, "")
 	}
 	return a.locked(ctx, func() error {
-		port, err := a.runningLoopbackPortLocked(ctx, true)
+		port, err := a.systemListener(ctx)
 		if err != nil {
-			return err
-		}
-		if err := checkAnonymousListener(ctx, port); err != nil {
 			return err
 		}
 		p, _, err := prefs.Read(a.SettingsDir)
 		if err != nil {
 			return err
 		}
-		return sysproxy.Set(ctx, owner, port, configuredSystemBypass(p.BypassRules.For(proxy.SystemBypass)))
+		return sysproxy.Set(ctx, a.proxyNamespace(), port, p.BypassRules.For(proxy.SystemBypass))
 	})
 }
 
-// port is zero for a confirmed stop/disabled loopback listener. A negative value
-// means the service is changing or the control API could not confirm its state.
-func (a *App) observeSystemProxy(ctx context.Context, port int, custom string) (Capability, SystemProxyStatus) {
-	owner := a.proxyNamespace()
-	actual, err := sysproxy.Inspect(ctx, owner)
-	capability := Capability{Supported: actual.Available}
-	if !capability.Supported {
-		capability.Reason = "a writable desktop proxy configuration in the calling local graphical session is required"
-		if err != nil {
-			capability.Reason = err.Error()
-		}
-		return capability, SystemProxyStatus{}
+func (a *App) systemListener(ctx context.Context) (int, error) {
+	port, err := a.runningLoopbackPortLocked(ctx, true)
+	if err == nil {
+		err = checkAnonymousListener(ctx, port)
 	}
-	bypass := configuredSystemBypass(custom)
-	var listenerErr error
-	if port > 0 {
-		listenerErr = checkAnonymousListener(ctx, port)
-		if listenerErr != nil {
-			port = -1
-		}
-	}
-	if err == nil && actual.Owned && !actual.Conflict && port >= 0 && (actual.RefreshPending || actual.Applied && (port == 0 || port != actual.Port || actual.Bypass != strings.Join(bypass, ","))) {
-		writeErr := sysproxy.Reconcile(ctx, owner, port, bypass)
-		actual, err = sysproxy.Inspect(ctx, owner)
-		err = errors.Join(writeErr, err)
-		if !actual.Available {
-			capability.Supported = false
-			capability.Reason = "the calling desktop is no longer available"
-			return capability, SystemProxyStatus{}
-		}
-	}
-	status := systemProxyStatus(actual, port, err)
-	status.Bypass = BypassPreview{Custom: custom, Inherited: actual.InheritedBypass, Current: actual.LiveBypass, Hidden: actual.HiddenBypass, Reversed: actual.ReversedBypass}
-	if status.Detail == "" && listenerErr != nil {
-		status.Detail = listenerErr.Error()
-	}
-	return capability, status
+	return port, err
 }
 
-func systemProxyStatus(actual sysproxy.Status, port int, err error) SystemProxyStatus {
-	status := SystemProxyStatus{Desktop: actual.Desktop, Port: actual.Port, Detail: actual.Detail, CanDisable: actual.Owned}
-	switch {
-	case err != nil:
-		status.State, status.Detail = "error", err.Error()
-	case actual.Conflict:
-		status.State = "conflict"
-	case actual.RefreshPending:
-		status.State, status.Detail = "error", "running KDE applications still need a proxy reload notification"
-	case actual.Applied && actual.Owned && port > 0 && actual.Port == port:
-		status.State = "on"
-	case actual.Owned && actual.Applied:
-		status.State = "unavailable"
-	case actual.Owned:
-		status.State = "unapplied"
-	default:
-		status.State, status.CanEnable = "off", port > 0
+func systemProxyStatus(s sysproxy.Status, mixed, usable int, custom string, err error) (Capability, SystemProxyStatus) {
+	p := SystemProxyStatus{Desktop: s.Desktop, Mode: s.Mode, Address: s.Address, Port: s.Port, Detail: s.Reason}
+	p.Bypass = BypassPreview{Custom: custom, Inherited: s.InheritedBypass, Current: s.LiveBypass, Hidden: s.HiddenBypass, Reversed: s.ReversedBypass}
+	if err != nil {
+		p.Detail = err.Error()
 	}
-	return status
+	if s.Mode == "" {
+		return Capability{Reason: p.Detail}, p
+	}
+	p.State = "off"
+	p.CanDisable = s.Mode != "none"
+	if s.Port > 0 && s.Port == mixed {
+		p.State = "on"
+	} else {
+		p.CanEnable = usable > 0
+	}
+	return Capability{Supported: true}, p
 }
 
-// Core and desktop transactions have independent commit points. A desktop
-// failure is reported after a successful core change and never rolls it back.
+// Core and desktop changes commit independently. A desktop error never
+// rolls back a completed core operation.
 func (a *App) reconcileManagedDesktop(ctx context.Context, port int) error {
-	var bypass []string
+	var bypass string
 	if port > 0 {
 		p, _, err := prefs.Read(a.SettingsDir)
 		if err != nil {
 			return err
 		}
-		bypass = configuredSystemBypass(p.BypassRules.For(proxy.SystemBypass))
+		bypass = p.BypassRules.For(proxy.SystemBypass)
 	}
-	err := sysproxy.Reconcile(ctx, a.proxyNamespace(), port, bypass)
-	if err != nil {
+	if _, err := sysproxy.Reconcile(ctx, a.proxyNamespace(), port, bypass); err != nil {
 		return diag.New("diagnostic.systemProxy.sync", "core change completed; could not synchronize the desktop proxy: %w", err)
 	}
 	return nil
 }
 
-func (a *App) syncRunningDesktopLocked(ctx context.Context) error {
-	state, err := sysproxy.Inspect(ctx, a.proxyNamespace())
+func (a *App) syncRunningDesktopLocked(ctx context.Context, listener func(context.Context) (int, error)) error {
+	// Avoid a second controller query on desktops without a managed proxy.
+	state, err := sysproxy.Reconcile(ctx, a.proxyNamespace(), -1, "")
 	if err != nil {
 		return diag.New("diagnostic.systemProxy.sync", "core change completed; could not synchronize the desktop proxy: %w", err)
 	}
-	if !state.Owned || (!state.Applied && !state.RefreshPending) || state.Conflict {
+	if !state.Managed {
 		return nil
 	}
-	port, err := a.runningLoopbackPortLocked(ctx, true)
-	if err == nil {
-		err = checkAnonymousListener(ctx, port)
-	}
+	port, err := listener(ctx)
 	if err != nil {
 		return diag.New("diagnostic.systemProxy.listener", "core change completed; the desktop proxy listener could not be confirmed: %w", err)
 	}
-	if state.Port == port && state.Applied && !state.RefreshPending {
+	if state.Port == port {
 		return nil
 	}
 	return a.reconcileManagedDesktop(ctx, port)
+}
+
+// Only a listener PATCH keeps the verified executable and process across
+// the commit. Linux denies writes to a running executable. A replacement
+// or an unverifiable identity requires normal installation verification.
+func (tx *generationChange) patchedSystemListener(ctx context.Context, m manifest, binary os.FileInfo, status service.Status) (int, error) {
+	a := tx.app
+	bin, _, _ := a.paths()
+	if a.systemService() == nil && status.StartTimestampMonotonic != 0 && tx.files.Stamp != "" &&
+		process.RunsVerifiedExecutable(status.PID, bin, binary) {
+		base := filepath.Dir(tx.current)
+		record, ok := a.committedOwner(base, tx.files)
+		if !ok || record.ID != m.ID || existingDir(filepath.Join(base, "runtime")) != nil {
+			return 0, generationChanged()
+		}
+	} else {
+		current, target, err := a.load()
+		if err != nil {
+			return 0, err
+		}
+		if target != tx.New || current.ID != m.ID || current.BinarySHA != m.BinarySHA {
+			return 0, generationChanged()
+		}
+	}
+	if err := a.checkProfileProcess(ctx, status); err != nil {
+		return 0, err
+	}
+	port, err := a.liveLoopbackPort(ctx, m, status, true)
+	if err != nil {
+		return 0, err
+	}
+	if port != m.Port {
+		return 0, diag.New("diagnostic.settings.portUnconfirmed", "Mihomo did not confirm %s = %d", "mixed-port", m.Port)
+	}
+	return port, checkAnonymousListener(ctx, port)
 }

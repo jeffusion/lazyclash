@@ -23,7 +23,8 @@ type View struct {
 func (v View) Document(d modal.Document) (modal.Document, []modal.Action, string) {
 	method := v.Draft.Normalized().Method
 	tabs := widget.Tabs{
-		Variant: widget.LineTabs, Surface: theme.ModalBackground, Inset: min(1, d.Width/3), Gap: 4,
+		Decorations: d.Decorations,
+		Variant:     widget.LineTabs, Surface: theme.ModalBackground, Inset: min(1, d.Width/3), Gap: 4,
 		Selected: "method-" + method, PointerFocus: d.Pointer, Focused: v.Focus, Hovered: d.Hover, Plain: v.Monochrome,
 	}
 	for _, method := range v.Methods() {
@@ -95,7 +96,7 @@ func (v View) Document(d modal.Document) (modal.Document, []modal.Action, string
 	testLabel := d.Locale.T("wizard.test_connection")
 	if v.Job == "network" {
 		testLabel = d.Locale.T("wizard.network.stop_test")
-		d.Line(v.Spinner + " " + d.Locale.T("wizard.network.testing"))
+		d.Working(v.Spinner, d.Locale.T("wizard.network.testing"))
 	} else if v.Version.Status == Passed || v.Version.Status == Failed {
 		testLabel = d.Locale.T("wizard.network.retest")
 		v.ShowChecks(&d, v.Focus)

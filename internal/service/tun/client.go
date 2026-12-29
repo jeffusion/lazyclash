@@ -1,79 +1,124 @@
+// Package tun coordinates native Mihomo listeners. It never creates a link,
+// installs a policy rule, or runs a network service of its own.
 package tun
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"errors"
-	"os/exec"
-	"regexp"
+	"fmt"
+	"os"
+	"os/user"
+	"strconv"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
+	"github.com/nelvko/lazyclash/internal/process"
 )
 
+const ownerDirectory = "/var/lib/lazyclash/owners"
+
+// SystemOwnerDirectory is the only slot written by the system service's
+// root lifecycle hooks. Older systemd releases need its path in the unit.
+const SystemOwnerDirectory = ownerDirectory + "/0"
+
+const (
+	Preparing = "preparing"
+	Active    = "active"
+	Closing   = "closing"
+)
+
+// VerifyNamespace binds the managed core to the namespace used for the
+// operation lock, ownership records and network observations. A pathname
+// Unix socket can be reached across network namespace boundaries.
+func VerifyNamespace(pid int) error {
+	if pid <= 1 || !process.SharesNetworkNamespace(pid) {
+		return diag.New("diagnostic.tun.networkNamespace", "Cannot verify the Mihomo network namespace. Manage TUN from the same network namespace as the service.")
+	}
+	return nil
+}
+
+// Owner is coordination data, not a credential. In particular it is never
+// used to select a process to signal, an executable, or a privileged path.
+type Owner struct {
+	Identity
+	UID          int    `json:"uid"`
+	PID          int    `json:"pid"`
+	StartTicks   uint64 `json:"start_ticks"`
+	Namespace    string `json:"namespace"`
+	PIDNamespace string `json:"pid_namespace"`
+	Boot         string `json:"boot"`
+	Operation    string `json:"operation"`
+	Phase        string `json:"phase"`
+	Resources
+	InvocationHash string     `json:"invocation_hash,omitempty"`
+	RulesDigest    string     `json:"rules_digest,omitempty"`
+	Previous       *Resources `json:"previous,omitempty"`
+}
+
+type Resources struct {
+	Device     string `json:"device,omitempty"`
+	Index      int    `json:"index,omitempty"`
+	NativeName bool   `json:"native_name,omitempty"`
+	Table      int    `json:"table,omitempty"`
+	Rule       int    `json:"rule,omitempty"`
+	Fallback   int    `json:"fallback,omitempty"`
+	Redirect   bool   `json:"auto_redirect,omitempty"`
+	IPv6       bool   `json:"ipv6,omitempty"`
+}
+
+func (o Owner) Account() string {
+	id := strconv.Itoa(o.UID)
+	if u, err := user.LookupId(id); err == nil {
+		return fmt.Sprintf("%s (UID %s)", u.Username, id)
+	}
+	return "UID " + id
+}
+
+// ResidualError means the managed process is provably dead but its network
+// resources could not be released. The durable record continues to prevent
+// takeover. Ordinary proxy startup does not depend on these resources.
+type ResidualError struct{ Cause error }
+
+func (e *ResidualError) Error() string { return e.Cause.Error() }
+func (e *ResidualError) Unwrap() error { return e.Cause }
+
+type OccupiedError struct{ Owner Owner }
+
+func (e *OccupiedError) Error() string { return e.Diagnostic().Error() }
+
+func (e *OccupiedError) Diagnostic() error {
+	if e.Owner.Device == "" {
+		return diag.New("diagnostic.tun.reserved", "%s is switching TUN. Wait for that operation to finish.", e.Owner.Account())
+	}
+	return diag.New("diagnostic.tun.occupied", "TUN is in use by %s (%s, %s). Turn it off in that instance first.", e.Owner.Account(), e.Owner.Service, e.Owner.Device)
+}
+
+// Client is local to a single transition. Lock covers the interval from the
+// conflict check through the API request, readback and durable publication.
 type Client struct {
-	Service, Instance, Key string
-	// A cold start uses the manager's invocation ID across pre/post hooks.
-	// An interactive transition gets a fresh operation ID.
-	Operation string
+	Approval
+	Granted        bool
+	CoreUID        int
+	Operation      string
+	lock           *os.File
+	registry       registry
+	expected       mihomo.TUNConfig
+	current        Owner
+	invocationHash string
+	existingLinks  map[int]string
+	pid            int
 }
 
-func NewClient(service, instance, key string) Client {
-	return Client{Service: service, Instance: instance, Key: key, Operation: NewOperation()}
+type registry struct {
+	directory, namespace, pidNamespace, boot string
 }
 
-// AuthorizationError decodes only the installer's reserved exit statuses.
-// Never expose sudo command lines or terminal output in application errors.
-func AuthorizationError(err error, installing bool) error {
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
-		return err
+func (c *Client) VerifyAuthorization() error {
+	if !c.Granted {
+		return diag.New("diagnostic.runtime.tunAuthorization", "Authorize TUN for this user before enabling it.")
 	}
-	if installing && exit.ProcessState != nil {
-		switch exit.ExitCode() {
-		case 65:
-			return diag.New("diagnostic.runtime.tunDigest", "The binary failed verification. Installation stopped. Download the official release again.")
-		case 69:
-			return diag.New("diagnostic.runtime.tunDownload", "Could not fetch the release digest. Check system curl and access to GitHub, then retry.")
-		case 73:
-			return diag.New("diagnostic.runtime.tunInstall", "Could not install the TUN helper safely. Check the system directory permissions.")
-		}
+	if uid := os.Geteuid(); uid != 0 {
+		return c.Approval.Check(uid)
 	}
-	return diag.New("diagnostic.runtime.tunDenied", "TUN authorization was not confirmed. Check sudo access and the TUN helper.")
+	return nil
 }
 
-func ValidOperation(id string) bool { return validInvocation.MatchString(id) }
-
-func NewOperation() string {
-	var b [16]byte
-	rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-func validName(name string) bool {
-	_, err := mihomo.ManagedTUN(name)
-	return len(name) <= 200 && err == nil
-}
-
-var validKey = regexp.MustCompile(`^[0-9a-f]{48}$`)
-
-func (c Client) valid() bool {
-	return validName(c.Service) && validID.MatchString(c.Instance) && validKey.MatchString(c.Key) && validInvocation.MatchString(c.Operation)
-}
-
-// The wire format deliberately has no UID, filesystem path, interface name,
-// routing option or shell command. The worker reconstructs the policy.
-type request struct {
-	Verb, Service, Instance, Key, Operation string
-	PID                                     int
-	StartTicks                              uint64
-}
-
-type response struct {
-	Error  string
-	Active bool
-}
-
-func (c Client) identity() request {
-	return request{Service: c.Service, Instance: c.Instance, Key: c.Key, Operation: c.Operation}
-}
+func (c *Client) Owns(o Owner) bool { return o.UID == os.Geteuid() && o.Identity == c.Identity }

@@ -62,11 +62,8 @@ func (m *Manager) checkedLoadedSession(owner Identity) (ownerRecord, bool, error
 	if err := readJSON(filepath.Join(m.sessionDir(id), "owner.json"), &record); err != nil {
 		return ownerRecord{}, false, fmt.Errorf("loaded Shell Integration state is unavailable; preserving the current environment: %w", err)
 	}
-	if record.SessionID != id {
+	if record.SessionID != id || record.Owner != owner {
 		return ownerRecord{}, false, fmt.Errorf("invalid loaded Shell Integration owner record")
-	}
-	if record.Owner != owner {
-		return ownerRecord{}, false, nil
 	}
 	return record, true, nil
 }
@@ -79,6 +76,9 @@ func (m *Manager) readPending(owner Identity) (pendingRecord, error) {
 	}
 	if pending.Owner != owner || pending.UpdatedAt.IsZero() || time.Since(pending.UpdatedAt) > pendingTTL || pending.UpdatedAt.After(time.Now().Add(time.Minute)) {
 		return pendingRecord{}, os.ErrNotExist
+	}
+	if !validRevision(pending.Revision) {
+		return pendingRecord{}, fmt.Errorf("invalid pending request revision")
 	}
 	return pending, nil
 }
@@ -111,6 +111,19 @@ func validEndpoint(endpoint Endpoint, enabled bool) error {
 }
 
 func (m *Manager) Current() (Status, error) {
+	s, err := m.current()
+	if !s.Managed {
+		for _, key := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+			if os.Getenv(key) != "" {
+				s.External = true
+				break
+			}
+		}
+	}
+	return s, err
+}
+
+func (m *Manager) current() (Status, error) {
 	owner, err := m.currentOwner()
 	if err != nil {
 		s := Status{Shell: owner.Shell, State: "unsupported", Detail: err.Error()}
@@ -131,7 +144,8 @@ func (m *Manager) Current() (Status, error) {
 	// in the user's normal Bash startup files has no bearing on this session.
 	if !loaded || !record.Temporary {
 		installation, err := m.installationState(owner.Shell)
-		if err != nil && installation != "conflict" {
+		// Startup file failures must not hide a verified running hook.
+		if err != nil && installation != "conflict" && !loaded {
 			return status, err
 		}
 		status.Installed = installation == "installed"
@@ -141,7 +155,7 @@ func (m *Manager) Current() (Status, error) {
 				status.Detail, status.Diagnostic = err.Error(), err
 			}
 		}
-		if installation == "outdated" {
+		if installation == "outdated" && !loaded {
 			return status, nil
 		}
 	}
@@ -150,85 +164,21 @@ func (m *Manager) Current() (Status, error) {
 		status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", loadErr)
 		status.Detail = status.Diagnostic.Error()
 		return status, nil
-	} else if loaded {
-		status.Loaded = true
-		status.SessionID = record.SessionID
-		request, err := m.readRequest(record.SessionID)
-		if err != nil {
-			return status, err
-		}
-		status.Desired = request.Enabled
-		status.Revision = request.Revision
-		status.MixedPort = request.Port
-		endpointData, err := privateRead(filepath.Join(m.sessionDir(record.SessionID), "endpoint"))
-		if err != nil {
-			return status, err
-		}
-		endpoint, endpointRevision, err := parseEndpoint(endpointData)
-		if err != nil {
-			return status, err
-		}
-		if request.Enabled && request.Port == 0 {
-			status.State = "waiting"
-			return status, nil
-		}
-		if request.Enabled {
-			if endpoint.Port == 0 {
-				return status, fmt.Errorf("enabled terminal proxy has no mixed port")
+	}
+	if loaded {
+		status.Loaded, status.SessionID = true, record.SessionID
+		session, err := m.loadedStatus(status)
+		// The startup script may need repair even while the running hook
+		// still works. Keep the repair action available for unreadable old
+		// protocols, without losing verified ownership or the current intent.
+		if status.State == "outdated" {
+			session.State, session.RevisionOnly = "outdated", false
+			if err != nil {
+				session.Detail, session.Diagnostic = err.Error(), err
 			}
-			status.MixedPort = endpoint.Port
+			return session, nil
 		}
-		ack, err := m.readAcknowledgment(record.SessionID)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			status.State = "error"
-			status.Detail, status.Diagnostic = err.Error(), err
-			return status, nil
-		}
-		if err == nil {
-			status.HookConfirmed = true
-			status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(ack.Port, ack.AuthHash, endpoint.Bypass)
-			if ack.Error != 0 {
-				status.State = "error"
-				status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
-				status.Detail = status.Diagnostic.Error()
-				return status, nil
-			}
-			if request.Detach && ack.Detached {
-				status.State = "off"
-				return status, nil
-			}
-			matches := ack.Enabled == request.Enabled && (!request.Enabled || ack.Port == status.MixedPort && ack.AuthHash == endpoint.AuthHash)
-			if ack.Revision == request.Revision && matches {
-				if !request.Enabled {
-					status.State = "off"
-					return status, nil
-				}
-				// Bypass-only publications change the endpoint, not the request.
-				// Wait for the hook before attributing the old list to a user edit.
-				if ack.EndpointRevision != endpointRevision {
-					status.State, status.Applied = "syncing", false
-					return status, nil
-				}
-				if status.Applied {
-					status.State = "on"
-					return status, nil
-				}
-				// The hook applied this request successfully. A later edit belongs
-				// to the caller and will be preserved when the proxy is turned off.
-				status.State = "customized"
-				return status, nil
-			}
-			// Preserve the pending protocol state until the hook acknowledges
-			// this revision. A matching older receipt can still prove that
-			// returning to the prompt will not switch the proxy.
-			status.RevisionOnly = !request.Detach && !ack.Detached && ack.Revision < request.Revision && matches && (!request.Enabled || status.Applied)
-		}
-		if request.Enabled {
-			status.State = "enabling"
-		} else {
-			status.State = "disabling"
-		}
-		return status, nil
+		return session, err
 	}
 	if status.State == "incomplete" || status.State == "conflict" {
 		return status, nil
@@ -253,7 +203,103 @@ func (m *Manager) Current() (Status, error) {
 	return status, nil
 }
 
-func appliedEnvironment(port int, authHash, custom string) bool {
+func (m *Manager) loadedStatus(status Status) (Status, error) {
+	request, err := m.readRequest(status.SessionID)
+	if err != nil {
+		return status, err
+	}
+	status.Desired = request.enabled()
+	status.Revision = request.Revision
+	status.MixedPort = request.Port
+	ack, ackErr := m.readAcknowledgment(status.SessionID)
+	// Ownership survives user edits and a lost endpoint. It is distinct
+	// from both the next request and what the process actually inherited.
+	status.Managed = ackErr == nil && ack.Enabled
+	endpointData, err := privateRead(filepath.Join(m.sessionDir(status.SessionID), "endpoint"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return status, err
+	}
+	var endpoint Endpoint
+	var endpointRevision uint64
+	if err == nil {
+		endpoint, endpointRevision, err = parseEndpoint(endpointData)
+		if err == nil && request.Port != 0 && endpoint.Port == 0 {
+			err = fmt.Errorf("enabled terminal proxy has no mixed port")
+		}
+	}
+	if err != nil {
+		// Only the owner and request authorize off. A missing or damaged
+		// private endpoint can be replaced under the lock by Set.
+		status.State = "error"
+		status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", err)
+		status.Detail = status.Diagnostic.Error()
+		return status, nil
+	}
+	if request.enabled() && request.Port == 0 {
+		status.State = "waiting"
+		return status, nil
+	}
+	if request.enabled() {
+		status.MixedPort = endpoint.Port
+	}
+	if ackErr != nil && !errors.Is(ackErr, os.ErrNotExist) {
+		status.State = "error"
+		status.Detail, status.Diagnostic = ackErr.Error(), ackErr
+		return status, nil
+	}
+	if ackErr == nil {
+		status.HookConfirmed = true
+		status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(status.SessionID, ack.Port, ack.AuthHash, endpoint.Bypass)
+		// An earlier failure does not describe a new request or endpoint.
+		if ack.Error != 0 && ack.Revision == request.Revision && (!request.enabled() || ack.EndpointRevision == endpointRevision) {
+			status.State = "error"
+			if ack.Error == 2 {
+				status.Diagnostic = diag.New("diagnostic.shell.credentialRead", "The shell could not read the proxy credentials. It will retry at the next prompt.")
+			} else {
+				status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
+			}
+			status.Detail = status.Diagnostic.Error()
+			return status, nil
+		}
+		if request.Action == requestDetach && ack.Detached {
+			status.State = "off"
+			return status, nil
+		}
+		matches := ack.Enabled == request.enabled() && (!request.enabled() || ack.Port == status.MixedPort && ack.AuthHash == endpoint.AuthHash)
+		if ack.Revision == request.Revision && matches {
+			if !request.enabled() {
+				status.State = "off"
+				return status, nil
+			}
+			// Bypass-only publications change the endpoint, not the request.
+			// Wait for the hook before attributing the old list to a user edit.
+			if ack.EndpointRevision != endpointRevision {
+				status.State, status.Applied = "syncing", false
+				return status, nil
+			}
+			if status.Applied {
+				status.State = "on"
+				return status, nil
+			}
+			// A successful receipt does not imply that the caller still
+			// exports the same values.
+			status.State = "customized"
+			return status, nil
+		}
+		// Preserve the pending protocol state until the hook acknowledges
+		// this revision. A matching older receipt can still prove that
+		// returning to the prompt will not switch the proxy.
+		status.RevisionOnly = request.Action != requestOff && request.Action != requestDetach && !ack.Detached && ack.Revision < request.Revision && matches && (!request.enabled() || status.Applied)
+	}
+	if request.enabled() {
+		status.State = "enabling"
+	} else {
+		status.State = "disabling"
+	}
+	return status, nil
+}
+
+func appliedEnvironment(sessionID string, port int, authHash, custom string) bool {
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	if authHash != "" {
 		u, err := url.Parse(os.Getenv("http_proxy"))
@@ -273,23 +319,12 @@ func appliedEnvironment(port int, authHash, custom string) bool {
 			return false
 		}
 	}
-	bypass := os.Getenv("no_proxy")
-	if bypass != os.Getenv("NO_PROXY") {
+	base, ok := strings.CutPrefix(os.Getenv("LAZYCLASH_SHELL_BYPASS_BASE"), sessionID+"|")
+	if !ok {
 		return false
 	}
-	if bypass == "*" {
-		return true
-	}
-	seen := map[string]bool{}
-	for _, item := range strings.Split(bypass, ",") {
-		seen[strings.TrimSpace(item)] = true
-	}
-	for _, item := range strings.Split(proxy.MergeBypass(proxy.Bypass, custom), ",") {
-		if !seen[item] {
-			return false
-		}
-	}
-	return true
+	want := proxy.EffectiveTerminalBypass(base, custom)
+	return os.Getenv("no_proxy") == want && os.Getenv("NO_PROXY") == want
 }
 
 func (m *Manager) readRequest(id string) (Request, error) {
@@ -316,6 +351,20 @@ func (m *Manager) readAcknowledgment(id string) (Acknowledgment, error) {
 }
 
 func (m *Manager) Set(enabled bool, endpoint Endpoint) error {
+	if enabled {
+		return m.set(requestOn, endpoint)
+	}
+	return m.set(requestOff, endpoint)
+}
+
+// CancelEnable revokes an unacknowledged activation. A shell that has not
+// taken control must leave even inherited addresses alone.
+func (m *Manager) CancelEnable(endpoint Endpoint) error {
+	return m.set(requestRelease, endpoint)
+}
+
+func (m *Manager) set(action requestAction, endpoint Endpoint) error {
+	enabled := action == requestOn
 	owner, err := m.currentOwner()
 	if err != nil {
 		return err
@@ -352,20 +401,29 @@ func (m *Manager) Set(enabled bool, endpoint Endpoint) error {
 		if err != nil {
 			return err
 		}
-		request.Revision++
-		request.Enabled = enabled
-		request.Detach = false
+		request.Revision = nextRevision(request.Revision)
+		request.Action = action
 		request.Host = endpoint.Host
-		request.Port = endpoint.Port
-		record.Namespace = endpoint.Namespace
-		record.UpdatedAt = time.Now().UTC()
-		if err = jsonFile(filepath.Join(m.sessionDir(record.SessionID), "owner.json"), record); err != nil {
+		request.Port = 0
+		if enabled {
+			request.Port = endpoint.Port
+		}
+		dir := m.sessionDir(record.SessionID)
+		if record.Namespace != endpoint.Namespace {
+			record.Namespace = endpoint.Namespace
+			if err = jsonFile(filepath.Join(dir, "owner.json"), record); err != nil {
+				return err
+			}
+		}
+		if err = atomicFile(filepath.Join(dir, "endpoint"), endpointRecord(endpoint)); err != nil {
 			return err
 		}
-		if err = atomicFile(filepath.Join(m.sessionDir(record.SessionID), "endpoint"), endpointRecord(endpoint)); err != nil {
+		if err = atomicFile(filepath.Join(dir, "request"), requestBytes(request)); err != nil {
 			return err
 		}
-		return atomicFile(filepath.Join(m.sessionDir(record.SessionID), "request"), requestBytes(request))
+		// A new interactive request supersedes a failed first source in
+		// this shell. It does not acknowledge the parent shell's request.
+		return m.finishPending(record, false)
 	}
 	pending, err := m.readPending(owner)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -375,7 +433,7 @@ func (m *Manager) Set(enabled bool, endpoint Endpoint) error {
 	pending.Origin = nil
 	pending.Enabled = enabled
 	pending.Endpoint = endpoint
-	pending.Revision++
+	pending.Revision = nextRevision(pending.Revision)
 	pending.UpdatedAt = time.Now().UTC()
 	return jsonFile(m.pendingPath(owner), pending)
 }
@@ -416,7 +474,7 @@ func (m *Manager) Attach(shell string, pid int, namespace string) (Attachment, e
 	if revision == 0 {
 		revision = 1
 	}
-	record := ownerRecord{SessionID: id, Owner: owner, Temporary: pending.Temporary, Namespace: endpoint.Namespace, UpdatedAt: time.Now().UTC()}
+	record := ownerRecord{SessionID: id, Owner: owner, Temporary: pending.Temporary, Namespace: endpoint.Namespace, PendingAt: pending.UpdatedAt}
 	dir := m.sessionDir(id)
 	if err = secureDir(dir); err != nil {
 		return Attachment{}, err
@@ -427,7 +485,15 @@ func (m *Manager) Attach(shell string, pid int, namespace string) (Attachment, e
 	if err = atomicFile(filepath.Join(dir, "endpoint"), endpointRecord(endpoint)); err != nil {
 		return Attachment{}, err
 	}
-	if err = atomicFile(filepath.Join(dir, "request"), requestBytes(Request{Revision: revision, Enabled: pending.Enabled || waiting, Host: endpoint.Host, Port: endpoint.Port})); err != nil {
+	// Nothing was managed before the first source. In particular, loading
+	// after canceling an activation must not clear the parent's addresses.
+	request := Request{Revision: revision, Action: requestRelease, Host: endpoint.Host}
+	if pending.Enabled {
+		request.Action, request.Port = requestOn, endpoint.Port
+	} else if waiting {
+		request.Action = requestSync
+	}
+	if err = atomicFile(filepath.Join(dir, "request"), requestBytes(request)); err != nil {
 		return Attachment{}, err
 	}
 	// The durable intent is retained until the hook ACKs successful synchronization.
@@ -467,34 +533,41 @@ func (m *Manager) FinalizeAttach(id string) error {
 		return err
 	}
 	defer unlock()
-	ack, err := m.readAcknowledgment(id)
+	return m.finalizeAttach(record)
+}
+
+func (m *Manager) finalizeAttach(record ownerRecord) error {
+	ack, err := m.readAcknowledgment(record.SessionID)
 	if err != nil {
 		return err
 	}
-	request, err := m.readRequest(id)
+	request, err := m.readRequest(record.SessionID)
 	if err != nil {
 		return err
 	}
-	if ack.Error != 0 || ack.Revision != request.Revision || ack.Enabled != request.Enabled {
+	if ack.Error != 0 || ack.Revision != request.Revision || ack.Enabled != request.enabled() || ack.Detached {
 		return fmt.Errorf("shell has not acknowledged successful initialization")
 	}
-	pending, err := m.readPending(record.Owner)
+	return m.finishPending(record, ack.Enabled)
+}
+
+// An endpoint publication can advance a pending revision while the attached
+// hook keeps its request revision. Only a new user intent changes UpdatedAt.
+func (m *Manager) finishPending(record ownerRecord, activated bool) error {
+	if record.PendingAt.IsZero() {
+		return nil
+	}
+	p, err := m.readPending(record.Owner)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if pending.Revision != ack.Revision || pending.Enabled != ack.Enabled {
+	if !p.UpdatedAt.Equal(record.PendingAt) {
 		return nil
 	}
-	return m.clearAcknowledged(pending)
-}
-
-// A first-use subshell shares its initial request with the original shell
-// until the hook succeeds. Never consume a later request from that shell.
-func (m *Manager) clearAcknowledged(p pendingRecord) error {
-	if p.Origin != nil {
+	if activated && p.Origin != nil {
 		original, err := m.readPending(*p.Origin)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -549,6 +622,9 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 	if err != nil {
 		return err
 	}
+	// A broken record must not prevent other terminals from receiving an
+	// update or a release. Report failures after visiting the whole scope.
+	var failures []error
 	for _, entry := range entries {
 		if !entry.IsDir() || !validID(entry.Name()) {
 			continue
@@ -557,47 +633,17 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		if err := readJSON(filepath.Join(m.sessionDir(entry.Name()), "owner.json"), &owner); err != nil {
 			continue
 		}
-		if owner.Namespace != namespace || !m.isOwnerAlive(owner.Owner) {
+		if owner.SessionID != entry.Name() || owner.Namespace != namespace || m.ownerState(owner.Owner) != ownerLive {
 			continue
 		}
-		path := filepath.Join(m.sessionDir(entry.Name()), "endpoint")
-		raw, readErr := privateRead(path)
-		previous, _, parseErr := parseEndpoint(raw)
-		previous.Namespace = namespace
-		endpoint := next(previous)
-		// A full publication can rebuild a missing or damaged endpoint. A
-		// bypass-only save needs its original port and authentication settings.
-		if endpoint.Host == "" {
-			return errors.Join(readErr, parseErr)
-		}
-		if err := validEndpoint(endpoint, false); err != nil {
-			return err
-		}
-		if endpoint.Port == 0 {
-			req, err := m.readRequest(entry.Name())
-			if err != nil {
-				return err
-			}
-			// A new shell waiting for its first live endpoint keeps its intent.
-			if req.Enabled && req.Port != 0 {
-				req.Enabled, req.Port = false, 0
-				req.Revision++
-				if err := atomicFile(filepath.Join(m.sessionDir(entry.Name()), "request"), requestBytes(req)); err != nil {
-					return err
-				}
-			}
-		}
-		if previous == endpoint {
-			continue
-		}
-		if err := atomicFile(path, endpointRecord(endpoint)); err != nil {
-			return err
+		if err := m.publishSession(entry.Name(), namespace, next); err != nil {
+			failures = append(failures, err)
 		}
 	}
-	// Pending requests must also use the most recent successfully committed port.
+
 	pendingEntries, err := os.ReadDir(filepath.Join(m.StateDir, "pending"))
 	if err != nil {
-		return err
+		return errors.Join(append(failures, err)...)
 	}
 	for _, entry := range pendingEntries {
 		if entry.IsDir() {
@@ -605,28 +651,68 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		}
 		path := filepath.Join(m.StateDir, "pending", entry.Name())
 		var p pendingRecord
-		if readJSON(path, &p) != nil {
+		if readJSON(path, &p) != nil || !validRevision(p.Revision) || p.Endpoint.Namespace != namespace ||
+			path != m.pendingPath(p.Owner) || m.ownerState(p.Owner) != ownerLive {
 			continue
 		}
-		if p.Endpoint.Namespace == namespace && m.isOwnerAlive(p.Owner) {
-			endpoint := next(p.Endpoint)
-			if err := validEndpoint(endpoint, false); err != nil {
-				return err
-			}
-			if p.Endpoint == endpoint {
-				continue
-			}
-			p.Endpoint = endpoint
-			if endpoint.Port == 0 {
-				p.Enabled = false
-			}
-			p.Revision++
-			if err := jsonFile(path, p); err != nil {
+		endpoint := next(p.Endpoint)
+		if err := validEndpoint(endpoint, false); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if p.Endpoint == endpoint {
+			continue
+		}
+		p.Endpoint = endpoint
+		if endpoint.Port == 0 {
+			p.Enabled = false
+		}
+		p.Revision = nextRevision(p.Revision)
+		if err := jsonFile(path, p); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (m *Manager) publishSession(id, namespace string, next func(Endpoint) Endpoint) error {
+	path := filepath.Join(m.sessionDir(id), "endpoint")
+	raw, err := privateRead(path)
+	var previous Endpoint
+	if err == nil {
+		previous, _, err = parseEndpoint(raw)
+	}
+	if err != nil {
+		previous = Endpoint{}
+	}
+	previous.Namespace = namespace
+	endpoint := next(previous)
+	// A full publication can rebuild a missing or damaged endpoint. A
+	// bypass-only save needs its original port and authentication settings.
+	if endpoint.Host == "" {
+		return err
+	}
+	if err := validEndpoint(endpoint, false); err != nil {
+		return err
+	}
+	if endpoint.Port == 0 {
+		req, err := m.readRequest(id)
+		if err != nil {
+			return err
+		}
+		// A new shell waiting for its first live endpoint keeps its intent.
+		if req.enabled() && req.Port != 0 {
+			req.Action, req.Port = requestRelease, 0
+			req.Revision = nextRevision(req.Revision)
+			if err := atomicFile(filepath.Join(m.sessionDir(id), "request"), requestBytes(req)); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	if previous == endpoint {
+		return nil
+	}
+	return atomicFile(path, endpointRecord(endpoint))
 }
 
 func (m *Manager) gcLocked() {
@@ -640,7 +726,7 @@ func (m *Manager) gcLocked() {
 		if readJSON(path, &p) != nil {
 			continue
 		}
-		if !m.isOwnerAlive(p.Owner) || time.Since(p.UpdatedAt) > pendingTTL {
+		if m.ownerState(p.Owner) == ownerGone || time.Since(p.UpdatedAt) > pendingTTL {
 			_ = os.Remove(path)
 		}
 	}
@@ -660,15 +746,12 @@ func (m *Manager) gcLocked() {
 		if owner.SessionID != entry.Name() || owner.Owner.PID <= 1 || owner.Owner.Start == "" || owner.Owner.BootID == "" || owner.Owner.TTY == 0 {
 			continue
 		}
-		if !m.isOwnerAlive(owner.Owner) {
+		switch m.ownerState(owner.Owner) {
+		case ownerGone:
 			_ = removeSessionFiles(dir, false)
-			continue
-		}
-		ack, err := m.readAcknowledgment(owner.SessionID)
-		if err == nil && ack.Error == 0 {
-			pending, err := m.readPending(owner.Owner)
-			if err == nil && ack.Revision == pending.Revision && ack.Enabled == pending.Enabled {
-				_ = m.clearAcknowledged(pending)
+		case ownerLive:
+			if len(entries) != 0 && !owner.PendingAt.IsZero() {
+				_ = m.finalizeAttach(owner)
 			}
 		}
 	}
@@ -686,11 +769,11 @@ func (m *Manager) sourceOwner(shell string, pid int) (Identity, error) {
 	}
 	return attachIdentity(shell, pid)
 }
-func (m *Manager) isOwnerAlive(owner Identity) bool {
-	if m.alive != nil {
-		return m.alive(owner)
+func (m *Manager) ownerState(owner Identity) ownerState {
+	if m.liveness != nil {
+		return m.liveness(owner)
 	}
-	return ownerAlive(owner)
+	return ownerLiveness(owner)
 }
 
 // ResolveDefault commits a live endpoint only while the original wait still exists.
@@ -719,7 +802,7 @@ func (m *Manager) ResolveDefault(ctx context.Context, endpoint Endpoint) error {
 	if err != nil {
 		return err
 	}
-	if !request.Enabled || request.Port != 0 || request.Detach {
+	if request.Action != requestSync || request.Port != 0 {
 		return nil
 	}
 	dir := m.sessionDir(record.SessionID)
@@ -727,6 +810,6 @@ func (m *Manager) ResolveDefault(ctx context.Context, endpoint Endpoint) error {
 		return err
 	}
 	request.Port = endpoint.Port
-	request.Revision++
+	request.Revision = nextRevision(request.Revision)
 	return atomicFile(filepath.Join(dir, "request"), requestBytes(request))
 }

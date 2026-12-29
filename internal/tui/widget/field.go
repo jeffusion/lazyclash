@@ -133,13 +133,13 @@ func (f FieldLayout) Input(input *textinput.Model, o InputOptions, label InputLa
 	if o.FieldFace {
 		surface = theme.Panel
 	}
-	title := f.Caption(label, color, surface, false)
+	title := f.Caption(label, color, surface, false, o.Decorations)
 	return f.Place(title, renderInput(input, o), row)
 }
 
 // Caption keeps help next to its label. Place pads the whole caption so
 // controls align even when their labels have different lengths.
-func (f FieldLayout) Caption(label InputLabel, color, surface string, dim bool) layout.Block {
+func (f FieldLayout) Caption(label InputLabel, color, surface string, dim bool, decorations *Decorations) layout.Block {
 	text := theme.Render(label.Text, color, surface, dim)
 	if label.Required {
 		text = theme.Render("* ", theme.Error, surface, dim) + text
@@ -151,7 +151,8 @@ func (f FieldLayout) Caption(label InputLabel, color, surface string, dim bool) 
 		width = f.Offset
 	}
 	if label.hasHelp() {
-		return f.icons.TooltipLabel(label.Tooltip, text, surface, width, label.Hover, dim, true)
+		s := ControlState{Icons: f.icons, Hover: label.Hover, Dim: dim, Surface: surface, Decorations: decorations}
+		return s.TooltipLabel(label.Tooltip, text, width, true)
 	}
 	return layout.Block{Lines: strings.Split(layout.Wrap(text, width), "\n")}
 }

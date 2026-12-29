@@ -14,6 +14,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
 	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/service"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 )
 
 func runtimeModel(t *testing.T, b *fakeBackend) Model {
@@ -358,15 +359,20 @@ func TestNewerLiveStatusAcceptsVersionFromSameProcessSnapshot(t *testing.T) {
 	}
 }
 
-func TestRuntimeTUNObservationBelongsToOneProcessAndGeneration(t *testing.T) {
+func TestRuntimeListenerObservationsBelongToOneProcessAndGeneration(t *testing.T) {
 	for _, change := range []string{"same", "PID", "start", "restarts", "generation", "unknown generation", "unavailable", "stopped", "stream ended"} {
 		t.Run(change, func(t *testing.T) {
 			m := runtimeModel(t, hostTUNBackend())
 			m.snapshot.ServiceObservedAt = time.Now().Add(-time.Second)
 			m.snapshot.Service.PID, m.snapshot.Service.StartTimestampMonotonic = 123, 12
 			m.snapshot.Generation = "first"
+			m.snapshot.TerminalPort, m.snapshot.TerminalAuthRequired = 18081, true
+			m.snapshot.RuntimeSettings.ProxyUserCount = 1
+			m.snapshot.TerminalProxy.Desired, m.snapshot.TerminalProxy.Managed = true, true
 			on := true
 			m.snapshot.TUN, m.snapshot.TUNActual, m.snapshot.TUNError = true, &on, "test routing error"
+			m.snapshot.TUNOwner = &tun.Owner{PID: m.snapshot.Service.PID}
+			m.snapshot.TUNRuntime.Device, m.snapshot.TUNIPv4Only = "Meta", true
 			before := m.snapshot
 			current := app.RuntimeSnapshot{State: "ready", Service: before.Service, Generation: before.Generation}
 			switch change {
@@ -393,8 +399,16 @@ func TestRuntimeTUNObservationBelongsToOneProcessAndGeneration(t *testing.T) {
 			}
 			check := func(phase string) {
 				t.Helper()
+				if (m.terminalEnvironment().Port == 18081) != (change == "same") || m.snapshot.TerminalAuthRequired != (change == "same") ||
+					!m.snapshot.TerminalProxy.Desired || !m.snapshot.TerminalProxy.Managed {
+					t.Fatalf("%s: stale terminal endpoint or lost shell intent", phase)
+				}
 				if (m.snapshot.TUNActual != nil) != (change == "same") || (m.snapshot.TUNError != "") != (change == "same") || !m.snapshot.TUN {
 					t.Fatalf("%s: stale or missing TUN observation: actual=%v error=%q saved=%v", phase, m.snapshot.TUNActual, m.snapshot.TUNError, m.snapshot.TUN)
+				}
+				if (m.snapshot.TUNOwner != nil) != (change == "same") || m.snapshot.TUNIPv4Only != (change == "same") ||
+					(m.snapshot.TUNRuntime.Device != "") != (change == "same") {
+					t.Fatalf("%s: wrong native TUN owner, address family or device", phase)
 				}
 			}
 			check("event")
@@ -406,5 +420,26 @@ func TestRuntimeTUNObservationBelongsToOneProcessAndGeneration(t *testing.T) {
 				t.Fatal("notification did not distinguish stale and current TUN state")
 			}
 		})
+	}
+}
+
+func TestRuntimeTUNWarningsFollowTheRunningCore(t *testing.T) {
+	owner := &tun.Owner{PID: 456}
+	observed := app.Snapshot{TUNOwner: owner, TUNOccupied: true}
+	reconcileRuntime(&app.RuntimeSnapshot{State: "stopped"}, &observed)
+	if observed.TUNOwner != owner || !observed.TUNOccupied {
+		t.Fatal("idle heartbeat discarded the registry's foreign owner")
+	}
+	observed.Service = service.Status{Active: true, PID: 123}
+	observed.Generation = "first"
+	current := app.RuntimeSnapshot{State: "ready", Service: observed.Service, Generation: "second"}
+	reconcileRuntime(&current, &observed)
+	if observed.TUNOwner != nil || observed.TUNOccupied {
+		t.Fatal("an old ownership conflict still blocks the new generation")
+	}
+	observed.TUNNetworkError = true
+	reconcileRuntime(&current, &observed)
+	if observed.TUNNetworkError {
+		t.Fatal("an old route error still blocks the new generation")
 	}
 }

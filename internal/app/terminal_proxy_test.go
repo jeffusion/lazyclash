@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -208,76 +207,24 @@ func checkTerminalPublicationLock(t *testing.T, cancelWaiting bool) {
 	testutil.NoError(t, <-writer)
 }
 
-func pendingTerminalSave(t *testing.T, original bool) []byte {
-	t.Helper()
-	raw, err := json.Marshal(pending{
-		Old: "generations/g-aaaaaaaaaaaaaaaaaaaaaaaa", New: "generations/g-bbbbbbbbbbbbbbbbbbbbbbbb",
-		OldGuard: strings.Repeat("a", 64), NewGuard: strings.Repeat("b", 64), PreviousTerminalDefault: &original,
-	})
-	testutil.NoError(t, err)
-	return raw
-}
-
-func TestNewShellInheritsCommittedDefaultDuringPortSave(t *testing.T) {
-	for _, original := range []bool{false, true} {
-		t.Run(fmt.Sprint(original), func(t *testing.T) {
-			a, _ := installedApp(t)
-			a.SettingsDir = t.TempDir()
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			journal := filepath.Join(a.Home, "apply-pending.json")
-			unlock, err := store.Lock(ctx, a.Home)
-			testutil.NoError(t, err)
-			defer unlock()
-			check := func(want bool) {
-				t.Helper()
-				if got := a.TerminalDefaultNamespace(ctx) != ""; got != want || ctx.Err() != nil {
-					t.Fatalf("new shell inherited enabled=%t, want %t (context %v)", got, want, ctx.Err())
-				}
-			}
-			save := func(value bool) {
-				t.Helper()
-				testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, &value))
-			}
-			// An unrelated manager holding the lock must not stall attachment.
-			save(original)
-			check(original)
-			raw := pendingTerminalSave(t, original)
-			write(t, journal, raw)
-			save(!original)
-			check(original)
-			testutil.NoError(t, store.Remove(journal, raw))
-			check(!original)
-			save(true)
-			write(t, journal, []byte("{"))
-			check(false)
-		})
-	}
-}
-
-func TestNewShellNeverAdoptsRepeatedlyRolledBackDefault(t *testing.T) {
+func TestNewShellReadsDefaultWithoutWaitingForCore(t *testing.T) {
 	a, _ := installedApp(t)
-	a.SettingsDir = t.TempDir()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for ctx.Err() == nil {
-			if a.TerminalDefaultNamespace(ctx) != "" {
-				t.Error("new shell inherited a rolled back default")
-				return
-			}
-		}
-	}()
-	defer func() { cancel(); <-done }()
-
+	unlock, err := store.Lock(t.Context(), a.Home)
+	testutil.NoError(t, err)
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	// A pending core operation must never override this independent setting.
 	journal := filepath.Join(a.Home, "apply-pending.json")
-	raw := pendingTerminalSave(t, false)
-	for range 20 {
-		testutil.NoError(t, store.Replace(journal, raw, nil, 0600))
-		testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, new(true)))
-		testutil.NoError(t, a.saveTerminalDefaultLocked(ctx, new(false)))
-		testutil.NoError(t, store.Remove(journal, raw))
+	write(t, journal, []byte("unrelated"))
+	for _, enabled := range []bool{true, false, true} {
+		testutil.NoError(t, a.SaveTerminalDefault(ctx, !enabled, enabled))
+		if got := a.TerminalDefaultNamespace(ctx); (got != "") != enabled || enabled && got != a.proxyNamespace() {
+			t.Fatalf("wrong startup namespace with default %t: %q", enabled, got)
+		}
+	}
+	if string(read(t, journal)) != "unrelated" {
+		t.Fatal("editing a preference attempted core recovery")
 	}
 }
 
@@ -301,6 +248,43 @@ func TestTerminalDefaultProbeYieldsToWriterAndLeavesRecoveryToManager(t *testing
 	}
 	if got := string(read(t, journal)); got != `{"ID":"keep"}` {
 		t.Fatalf("prompt changed the installation journal: %s", got)
+	}
+}
+
+func TestTerminalDefaultOnlyProbesAStableOwnedCore(t *testing.T) {
+	for _, state := range []string{"inactive", "reloading", "unowned", "active"} {
+		t.Run(state, func(t *testing.T) {
+			a, svc := installedApp(t)
+			if state == "unowned" {
+				svc.verifyErr = errors.New("unowned service")
+			}
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				if state == "unowned" {
+					t.Fatal("inspected a service after ownership verification failed")
+				}
+				if state == "active" {
+					// A slow service query must not consume the listener budget.
+					select {
+					case <-time.After(275 * time.Millisecond):
+					case <-ctx.Done():
+						return service.Status{}, ctx.Err()
+					}
+				}
+				return service.Status{State: state, Active: state != "inactive"}, nil
+			}}
+			serveConfigReadback(a, `{"mixed-port":18789,"mode":"rule","tun":{"enable":false}}`)
+			probed := errors.New("listener probed")
+			a.ProbeProxy = func(ctx context.Context, port int) error {
+				if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil || port != 18789 {
+					t.Fatal("invalid listener probe", port, ctx.Err())
+				}
+				return probed
+			}
+			err := a.ResolveTerminalDefault(t.Context(), &shellproxy.Manager{})
+			if err == nil || errors.Is(err, probed) != (state == "active") || len(svc.actions) != 0 {
+				t.Fatalf("state %s, probe error %v, service actions %v", state, err, svc.actions)
+			}
+		})
 	}
 }
 

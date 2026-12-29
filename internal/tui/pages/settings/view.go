@@ -70,11 +70,9 @@ func (o Options) Select(id string) widget.Select {
 		}
 		return widget.Select{Icons: o.Icons, Layout: widget.SelectColumn, Items: items, Value: cmp.Or(o.StartPage, prefs.StartPageOverview)}
 	case "settings.iconStyle":
-		style := prefs.IconsBasic
-		if o.Icons == widget.NerdIcons {
-			style = prefs.IconsNerd
-		}
-		return widget.Select{Icons: o.Icons, Layout: widget.SelectColumn, Value: style, Items: []widget.MenuItem{
+		// The selected preference survives a failed or still pending image probe.
+		return widget.Select{Icons: o.Icons, Layout: widget.SelectColumn, Value: cmp.Or(o.IconStyle, prefs.IconsAuto), Items: []widget.MenuItem{
+			{ID: prefs.IconsAuto, Label: o.Locale.T("settings.iconStyle.auto")},
 			{ID: prefs.IconsBasic, Label: o.Locale.T("settings.iconStyle.basic")},
 			{ID: prefs.IconsNerd, Label: o.Locale.T("settings.iconStyle.nerd")},
 		}}
@@ -284,7 +282,8 @@ func renderSettingsRow(o Options, row settingsRow, inner, labelColumn int, surfa
 		if row.control == settingsReadOnly {
 			hover = ""
 		}
-		b = o.Icons.TooltipLabel(row.tip, row.label, surface, inner, hover, o.Dim, o.Tooltips)
+		s := widget.ControlState{Icons: o.Icons, Hover: hover, Dim: o.Dim, Surface: surface, Decorations: o.Decorations}
+		b = s.TooltipLabel(row.tip, row.label, inner, o.Tooltips)
 	} else if row.label != "" {
 		addText(row.label, theme.Foreground)
 	}
@@ -365,6 +364,12 @@ func renderSettingsRow(o Options, row settingsRow, inner, labelColumn int, surfa
 					if preview := layout.Crop(row.value, room-suffixWidth); preview != "" {
 						caption = preview + " " + caption
 					}
+				}
+				if !o.Dim && o.Icons == widget.GraphicIcons {
+					if caption == settingsDetailChevron && inner >= ansi.StringWidth(row.label)+4 {
+						caption = " " + caption
+					}
+					caption = o.Decorations.TrailingIcon(caption, settingsDetailChevron, ink)
 				}
 				face = style(caption, ink)
 			case settingsAddress:

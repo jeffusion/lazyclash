@@ -35,10 +35,18 @@ def segmented_faces(titles, counts=None, *, screen=None):
         mode: (x - 1 - (widest - width - visible.get(mode, 0)) // 2, y)
         for mode, (x, y, width) in titles.items()
     }
-    # Look one cell outside the compact face for a cap or a plain marker.
-    # This works even when all titles have wrapped onto separate rows.
-    pad = int(screen is not None and any(
-        x > 0 and screen.cells[y][x - 1] in ("\ue0b6", "*", "+", "›") for x, y in compact.values()))
+    # Measure the equal padding from adjacent label centers. When every
+    # item wraps onto its own line only the normal one-cell pad is possible.
+    positions = list(compact.values())
+    for (x, y), (nx, ny) in zip(positions, positions[1:]):
+        if y == ny:
+            extra = nx - x - widest - 2
+            assert extra in (0, 2, 4, 6), "unexpected segment spacing"
+            pad = extra // 2
+            break
+    else:
+        pad = int(screen is not None and any(
+            x > 0 and screen.cells[y][x - 1] in ("\ue0b6", "*", "+", "›") for x, y in positions))
     return {mode: (x - pad, y, widest + 2 + 2 * pad) for mode, (x, y) in compact.items()}
 
 
@@ -71,6 +79,18 @@ def check_segmented_selection(terminal, titles, selected, profile, counts=None, 
         background = styles[x][1]
         right = left + face_width - 1
         cells = terminal.screen.cells[y]
+        if 0 < y < len(terminal.screen.cells) - 1 and terminal.screen.cells[y - 1][x] == "▁":
+            first, last = left == positions[0][0], left == positions[-1][0]
+            track = terminal.screen.styles[y - 1][x][0]
+            for row, glyph in ((y - 1, "▁"), (y + 1, "▔")):
+                for col in range(left + int(first), right + 1 - int(last)):
+                    assert terminal.screen.cells[row][col] == glyph, "incomplete track rim"
+                    assert terminal.screen.styles[row][col][0] == track, "uneven track color"
+            for col, outer in ((left, first), (right, last)):
+                assert styles[col][0 if outer else 1] == track, "inner capsule touches the parent"
+            if segment == selected or cells[left + 1] == "\ue0b6":
+                left, right = left + 1, right - 1
+                assert styles[left][1] == styles[right][1] == track, "inner caps must sit on the track"
         if segment == selected:
             assert (cells[left], cells[right]) == ("\ue0b6", "\ue0b4"), "selected capsule lost an end cap"
         for col in range(left, right + 1):

@@ -138,6 +138,29 @@ func TestCriticalPortsFailureSurvivesDialogWithoutChangingCommittedOutcome(t *te
 	}
 }
 
+func TestListenerRetryKeepsThePriorIssueUntilAnActualSave(t *testing.T) {
+	m := portsModel(t, &fakeBackend{snapshot: app.Snapshot{Installed: true}})
+	// A previous save committed but its follow-up dashboard read failed.
+	m.notification.Publish(notice.Item{Key: "ports-apply", Kind: "error", Critical: true, Message: "refresh failed"}, -1)
+	id := m.notification.Items[0].ID
+
+	for attempt := range 2 {
+		if attempt > 0 {
+			m, _ = update(m, special(tea.KeyEnter)) // Back to edit.
+		}
+		m = reviewPorts(t, m)
+		if len(m.notification.Items) != 1 || noticeByID(t, m, id).Kind != "error" {
+			t.Fatalf("review %d replaced an unresolved issue with progress", attempt+1)
+		}
+	}
+
+	m, cmd := clickTarget(t, m, "ports.apply")
+	m, _ = update(m, actionCmd(t, cmd)())
+	if m.busy || m.network.Open || len(m.notification.Items) != 1 || noticeByID(t, m, id).Kind != "done" {
+		t.Fatal("successful retry left an unfinished operation on the settings page")
+	}
+}
+
 func TestNotificationExpirationDoesNotMoveFocusFromAnotherItem(t *testing.T) {
 	m := noticeModel()
 	one := publishNotice(&m, "first", "done", "Saved")

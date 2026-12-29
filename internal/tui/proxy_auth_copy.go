@@ -9,6 +9,7 @@ import (
 
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/i18n"
+	"github.com/nelvko/lazyclash/internal/tui/internal/corestatus"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
@@ -16,14 +17,17 @@ import (
 )
 
 func (m *Model) terminalCopyTarget(action string, p *network.Model) (network.CopyTarget, bool) {
-	if !m.snapshot.TerminalAuthRequired || !p.Open || m.navigationOptions().networkView().HasAutomaticTerminal() ||
+	if !m.snapshot.TerminalAuthRequired || !p.Open ||
 		p.Kind != "terminal" || p.Step != "edit" {
 		return network.CopyTarget{}, false
 	}
-	shell := m.snapshot.TerminalProxy.Shell
+	env := m.terminalEnvironment()
+	if action != "terminal.copyCredentialHTTP" && (action != "terminal.copyCredentialSOCKS" || env.CanApply()) {
+		return network.CopyTarget{}, false
+	}
 	target := network.CopyTarget{
-		Action: action, Page: m.page, Dialog: p.Kind, Generation: m.snapshot.Generation,
-		Shell: shell, Port: m.manualProxy().Port,
+		Action: action, Page: m.page, Dialog: p.Kind, Source: corestatus.ListSourceOf(&m.snapshot),
+		Shell: env.Shell, Format: env.CommandFormat(), Port: env.Port,
 	}
 	return target, target.Port > 0
 }

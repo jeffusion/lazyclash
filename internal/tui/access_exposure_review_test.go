@@ -207,9 +207,17 @@ func TestCancelledOrdinarySaveCannotApplyLatePreparation(t *testing.T) {
 	m := portsModel(t, b)
 	m.network.Mixed.SetValue("18443")
 	m.layout()
+	// The ordinary check and write now share one command. Deliver Escape
+	// while the check is in flight, then let it report a successful plan.
+	b.prepareSettings = func(ctx context.Context, next app.RuntimeSettings) (app.RuntimeSettingsPlan, error) {
+		m, _ = update(m, special(tea.KeyEscape))
+		if !m.busy || !m.network.Cancelling || ctx.Err() != context.Canceled {
+			t.Fatal("Escape did not cancel validation and wait for it to finish")
+		}
+		return app.RuntimeSettingsPlan{Current: m.network.Current, Proposed: next, Changed: true}, nil
+	}
 	m, cmd := clickTarget(t, m, "ports.save")
 	late := actionCmd(t, cmd)()
-	m, _ = update(m, special(tea.KeyEscape))
 	m, cmd = update(m, late)
 	if m.network.Open || m.busy || cmd != nil || m.focus != "runtime-settings" {
 		t.Fatal("a late successful check advanced the cancelled Save")

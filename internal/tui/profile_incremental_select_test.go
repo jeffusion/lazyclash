@@ -27,7 +27,12 @@ func TestIncrementalMemberFieldKeepsChevronAndSharesTheTypeFieldEdge(t *testing.
 			t.Fatalf("member and type fields end in different columns: %+v vs %+v", members, groupType)
 		}
 		row := strings.Split(m.View().Content, "\n")[members.Y]
-		if cell := ansi.Strip(ansi.Cut(row, right-2, right-1)); cell != arrow {
+		// Plain fields reserve a final cell for the closing bracket.
+		column := right - 1
+		if m.lowColor() {
+			column--
+		}
+		if cell := ansi.Strip(ansi.Cut(row, column, column+1)); cell != arrow {
 			t.Fatalf("expected %s in the member field chevron slot, got %q", arrow, cell)
 		}
 		if !slices.Equal(m.profileDialogs.customization.Editor.Members, selection) {

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strconv"
 	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo/controller"
+	"github.com/nelvko/lazyclash/internal/process"
 	"github.com/nelvko/lazyclash/internal/service"
+	"github.com/nelvko/lazyclash/internal/service/tun"
 )
 
 func (a *App) requireService() error {
@@ -37,6 +40,19 @@ func (a *App) verifiedStatus(ctx context.Context) (service.Status, error) {
 		return service.Status{}, err
 	}
 	return a.Service.Inspect(ctx)
+}
+
+// verifiedProcess checks ownership and process identity together when
+// systemd can report them from the same unit snapshot.
+func (a *App) verifiedProcess(ctx context.Context) (service.Status, error) {
+	if manager, ok := a.Service.(*service.Systemd); ok {
+		bin, config, data := a.paths()
+		return manager.InspectOwnedProcess(ctx, bin, config, data)
+	}
+	if err := a.verifyService(ctx); err != nil {
+		return service.Status{}, err
+	}
+	return a.serviceProcess(ctx)
 }
 
 // loadManaged checks ownership of the service before editing the live core.
@@ -68,6 +84,20 @@ func (a *App) registerService(ctx context.Context) error {
 }
 
 func (a *App) client(m manifest, pid int) controller.Client {
+	c := a.controllerClient(m, pid)
+	if m.networkAdmin {
+		c.ReloadGuard = func(ctx context.Context, raw []byte, request func([]byte) (bool, error)) (bool, error) {
+			return a.reloadNative(ctx, m, pid, raw, request)
+		}
+	} else if m.TUN {
+		c.ResolveConfig = func(ctx context.Context, payload []byte) ([]byte, error) {
+			return a.resolveTUNConfig(ctx, m, payload)
+		}
+	}
+	return c
+}
+
+func (a *App) controllerClient(m manifest, pid int) controller.Client {
 	if a.controlClient != nil {
 		return a.controlClient(m)
 	}
@@ -83,8 +113,11 @@ func (a *App) client(m manifest, pid int) controller.Client {
 				}
 				expected = status.PID
 			}
-			if expected <= 0 || socketPeerPID(conn) != expected {
+			if expected <= 0 || !a.matchesPeer(conn, expected) {
 				return diag.New("diagnostic.api.socketPeer", "the Mihomo control socket is not served by the managed process")
+			}
+			if m.networkAdmin {
+				return tun.VerifyNamespace(expected)
 			}
 			return nil
 		},
@@ -95,7 +128,7 @@ func (a *App) checkPorts(ctx context.Context, m manifest) error {
 	if a.CheckPorts != nil {
 		return a.CheckPorts(m.Controller, m.Port)
 	}
-	return checkRuntimePorts(ctx, manifest{}, manifestSettings(m), service.Status{})
+	return a.checkRuntimePorts(ctx, manifest{}, manifestSettings(m), service.Status{})
 }
 
 func (a *App) probeProxy(ctx context.Context, port int) error {
@@ -119,7 +152,63 @@ func (a *App) probeProxyHost(ctx context.Context, host string, port int) error {
 
 const coreReadyTimeout = 10 * time.Second
 
+// systemctl start waits for ExecStartPost. The builtin supervisor returns
+// before it verifies the installation, then publishes the core PID before
+// exec and the ready hook. Give each phase a bounded wait. A restart must
+// not renew either deadline.
+func waitBuiltinActivation(ctx context.Context, inspect func(context.Context) (service.Status, error)) error {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	phase, stop := context.WithTimeout(ctx, time.Minute)
+	defer stop()
+	launched := false
+	for {
+		if err := phase.Err(); err != nil {
+			return err
+		}
+		st, err := inspect(phase)
+		if err != nil || st.State != "activating" {
+			return err
+		}
+		if !launched && st.PID > 1 {
+			launched = true
+			stop()
+			phase, stop = context.WithTimeout(ctx, time.Minute)
+			defer stop()
+		}
+		select {
+		case <-phase.Done():
+			return phase.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func (a *App) waitForSupervisor(ctx context.Context) error {
+	if a.backendName() != service.BuiltinBackend {
+		return nil
+	}
+	err := waitBuiltinActivation(ctx, a.Service.Inspect)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return diag.New("diagnostic.runtime.supervisorTimeout", "The built-in supervisor did not finish starting Mihomo. Check the service status before retrying: %w", err)
+	}
+	return err
+}
+
 func (a *App) waitReady(ctx context.Context, m manifest) error {
+	if err := a.waitForSupervisor(ctx); err != nil {
+		return err
+	}
+	return a.waitCoreReady(ctx, m)
+}
+
+func (a *App) waitCoreReady(ctx context.Context, m manifest) error {
+	return a.waitReadyFrom(ctx, m, service.Status{})
+}
+
+// A listener PATCH has just verified the active process. Only the first
+// attempt can use that observation. A retry always inspects the unit again.
+func (a *App) waitReadyFrom(ctx context.Context, m manifest, status service.Status) error {
 	ctx, cancel := context.WithTimeout(ctx, coreReadyTimeout)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -139,9 +228,12 @@ func (a *App) waitReady(ctx context.Context, m manifest) error {
 		if err := ctx.Err(); err != nil {
 			return timeout(err)
 		}
-		status, err := a.Service.Inspect(ctx)
-		if err != nil {
-			return err
+		if !status.Active {
+			var err error
+			status, err = a.serviceProcess(ctx)
+			if err != nil {
+				return err
+			}
 		}
 		if status.State == "failed" {
 			return diag.New("diagnostic.runtime.serviceFailed", "Mihomo service failed (result=%s, exit=%d); inspect status before retrying", status.Result, status.ExitCode)
@@ -154,18 +246,16 @@ func (a *App) waitReady(ctx context.Context, m manifest) error {
 		}
 		waitingForListeners = apiReady && !a.listenersReady(ctx, m, status.PID)
 		if apiReady && !waitingForListeners {
-			if !m.TUN {
-				return nil
-			}
-			cfg, err := client.Configuration(ctx)
-			if err == nil && cfg.TUN {
-				return nil
-			}
+			// Service readiness is independent of a saved TUN policy. A
+			// different instance may own the host at boot. A transition
+			// that requires an active tunnel verifies it separately.
+			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return timeout(ctx.Err())
 		case <-tick.C:
+			status = service.Status{}
 		}
 	}
 }
@@ -243,7 +333,7 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 		return err
 	}
 	bin, config, data := a.paths()
-	status, err := a.verifiedStatus(ctx)
+	status, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return err
 	}
@@ -251,11 +341,6 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 	// activation requires a user manager that runs independently of login.
 	if err := a.Service.Check(ctx); err != nil {
 		return err
-	}
-	if m.TUN {
-		if err := a.checkTUNConflict(ctx, m); err != nil {
-			return err
-		}
 	}
 	// Report a known conflict before preparing any missing GeoData. Probe again
 	// after preparation because another process may have taken a socket meanwhile.
@@ -269,7 +354,7 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 		return err
 	}
 	defer candidate.Close()
-	status, err = a.Service.Inspect(ctx)
+	status, err = a.serviceProcess(ctx)
 	if err != nil {
 		return err
 	}
@@ -342,7 +427,7 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 	if err := a.finishOperation(r, raw, a.markHasRunLocked(ctx)); err != nil {
 		return err
 	}
-	return a.syncRunningDesktopLocked(ctx)
+	return a.syncRunningDesktopLocked(ctx, a.systemListener)
 }
 
 type startLimitResetter interface {
@@ -361,4 +446,18 @@ func (a *App) retryLimitedStart(ctx context.Context, action string, svc startLim
 		return errors.Join(err, resetErr)
 	}
 	return a.Service.Action(ctx, action)
+}
+
+func (a *App) coreUID() (int, error) {
+	if s := a.systemService(); s != nil {
+		uid, _, err := s.Identity()
+		return uid, err
+	}
+	return os.Geteuid(), nil
+}
+
+func (a *App) matchesPeer(conn *net.UnixConn, pid int) bool {
+	actual, uid := process.SocketPeer(conn)
+	expected, err := a.coreUID()
+	return err == nil && pid > 0 && actual == pid && uid == expected
 }

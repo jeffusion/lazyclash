@@ -72,7 +72,7 @@ func (m *Model) announcesSuccess(op notificationOperation) bool {
 func (m *Model) controlCompletion(result resultMsg) (string, bool) {
 	s, message := result.snapshot, result.success
 	key := m.notification.operation.Key
-	if key == "tun" && s.Service.Active && m.hasNewerRuntime(&s) && !sameTUNSource(&m.runtime.snapshot, &s) {
+	if key == "tun" && s.Service.Active && m.hasNewerRuntime(&s) && !sameRuntimeConfiguration(&m.runtime.snapshot, &s) {
 		return m.tr("tun.savedUnconfirmed"), true
 	}
 	switch {
@@ -83,7 +83,7 @@ func (m *Model) controlCompletion(result resultMsg) (string, bool) {
 	case strings.HasPrefix(key, "system-proxy:"):
 		p := s.SystemProxy
 		if !s.Capabilities.SystemProxy.Supported || key == "system-proxy:enable" && p.State != "on" ||
-			key == "system-proxy:disable" && (p.CanDisable || p.State != "off" && p.State != "conflict") {
+			key == "system-proxy:disable" && (p.CanDisable || p.State != "off") {
 			return m.tr("system.unconfirmed"), true
 		}
 	case s.TUNError != "" && (key == "service.start" || key == "service.restart"):

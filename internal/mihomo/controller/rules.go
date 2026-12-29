@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -35,31 +34,58 @@ type RuleExtra struct {
 // Rules reads the effective rules without editing, sorting or expanding rule
 // providers. Equal rules at different positions remain separate entries.
 func (c Client) Rules(ctx context.Context) ([]Rule, error) {
-	raw, err := c.request(ctx, http.MethodGet, "/rules", nil)
+	response, err := c.FetchRules(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return response.Decode()
+}
+
+// RuleResponse owns a complete response, independent of the controller
+// connection. Its decoding can overlap a local check of the source.
+type RuleResponse struct{ raw []byte }
+
+func (c Client) FetchRules(ctx context.Context) (RuleResponse, error) {
+	raw, err := c.request(ctx, http.MethodGet, "/rules", nil)
+	return RuleResponse{raw}, err
+}
+
+type wireRule struct {
+	Index   *int       `json:"index"`
+	Type    *string    `json:"type"`
+	Payload *string    `json:"payload"`
+	Proxy   *string    `json:"proxy"`
+	Size    *int       `json:"size"`
+	Extra   *RuleExtra `json:"extra,omitempty"`
+}
+
+type ruleList []wireRule
+
+// A repeated field replaces the previous list. Reusing the slice would
+// let entries inherit missing fields and metadata from an older array.
+func (list *ruleList) UnmarshalJSON(raw []byte) error {
+	// Bound speculative allocation for responses with large payloads.
+	const estimatedRowBytes, maxPrealloc = 96, 32768
+	entries := make([]wireRule, 0, min(len(raw)/estimatedRowBytes, maxPrealloc))
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return err
+	}
+	*list = entries
+	return nil
+}
+
+func (r RuleResponse) Decode() ([]Rule, error) {
 	invalid := diag.New("diagnostic.api.rulesResponse", "invalid Mihomo rules response")
 	var response struct {
-		Rules json.RawMessage `json:"rules"`
+		Rules ruleList `json:"rules"`
 	}
-	if json.Unmarshal(raw, &response) != nil || len(response.Rules) == 0 || bytes.Equal(bytes.TrimSpace(response.Rules), []byte("null")) {
+	// An empty array decodes to a non-nil slice. Missing and null are invalid.
+	if json.Unmarshal(r.raw, &response) != nil || response.Rules == nil {
 		return nil, invalid
 	}
-	var entries []struct {
-		Index   *int       `json:"index"`
-		Type    *string    `json:"type"`
-		Payload *string    `json:"payload"`
-		Proxy   *string    `json:"proxy"`
-		Size    *int       `json:"size"`
-		Extra   *RuleExtra `json:"extra,omitempty"`
-	}
-	if json.Unmarshal(response.Rules, &entries) != nil {
-		return nil, invalid
-	}
-	rules := make([]Rule, 0, len(entries))
-	seen := make(map[int]bool, len(entries))
-	for _, entry := range entries {
+	rules := make([]Rule, 0, len(response.Rules))
+	seen := make(map[int]bool, len(response.Rules))
+	for _, entry := range response.Rules {
 		if entry.Index == nil || *entry.Index < 0 || seen[*entry.Index] || entry.Type == nil || strings.TrimSpace(*entry.Type) == "" || entry.Payload == nil || entry.Proxy == nil || entry.Size == nil || *entry.Size < -1 {
 			return nil, invalid
 		}

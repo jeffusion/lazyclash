@@ -98,7 +98,9 @@
   "customization.empty": "No entries.",
   "customization.managed": "%s · %s → Client settings",
   "customization.managed_tun": "%s · %s → Required by TUN",
-  "customization.managed_tun_default": "%s · %s → TUN default",
+  "customization.managed_tun_switch": "%s · %s → TUN switch",
+  "customization.managed_tun_field": "%s · %s → Instance settings (%s)",
+  "customization.managed_tun_automatic": "%s · %s → Auto-detected",
   "customization.notices": "%d diagnostic messages · Open Configuration diagnostics for details",
   "customization.dirty": "Unsaved changes",
   "customization.keys": "↑↓ Browse · Enter Select · Tab Actions · Esc Back",
@@ -170,5 +172,8 @@
   "customization.preview_short.source": "Source",
   "customization.preview_short.effective": "Final",
   "customization.preview_short.diff": "Diff",
-  "customization.preview_short.diagnostics": "Issues"
+  "customization.preview_short.diagnostics": "Issues",
+  "customization.preview.tun": "TUN sources",
+  "customization.preview_short.tun": "TUN",
+  "customization.origin.tun": "TUN switch"
 }

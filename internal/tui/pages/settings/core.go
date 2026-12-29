@@ -33,7 +33,7 @@ func coreStatusRow(o Options) settingsRow {
 	tr, s := o.Locale.T, o.Snapshot
 	// Resolve the observed action independently of the settings page's busy lock.
 	status, _ := corestatus.Control(s, o.Locale, o.CoreAction, false, o.StateUnavailable)
-	status.Icons = o.Icons
+	status.Icons, status.Decorations = o.Icons, o.Decorations
 	value, color := status.StatusFace()
 	row := settingsRow{label: tr("settings.coreStatus"), value: value, color: color,
 		control: settingsReadOnly, rightAlign: true}

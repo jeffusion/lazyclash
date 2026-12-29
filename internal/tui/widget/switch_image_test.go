@@ -37,7 +37,11 @@ func TestCapsuleImageKeepsDiameterAtPixelAndSubpixelPositions(t *testing.T) {
 						initial = area
 					}
 					center := float64(cell.X) + offset
-					radius := min(float64(cell.X), float64(cell.Y)/2)
+					height := float64(cell.Y)
+					radius := min(float64(cell.X), height/2-math.Round(height*.065)) - math.Round(height*.055)
+					if frame.RGBA64At(cell.X, 0).A != 0 || frame.RGBA64At(cell.X, cell.Y-1).A != 0 {
+						t.Fatal("adjacent rows touch")
+					}
 					if math.Abs(area-math.Pi*radius*radius) > 1 || math.Abs(area-initial) > .01 || math.Abs(moment/area-center) > .01 {
 						t.Fatalf("%v %v light=%t offset %.2f: area %.3f (start %.3f), center %.3f, want %.2f", cell, profile, light, offset, area, initial, moment/area, center)
 					}

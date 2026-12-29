@@ -38,6 +38,22 @@ func Listeners(pid int, ports map[int]bool) ([]Listener, error) {
 			owned[strings.TrimSuffix(inode, "]")] = true
 		}
 	}
+	return readSockets(proc, ports, func(uid, inode string) bool { return owned[inode] })
+}
+
+// AccountListeners observes the caller's network namespace when file
+// capabilities prevent inspecting a peer's descriptors. Owned means the
+// matching UID, so callers must additionally authenticate the controller
+// PID and check the core's own port report.
+func AccountListeners(uid int, ports map[int]bool) ([]Listener, error) {
+	if uid <= 0 || uid != os.Geteuid() {
+		return nil, os.ErrPermission
+	}
+	want := strconv.Itoa(uid)
+	return readSockets("/proc/self", ports, func(account, inode string) bool { return account == want && inode != "0" })
+}
+
+func readSockets(proc string, ports map[int]bool, owned func(uid, inode string) bool) ([]Listener, error) {
 	var result []Listener
 	for _, table := range []string{"tcp", "tcp6", "udp", "udp6"} {
 		file, err := os.Open(filepath.Join(proc, "net", table))
@@ -72,7 +88,7 @@ func Listeners(pid int, ports map[int]bool) ([]Listener, error) {
 				binary.BigEndian.PutUint32(raw[i:], binary.NativeEndian.Uint32(raw[i:]))
 			}
 			ip, _ := netip.AddrFromSlice(raw)
-			result = append(result, Listener{Network: network, Address: netip.AddrPortFrom(ip.Unmap(), uint16(port)), Owned: owned[fields[9]]})
+			result = append(result, Listener{Network: network, Address: netip.AddrPortFrom(ip.Unmap(), uint16(port)), Owned: owned(fields[7], fields[9])})
 		}
 		_ = file.Close()
 		if err := rows.Err(); err != nil {

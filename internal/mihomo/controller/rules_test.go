@@ -2,14 +2,12 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const ruleJSON = `{"index":0,"type":"DomainSuffix","payload":"example.invalid","proxy":"PROXY","size":-1}`
@@ -127,27 +125,28 @@ func TestRulesUseBoundedRequestsAndWithholdHTTPBodies(t *testing.T) {
 func TestRulesHonorCancellationBeforeAndDuringResponse(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		t.Run(fmt.Sprint(partial), func(t *testing.T) {
-			closed := make(chan struct{})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if partial {
-					_, _ = fmt.Fprint(w, `{"rules":[`)
-					w.(http.Flusher).Flush()
-				}
-				<-r.Context().Done()
-				close(closed)
-			}))
-			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-			defer cancel()
-			_, err := (Client{BaseURL: server.URL}).Rules(ctx)
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("cancellation lost: %v", err)
+			var prefix string
+			if partial {
+				prefix = `{"rules":[`
 			}
-			select {
-			case <-closed:
-			case <-time.After(time.Second):
-				t.Fatal("cancelled rules request remained open")
-			}
+			checkRequestCancellation(t, prefix, func(ctx context.Context, client Client) error {
+				_, err := client.Rules(ctx)
+				return err
+			})
 		})
+	}
+}
+
+func TestRulesRepeatedFieldReplacesWholeList(t *testing.T) {
+	const prefix = `{"rules":[{"index":0,"type":"Domain","payload":"old.invalid","proxy":"PROXY","size":1,"extra":{"disabled":true}}],"rules":`
+	decode := func(last string) ([]Rule, error) {
+		return (RuleResponse{raw: []byte(prefix + last + "}")}).Decode()
+	}
+	if _, err := decode(`[{"index":1}]`); err == nil {
+		t.Fatal("accepted an incomplete rule in the last list")
+	}
+	rules, err := decode("[" + ruleJSON + "]")
+	if err != nil || len(rules) != 1 || rules[0].Extra != nil {
+		t.Fatalf("repeated field inherited old metadata: %+v, err=%v", rules, err)
 	}
 }

@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/x/ansi"
-
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
@@ -31,7 +29,7 @@ func (p *Model) proxySettings() bool {
 	return p.Kind == "bypass" || p.Kind == "terminal" || p.Kind == "system" || p.Kind == "tun"
 }
 
-func (p *Model) DialogWidth(w int, activation string, icons widget.Icons) int {
+func (p *Model) DialogWidth(w int, icons widget.Icons) int {
 	// Network dialogs span the dashboard but always leave a visible gutter.
 	preferred := min(66, max(34, w*3/5))
 	switch {
@@ -47,11 +45,10 @@ func (p *Model) DialogWidth(w int, activation string, icons widget.Icons) int {
 		preferred = 66
 	case p.accessLayout():
 		preferred = 78
+	case p.Kind == "terminal":
+		preferred = 56
 	case p.proxySettings():
 		preferred = max(74, min(82, w-20))
-		if p.Kind == "terminal" && p.Step == "edit" && activation != "" {
-			preferred = max(preferred, min(80, ansi.StringWidth(layout.Clean(activation))+2*widget.DialogInset))
-		}
 	}
 	return min(preferred, max(0, w-4))
 }
@@ -72,7 +69,7 @@ func (p *Model) DialogInset(width int) int {
 // The body is the entire document for keyboard traversal. Pointer regions
 // are clipped separately after scrolling, keeping nested controls first.
 func (p *Model) collectControls(doc modal.Document, buttons []modal.Action) {
-	if len(buttons) == 1 && p.Kind == "tun" {
+	if len(buttons) == 1 && p.Kind == "tun" && len(doc.Targets) == 0 {
 		p.Focus = buttons[0].ID
 	}
 	p.Controls = nil
@@ -103,7 +100,9 @@ func (p *Model) footer(doc modal.Document, buttons []modal.Action) layout.Block 
 	var actions []widget.ButtonSpec
 	for _, button := range buttons {
 		blocked := doc.Busy && button.ID != "ports.cancel" || p.Cancelling && button.ID == "ports.cancel" || doc.Disabled != nil && doc.Disabled(button.ID)
-		primary := button.ID == "bypass.refresh" || button.ID == "ports.start" || p.Kind == "system" && button.ID != "ports.cancel" || button.ID == "ports.save" || button.ID == "ports.apply" || button.ID == "ports.retry" || button.ID == "ports.done" && p.Applied
+		primary := button.ID == "bypass.refresh" || button.ID == "ports.start" ||
+			strings.HasPrefix(button.ID, "system.") ||
+			button.ID == "ports.save" || button.ID == "ports.retry" || button.ID == "ports.done" && p.Applied
 		kind := widget.ButtonSecondary
 		if button.ID == "ports.apply" || button.ID == confirmID {
 			kind = widget.ButtonDangerConfirm
@@ -112,7 +111,7 @@ func (p *Model) footer(doc modal.Document, buttons []modal.Action) layout.Block 
 		} else if button.ID == "ports.rulesReset" {
 			kind = widget.ButtonText
 		}
-		actions = append(actions, widget.ModalFooterButton(button.ID, button.Label, widget.ButtonOptions{Kind: kind,
+		actions = append(actions, widget.ModalFooterButton(button.ID, button.Label, widget.ButtonOptions{Decorations: doc.Decorations, Kind: kind,
 			Compact: p.Kind == "rules" && inner < 40,
 			Focused: doc.Pointer.Keyboard(p.Focus) == button.ID, Hovered: doc.Hover == button.ID,
 			Disabled: blocked && !doc.Busy, Busy: blocked && doc.Busy, Plain: doc.Plain}))

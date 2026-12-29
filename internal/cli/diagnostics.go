@@ -11,12 +11,13 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/spf13/cobra"
+
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/i18n"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/termtext"
-	"github.com/spf13/cobra"
 )
 
 func newStatusCommand(backend func() *app.App) *cobra.Command {
@@ -102,20 +103,37 @@ func printStatus(w io.Writer, locale i18n.Localizer, name string, s app.Snapshot
 		if mode := cmp.Or(s.Mode.Actual, s.Mode.Desired); mode != "" {
 			row("cli.status.mode", mode)
 		}
-		if s.TUN || s.TUNError != "" || s.TUNActual != nil && *s.TUNActual {
-			label, state := "dashboard.network.tun", tr("tun.onNextStart")
-			if s.Capabilities.TUNScope == "uid" {
-				label = "tun.user_title"
+		if s.Capabilities.TUN.Supported || s.TUN || s.TUNError != "" || s.TUNActual != nil && *s.TUNActual {
+			auth := "tun.needs_grant"
+			if s.Capabilities.TUNNeedsRepair {
+				auth = "tun.repair"
+			} else if s.Capabilities.TUNAuthorized {
+				auth = "tun.granted"
 			}
+			row("tun.authorization", tr(auth))
+			if o := s.TUNOwner; o != nil {
+				row("tun.owner", o.Account())
+				if o.Device != "" {
+					row("tun.active_device", fmt.Sprintf("%s · #%d", o.Device, o.Index))
+				}
+			}
+			state := tr("tun.onNextStart")
 			switch {
 			case s.TUNError != "":
 				state = locale.Diagnostic(s.TUNError, s.TUNDiagnostic)
 			case s.Service.Active && s.TUNActual != nil && *s.TUNActual:
 				state = tr("dashboard.network.on")
+				if s.TUNIPv4Only {
+					state += " · " + tr("network.tunConfig.ipv4Only")
+				}
+			case s.TUNOccupied:
+				state = tr("tun.occupied")
+			case !s.TUN && (!s.Service.Active || s.TUNActual != nil):
+				state = tr("tun.stopped")
 			case s.Service.Active || s.ServiceError != "":
 				state = tr("tun.savedUnconfirmed")
 			}
-			row(label, state)
+			row("dashboard.network.tun", state)
 		}
 		switch {
 		case s.Capabilities.Backend == service.BuiltinBackend:
@@ -153,13 +171,21 @@ func statusProxyLine(label, address string, width int) string {
 }
 
 func newDoctorCommand(backend func() *app.App) *cobra.Command {
-	return &cobra.Command{Use: "doctor", Short: "Diagnose service, control API and TUN issues", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var recoverPermission bool
+	cmd := &cobra.Command{Use: "doctor", Short: "Diagnose service, control API and TUN issues", Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if recoverPermission {
+			if err := backend().RecoverTUNPermission(cmd.Context()); err != nil {
+				return err
+			}
+		}
 		s, err := backend().Snapshot(cmd.Context())
 		if err != nil {
 			return err
 		}
 		return diagnose(cmd.OutOrStdout(), commandLocale(cmd), s)
 	}}
+	cmd.Flags().BoolVar(&recoverPermission, "recover-permission", false, "Recover an interrupted TUN authorization for this account (may prompt for sudo)")
+	return cmd
 }
 
 func diagnose(w io.Writer, locale i18n.Localizer, s app.Snapshot) error {

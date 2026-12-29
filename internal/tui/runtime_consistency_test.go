@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,87 @@ func heartbeatFor(m Model, s app.Snapshot, at time.Time) runtimeResultMsg {
 		Source: app.RuntimeStatus, Instance: m.runtime.instance, ObservedAt: at, Installation: s.Source.Installation,
 		Snapshot: app.RuntimeSnapshot{State: "ready", Service: s.Service, Generation: s.Generation},
 	}}}
+}
+
+func TestFirstHeartbeatOnlySkipsRefreshForConfirmedSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		change  func(*Model, *app.Snapshot)
+		refresh bool
+	}{
+		{"same source", func(*Model, *app.Snapshot) {}, false},
+		{"uptime calibration", func(_ *Model, next *app.Snapshot) { next.Service.StartedAt = time.Now() }, false},
+		{"new installation", func(_ *Model, next *app.Snapshot) { next.Source.Installation = "new" }, true},
+		{"hot reload", func(_ *Model, next *app.Snapshot) { next.Generation = "B" }, true},
+		{"restart", func(_ *Model, next *app.Snapshot) { next.Service.Restarts++ }, true},
+		{"autostart", func(_ *Model, next *app.Snapshot) { next.Service.Enabled = true }, true},
+		{"no version", func(m *Model, _ *app.Snapshot) { m.snapshot.RunningVersion = "" }, true},
+		{"directory failed", func(m *Model, _ *app.Snapshot) { m.snapshot.APIError = "failed" }, true},
+		{"partial configuration", func(m *Model, _ *app.Snapshot) { m.snapshot.Mode.Error = "failed" }, true},
+		{"stale", func(m *Model, _ *app.Snapshot) { m.snapshotStale = true }, true},
+		{"reconnect", func(m *Model, _ *app.Snapshot) { m.runtime.snapshot.State = "unavailable" }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := runtimeModel(t, &fakeBackend{})
+			defer m.stopRuntime()
+			defer m.stopCoreStatus()
+			pinListSource(&m.snapshot, "A")
+			m.snapshot.RunningVersion = "v1.19.33"
+			m.syncRuntime()
+			next := m.snapshot
+			tc.change(&m, &next)
+			msg := heartbeatFor(m, next, time.Now())
+			msg.events[0].Instance = 1
+			m.acceptRuntime(msg)
+			if (m.statusCancel != nil) != tc.refresh || !m.runtime.received || m.runtime.instance != 1 {
+				t.Fatalf("refresh=%v, received=%v, instance=%d", m.statusCancel != nil, m.runtime.received, m.runtime.instance)
+			}
+		})
+	}
+}
+
+func TestHeartbeatAfterConfirmedStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		change  func(*Model, *app.Snapshot)
+		refresh bool
+	}{
+		{"confirmed", func(*Model, *app.Snapshot) {}, false},
+		{"no prior observation", func(m *Model, _ *app.Snapshot) { m.runtime.snapshot.ObservedAt = time.Time{} }, true},
+		{"older snapshot", func(m *Model, _ *app.Snapshot) { m.snapshot.ServiceObservedAt = m.runtime.snapshot.ObservedAt }, true},
+		{"version missing", func(m *Model, _ *app.Snapshot) { m.snapshot.RunningVersion = "" }, true},
+		{"partial read", func(m *Model, _ *app.Snapshot) { m.snapshot.APIError = "rediscover controller" }, true},
+		{"stale", func(m *Model, _ *app.Snapshot) { m.snapshotStale = true }, true},
+		{"reloaded", func(_ *Model, next *app.Snapshot) { next.Generation = "B" }, true},
+		{"reinstalled", func(_ *Model, next *app.Snapshot) { next.Source.Installation = "other" }, true},
+		{"reused pid", func(_ *Model, next *app.Snapshot) { next.Service.StartTimestampMonotonic++ }, true},
+		{"changed unit", func(_ *Model, next *app.Snapshot) { next.Service.Enabled = !next.Service.Enabled }, true},
+		{"service restarted", func(_ *Model, next *app.Snapshot) { next.Service.Restarts++ }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := runtimeModel(t, &fakeBackend{})
+			defer m.stopRuntime()
+			defer m.stopCoreStatus()
+			m.syncRuntime()
+			m.runtime.instance = 1
+			m.runtime.snapshot = app.RuntimeSnapshot{State: "stopped", ObservedAt: time.Now().Add(-time.Second)}
+			m.runtime.snapshot.Service.State = "inactive"
+			pinListSource(&m.snapshot, "A")
+			m.snapshot.RunningVersion = "v1.19.33"
+			m.snapshot.ServiceObservedAt = time.Now()
+			next := m.snapshot
+			tc.change(&m, &next)
+			msg := heartbeatFor(m, next, time.Now())
+			msg.events[0].Instance = 2
+			m.acceptRuntime(msg)
+			if (m.statusCancel != nil) != tc.refresh || m.runtime.instance != 2 || m.runtime.snapshot.State != "ready" {
+				t.Fatalf("refresh=%v, instance=%d state=%q", m.statusCancel != nil, m.runtime.instance, m.runtime.snapshot.State)
+			}
+			if !tc.refresh && (m.runtime.snapshot.RunningVersion == "" || m.listsStale()) {
+				t.Fatal("confirmation lost version or invalidated lists")
+			}
+		})
+	}
 }
 
 func TestRuntimeListsRejectQueuedRulesThroughTwoReloads(t *testing.T) {
@@ -420,5 +502,106 @@ func TestRuntimeListsLateFullReadCannotReopenAfterWatcherEnds(t *testing.T) {
 	m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, snapshot: older})
 	if m.proxyFrame().Ready() || len(m.snapshot.Groups) > 0 {
 		t.Fatal("losing the watcher authorized a snapshot taken before the last reload")
+	}
+}
+
+func TestRuntimeListsRecoverAfterInterruptedServiceCheck(t *testing.T) {
+	m, b := proxiesModel(t, 160, 40)
+	defer func() { m.stopRuntime(); m.stopCoreStatus() }()
+	startListRuntime(&m)
+	m.syncProxies()
+	setProxyTestGroup(&m, "PROXY")
+	m.focus = "node.0.1"
+	m.layout()
+	previous := m.snapshot
+	at := time.Now().Add(-4 * time.Second)
+	failed := runtimeResultMsg{generation: m.runtime.generation, events: []app.RuntimeEvent{{
+		Source: app.RuntimeStatus, Instance: 2, ObservedAt: at,
+		Snapshot: app.RuntimeSnapshot{State: "unavailable", Error: "fixture status timeout"},
+	}}}
+	m, _ = update(m, failed)
+	if m.statusCancel == nil || m.proxyFrame().Ready() || hasAction(m.targets, "node.0.1") {
+		t.Fatal("unverified directory remained interactive")
+	}
+	m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, err: context.DeadlineExceeded})
+	ready := heartbeatFor(m, previous, at.Add(time.Second))
+	ready.events[0].Instance = 3
+	m, _ = update(m, ready)
+	if m.statusCancel == nil || m.proxyFrame().Ready() {
+		t.Error("heartbeat alone reopened an unverified directory")
+	}
+	m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, err: context.DeadlineExceeded})
+	m, _ = update(m, heartbeatFor(m, previous, at.Add(2*time.Second)))
+	if m.proxyFrame().Ready() || !hasAction(m.targets, "snapshot.retry") || m.statusCancel != nil {
+		t.Fatal("another heartbeat replaced the retry with an empty or stale directory")
+	}
+	previous.ServiceObservedAt = time.Now()
+	b.snapshot = previous
+	assertFocus(t, m, "snapshot.retry")
+	m, cmd := update(m, special(tea.KeyEnter))
+	m, _ = update(m, actionCmd(t, cmd)())
+	if !m.proxyFrame().Ready() || !hasAction(m.targets, "node.0.1") || b.selections != 0 {
+		t.Fatal("retry did not restore the verified directory")
+	}
+	assertFocus(t, m, "node.0.1")
+}
+
+func TestRuntimeListsRestoreScrollOnlyOnVerifiedSameSource(t *testing.T) {
+	for _, change := range []string{"same", "reordered", "generation", "process"} {
+		t.Run(change, func(t *testing.T) {
+			m, b := proxiesModel(t, 100, 16)
+			defer func() { m.stopRuntime(); m.stopCoreStatus() }()
+			startListRuntime(&m)
+			for i := range 30 {
+				m.snapshot.Groups[1].All = append(m.snapshot.Groups[1].All, fmt.Sprintf("Extra %02d", i))
+			}
+			m.syncProxies()
+			setProxyTestGroup(&m, "PROXY")
+			m.focus = "node.0.0"
+			m.layout()
+			m.rememberPageView()
+			m, _ = update(m, key("o"), special(tea.KeyEnd))
+			at := time.Now().Add(-4 * time.Second)
+			location := m.proxyFrame().Location()
+			if location.Scroll == 0 || location.Identity.Node != "Extra 29" {
+				t.Fatal("expected a scrolled proxy group")
+			}
+			next := m.snapshot
+			m, _ = update(m, runtimeResultMsg{generation: m.runtime.generation, events: []app.RuntimeEvent{{
+				Source: app.RuntimeStatus, Instance: 2, ObservedAt: at,
+				Snapshot: app.RuntimeSnapshot{State: "unavailable", Error: "fixture status timeout"},
+			}}})
+			m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, err: context.DeadlineExceeded})
+			switch change {
+			case "reordered":
+				all := next.Groups[1].All
+				n := len(all)
+				all[n-2], all[n-1] = all[n-1], all[n-2]
+			case "generation":
+				pinListSource(&next, "B")
+			case "process":
+				next.Service.PID++
+				next.Source.PID = next.Service.PID
+			}
+			ready := heartbeatFor(m, next, at.Add(time.Second))
+			ready.events[0].Instance = 3
+			m, _ = update(m, ready)
+			if m.statusCancel == nil || m.proxyFrame().Ready() {
+				t.Fatal("lost the full read during recovery")
+			}
+			next.ServiceObservedAt = time.Now()
+			m, _ = update(m, coreStatusMsg{generation: m.statusGeneration, snapshot: next})
+			if !m.proxyFrame().Ready() || b.selections != 0 {
+				t.Fatal("recovery did not resume read-only browsing")
+			}
+			got := m.proxyFrame().Location()
+			if change == "same" || change == "reordered" {
+				if got.Identity.Node != location.Identity.Node || got.Scroll != location.Scroll || got.Group != location.Group {
+					t.Fatalf("lost place after recovery: %+v, wanted %+v", got, location)
+				}
+			} else if got.Identity.Node == location.Identity.Node || len(m.proxies.History) != 0 {
+				t.Fatal("resumed the old proxy directory after replacement")
+			}
+		})
 	}
 }

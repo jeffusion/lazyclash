@@ -265,9 +265,9 @@ func TestControllerFieldsExposeOfficialYAMLKeysThroughTooltips(t *testing.T) {
 	}
 	m.network.Focus, m.network.Reveal = "ports.address", true
 	m.layout()
-	m, _ = update(m, special(tea.KeyF1))
-	if !strings.Contains(ansi.Strip(m.screen), "external-controller") || !m.tooltip.keyboard {
-		t.Fatal("F1 did not display the API listening address key")
+	m = hoverFieldHelp(t, m, "ports.address")
+	if !strings.Contains(ansi.Strip(m.screen), "external-controller") {
+		t.Fatal("hover did not display the API listening address key")
 	}
 	m, _ = update(m, special(tea.KeyEscape))
 	if !m.network.Open || m.tooltip.open != "" {
@@ -337,22 +337,13 @@ func TestProxyPortTooltipUsesModalFocusAndPointer(t *testing.T) {
 		t.Fatal("typed question marks must belong to the annotated field")
 	}
 	m.network.Field(id).SetValue(before)
-	if footer := ansi.Strip(strings.Split(m.screen, "\n")[m.height-1]); !strings.Contains(footer, m.tr("tooltip.editShortcut")) {
-		t.Fatalf("the field should advertise F1 for its explanation: %s", footer)
-	}
-	m, _ = update(m, special(tea.KeyF1))
-	if m.tooltip.bounds.W == 0 || !m.tooltip.keyboard {
-		t.Fatal("F1 did not show the focused port's tooltip")
-	}
-	m, _ = update(m, special(tea.KeyEscape))
-	if m.tooltip.open != "" || !m.network.HasFieldTooltips() {
-		t.Fatal("Escape should close only the explanation")
+	if footer := ansi.Strip(strings.Split(m.screen, "\n")[m.height-1]); strings.Contains(footer, "F1") || strings.Contains(footer, m.tr("tooltip.shortcut")) {
+		t.Fatalf("the field should not advertise a help shortcut: %s", footer)
 	}
 	m, _ = clickTarget(t, m, "ports.http.toggle")
 	m, _ = clickTarget(t, m, "ports.http")
-	m, _ = update(m, special(tea.KeyF1))
 	if m.tooltip.open != "" || m.network.Field("ports.http").Value() != "7890" {
-		t.Fatal("HTTP has no explanation and should not receive the shortcut as input")
+		t.Fatal("moving focus to HTTP changed its value or opened help")
 	}
 	m, _ = update(m, special(tea.KeyEscape))
 	if m.network.Open || m.tooltip.focused(id).ID != "" {
@@ -400,7 +391,7 @@ func TestProxyPortTooltipExplainsUnknownPlatform(t *testing.T) {
 	}
 }
 
-func TestProxyPortTooltipRevealsFieldAfterScrolling(t *testing.T) {
+func TestProxyPortF1LeavesScrolledInputAlone(t *testing.T) {
 	m := portsModel(t, &fakeBackend{snapshot: settingsTestSnapshot()})
 	m, _ = update(m, tea.WindowSizeMsg{Width: 40, Height: 13})
 	m.network.Viewport.GotoBottom()
@@ -408,9 +399,10 @@ func TestProxyPortTooltipRevealsFieldAfterScrolling(t *testing.T) {
 	if m.tooltip.offscreen.Tooltip.Owner != m.network.Focus {
 		t.Fatal("fixture should have scrolled the focused port out of view")
 	}
+	before := m.screen
 	m, _ = update(m, special(tea.KeyF1))
-	if m.tooltip.bounds.W == 0 || m.tooltip.offscreen.ID != "" {
-		t.Fatal("keyboard explanation did not reveal its focused field")
+	if m.tooltip.open != "" || m.screen != before {
+		t.Fatal("F1 should not scroll the form or open field help")
 	}
 	assertCanvas(t, m.screen, m.width, m.height)
 }

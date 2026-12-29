@@ -37,7 +37,7 @@ type builtinRegistration struct {
 func (b *Builtin) dir() string              { return filepath.Join(b.Home, "builtin-service") }
 func (b *Builtin) registrationPath() string { return filepath.Join(b.dir(), "registration.json") }
 func (b *Builtin) statePath() string        { return filepath.Join(b.dir(), "state.json") }
-func (b *Builtin) bin() string              { return filepath.Join(b.Home, "installation", "mihomo") }
+func (b *Builtin) bin() string              { return CorePath(filepath.Join(b.Home, "installation")) }
 func (b *Builtin) config() string {
 	return filepath.Join(b.Home, "installation", "current", "config.yaml")
 }

@@ -4,17 +4,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/x/ansi"
-
-	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
-	"github.com/nelvko/lazyclash/internal/tui/theme"
-	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
 // A background snapshot can remove the focused action while the modal is
-// open. Prefer the matching restore action if the shell still supports it.
+// open. Prefer the manual close action or the default switch if available.
 func (p *Model) ReconcileFocus(doc modal.Document, buttons []modal.Action) bool {
 	if strings.HasPrefix(p.Focus, "notification.close.") || p.Kind != "system" && !(p.Kind == "terminal" && p.Step == "edit" && strings.HasPrefix(p.Focus, "terminal.")) {
 		return false
@@ -27,10 +22,10 @@ func (p *Model) ReconcileFocus(doc modal.Document, buttons []modal.Action) bool 
 		return false
 	}
 	switch {
-	case p.Focus == "terminal.viewApply" && available("terminal.viewRestore"):
-		p.Focus = "terminal.viewRestore"
-	case available("terminal.copyRestore"):
-		p.Focus = "terminal.copyRestore"
+	case available("terminal.copyClose"):
+		p.Focus = "terminal.copyClose"
+	case available("terminal.default"):
+		p.Focus = "terminal.default"
 	default:
 		p.Focus = "ports.cancel"
 	}
@@ -38,56 +33,11 @@ func (p *Model) ReconcileFocus(doc modal.Document, buttons []modal.Action) bool 
 	return true
 }
 
-func (m Editor) CopyButton(id string, enabled bool) layout.Block {
-	enabled = enabled && !m.Busy
-	face := widget.Button(m.Rows.Icons.Glyph(widget.IconCopy), widget.ButtonOptions{
-		Kind: widget.ButtonIcon, Compact: true, Surface: theme.ModalBackground, Plain: m.Rows.Plain,
-		Focused: m.Panel.PointerFocus.Keyboard(m.Panel.Focus) == id, Hovered: m.Rows.Hover == id, Disabled: !enabled,
-	})
-	button := layout.Block{Lines: []string{face}}
-	if enabled {
-		hit := layout.Region{ID: id, W: ansi.StringWidth(face), H: 1}
-		tip := "tooltip.copy"
-		if id == "terminal.copyCredentialHTTP" || id == "terminal.copyCredentialSOCKS" {
-			// The copied address includes credentials not shown in the endpoint.
-			tip = CopyHint(id)
-		}
-		button.Targets = []layout.Region{hit.WithTooltip(tip)}
-	}
-	return button
-}
-
 type TerminalDraft struct {
-	MixedPort                       int
-	PausedMixed                     uint16
 	OriginalDefault, DefaultEnabled bool
+	CopyFormat                      string // Local to this dialog. Only the default preference is saved.
 }
 
-func (t *TerminalDraft) Changed(saved app.RuntimeSettings) bool {
-	return t.MixedPort != saved.MixedPort || t.PausedMixed != saved.PausedPorts.Mixed || t.OriginalDefault != t.DefaultEnabled
-}
-
-func (t *TerminalDraft) Preferences() (app.TerminalPreferences, app.TerminalPreferences) {
-	return app.TerminalPreferences{DefaultEnabled: t.OriginalDefault},
-		app.TerminalPreferences{DefaultEnabled: t.DefaultEnabled}
-}
-
-func (p *Model) TerminalProposal() app.RuntimeSettings {
-	next := p.Current
-	next.MixedPort = p.Terminal.MixedPort
-	next.PausedPorts.Mixed = p.Terminal.PausedMixed
-	return next
-}
-
-func (p *Model) StagingTerminalPort() bool {
-	return p.Kind == "proxy" && p.Parent != nil
-}
-
-func (p *Model) StageTerminalPort(settings app.RuntimeSettings) bool {
-	if !p.StagingTerminalPort() {
-		return false
-	}
-	p.Parent.Terminal.MixedPort, p.Parent.Problem = settings.MixedPort, ""
-	p.Parent.Terminal.PausedMixed = settings.PausedPorts.Mixed
-	return true
+func (t TerminalDraft) Changed() bool {
+	return t.OriginalDefault != t.DefaultEnabled
 }

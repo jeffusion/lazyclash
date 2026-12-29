@@ -15,18 +15,23 @@ func directorySource(snapshot *app.Snapshot) (source, scope string) {
 	return snapshot.Generation + "\x00" + scope, scope
 }
 
-// Remember the list before the error page takes its focus and clamps its scroll.
-// Only a full directory read can resolve the remembered names again.
+// RememberDirectory saves the list position before an error page takes
+// its focus and clamps its scroll. Only a full read can resolve it again.
+func (m *Frame) RememberDirectory() {
+	if !m.Ready() {
+		return
+	}
+	view := m.Bookmark
+	if m.Page == "proxies" && (IsGroupFocus(m.Focus) || m.Focus == "proxies.search") {
+		view = m.FocusIdentity()
+		view.Focus, view.Scroll = m.Focus, m.Scroll
+	}
+	m.Model.DirectoryReturn = &view
+}
+
 func (m *Frame) ObserveDirectory(snapshot *app.Snapshot) *Bookmark {
 	if snapshot.Installed && snapshot.Service.Active && snapshot.ServiceError == "" && snapshot.APIError != "" && snapshot.Proxies == nil {
-		if m.Ready() {
-			view := m.Bookmark
-			if m.Page == "proxies" && (IsGroupFocus(m.Focus) || m.Focus == "proxies.search") {
-				view = m.FocusIdentity()
-				view.Focus, view.Scroll = m.Focus, m.Scroll
-			}
-			m.Model.DirectoryReturn = &view
-		}
+		m.RememberDirectory()
 		return nil
 	}
 	view := m.Model.DirectoryReturn

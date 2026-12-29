@@ -56,6 +56,9 @@ func (v View) management(d modal.Document) (modal.Document, []modal.Action, stri
 			}
 		}
 		d.Line(theme.Render(d.Locale.T(impact), theme.Warning, theme.ModalBackground, false))
+		if check.NetworkAuthorized || s.Capabilities.TUNAuthorized || s.Capabilities.TUNNeedsRepair {
+			d.Line(theme.Render(d.Locale.T("wizard.permissions_authorized"), theme.Warning, theme.ModalBackground, false))
+		}
 	} else if checked {
 		if check.LatestVersion != "" && check.Status != mihomo.UpdateCurrent {
 			d.Pair(d.Locale.T("core_update.latest"), check.LatestVersion)
@@ -69,7 +72,7 @@ func (v View) management(d modal.Document) (modal.Document, []modal.Action, stri
 	}
 	if d.Busy {
 		d.Blank()
-		d.Line(v.Spinner + " " + d.Locale.T("core_update.checking"))
+		d.Working(v.Spinner, d.Locale.T("core_update.checking"))
 		return d, []modal.Action{{ID: "cancel", Label: d.Locale.T("wizard.cancel")}}, title
 	}
 	checkLabel := "core_update.check"
@@ -96,7 +99,7 @@ func (v View) maintenanceActions(d *modal.Document) {
 		v.Model.Focus = "back"
 	}
 	buttonSpec := func(id, label string, kind widget.ButtonKind, focus string) widget.ButtonSpec {
-		return widget.ModalFooterButton(id, label, widget.ButtonOptions{Kind: kind,
+		return widget.ModalFooterButton(id, label, widget.ButtonOptions{Decorations: d.Decorations, Kind: kind,
 			Focused: d.Pointer.Keyboard(focus) == id, Hovered: d.Hover == id, Plain: d.Plain})
 	}
 	manual := buttonSpec("manual-install", d.Locale.T("wizard.manual_install"), widget.ButtonSecondary, v.Model.Focus)
@@ -183,7 +186,7 @@ func (v View) replacementReview(d modal.Document) (modal.Document, []modal.Actio
 		v.reinstallRow(&d, d.Locale.T("wizard.reinstall_same_version"))
 	}
 	if d.Busy {
-		d.Line(v.Spinner + " " + d.Locale.T("wizard.preflight.checking"))
+		d.Working(v.Spinner, d.Locale.T("wizard.preflight.checking"))
 		return d, buttons, title
 	}
 	if d.Disabled == nil || !d.Disabled("install") {
@@ -221,6 +224,9 @@ func (v View) removal(d modal.Document) (modal.Document, []modal.Action, string)
 	d.Pair(d.Locale.T(scope), v.Model.RemovalTarget.ServiceName)
 	d.Blank()
 	d.Line(d.Locale.T("settings.removeEffect"))
+	if v.Snapshot.Capabilities.TUNAuthorized || v.Snapshot.Capabilities.TUNNeedsRepair {
+		d.Line(theme.Render(d.Locale.T("settings.removeGrant"), theme.Warning, theme.ModalBackground, false))
+	}
 	d.Line(d.Locale.T("settings.removeKeep"))
 	buttons := []modal.Action{{ID: "cancel", Label: d.Locale.T("wizard.cancel")}}
 	if issue := v.Model.RemovalIssue(*v.Snapshot, v.Observed, d.Locale); issue != "" {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -15,8 +16,15 @@ import (
 )
 
 type manifest struct {
-	Backend            string                 `json:"backend"`
-	TUN                bool                   `json:"tun"`
+	changedFamily      bool               // Explicit runtime IPv6 preference change.
+	Backend            string             `json:"backend"`
+	TUN                bool               `json:"tun"`
+	TUNSettings        mihomo.TUNSettings `json:"tun_settings,omitzero"`
+	TUNRestore         mihomo.TUNRestore  `json:"tun_restore,omitzero"`
+	tunImpact          mihomo.TUNImpact
+	networkAdmin       bool                   // Derived from the stable service registration.
+	CoreAsset          string                 `json:"core_asset,omitempty"`
+	tunIPv4Only        bool                   // Derived from the verified config, never a preference.
 	LifecycleSHA       string                 `json:"lifecycle_sha256,omitempty"`
 	Build              *buildRecord           `json:"build,omitempty"`
 	EditNotices        int                    `json:"edit_notices,omitempty"`
@@ -124,6 +132,28 @@ func readGenerationRecipeSource(dir string, m *manifest, rootOwned bool) error {
 type deployedConfig struct {
 	target, manifestSHA string
 	raw                 []byte
+	binary              os.FileInfo // The file actually hashed under this lock.
+}
+
+// Keep one parsed result per App. The manifest digest covers the saved
+// mode and general settings, which also affect ReadAppliedConfig.
+type parsedGeneration struct {
+	target, manifestSHA, configSHA string
+	applied                        mihomo.AppliedConfig
+}
+
+// Only call after checking the actual bytes against the generation pin.
+// Never retain the YAML or a proxy account (it includes the password).
+func (a *App) parseGeneration(m manifest, cfg deployedConfig) (mihomo.AppliedConfig, error) {
+	if last := a.lastApplied.Load(); last != nil && last.target == cfg.target &&
+		last.manifestSHA == cfg.manifestSHA && last.configSHA == m.SHA {
+		return last.applied, nil
+	}
+	applied, err := mihomo.ReadAppliedConfig(cfg.raw, m.Mode, m.CoreSettings)
+	if err == nil && len(applied.ProxyUsers) == 0 {
+		a.lastApplied.Store(&parsedGeneration{cfg.target, cfg.manifestSHA, m.SHA, applied})
+	}
+	return applied, err
 }
 
 func (a *App) load() (manifest, string, error) {
@@ -132,6 +162,15 @@ func (a *App) load() (manifest, string, error) {
 }
 
 func (a *App) loadCurrent() (manifest, deployedConfig, error) {
+	return a.readCurrent(context.Background())
+}
+
+// Interactive observations can be abandoned during binary verification.
+// Transaction and recovery callers still complete their original checks.
+func (a *App) readCurrent(ctx context.Context) (manifest, deployedConfig, error) {
+	if err := ctx.Err(); err != nil {
+		return manifest{}, deployedConfig{}, err
+	}
 	dir := filepath.Join(a.Home, "installation")
 	if _, err := os.Lstat(dir); err != nil {
 		return manifest{}, deployedConfig{}, err
@@ -141,12 +180,16 @@ func (a *App) loadCurrent() (manifest, deployedConfig, error) {
 	if err != nil {
 		return manifest{}, deployedConfig{}, diag.New("diagnostic.installation.noGeneration", "installation has no valid current generation; refusing to modify")
 	}
-	return a.loadGeneration(target)
+	return a.readGeneration(ctx, target)
 }
 
 // During a GEO switch current deliberately cannot be used as a directory.
 // Recovery may load only the guarded old generation named by its journal.
 func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
+	return a.readGeneration(context.Background(), target)
+}
+
+func (a *App) readGeneration(ctx context.Context, target string) (manifest, deployedConfig, error) {
 	dir := filepath.Join(a.Home, "installation")
 	for _, p := range []string{dir, filepath.Join(dir, "generations"), filepath.Join(dir, "runtime")} {
 		if err := existingDir(p); err != nil {
@@ -184,6 +227,10 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	if record.ID != m.ID || record.Backend != m.Backend || (a.Service != nil && record.Backend != a.backendName()) {
 		return m, deployedConfig{}, errors.New("installation identity or core manager differs from the active generation")
 	}
+	m.networkAdmin = record.Network
+	if err := m.TUNSettings.Validate(); err != nil {
+		return m, deployedConfig{}, err
+	}
 	if m.Mode != "" && !mihomo.ValidMode(m.Mode) {
 		return m, deployedConfig{}, diag.New("diagnostic.installation.persistedMode", "invalid persisted proxy mode")
 	}
@@ -194,7 +241,8 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	if err := readGenerationRecipeSource(filepath.Join(dir, target), &m, a.systemService() != nil); err != nil {
 		return m, deployedConfig{}, err
 	}
-	applied, err := mihomo.ReadAppliedConfig(cfg, m.Mode, m.CoreSettings)
+	deployed := deployedConfig{target: target, manifestSHA: digest(raw), raw: cfg}
+	applied, err := a.parseGeneration(m, deployed)
 	if err != nil {
 		return m, deployedConfig{}, err
 	}
@@ -203,24 +251,16 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	m.dnsDomains = applied.DNSDomains
 	m.dnsPolicies = applied.DNSPolicies
 	m.Mode, m.CoreSettings = applied.Mode, applied.General
+	m.tunIPv4Only = applied.TUNIPv4Only
+	m.tunImpact = applied.TUNImpact
 	m.DNSOverride, err = m.DNSOverride.Normalize()
 	if err != nil {
 		return m, deployedConfig{}, err
 	}
 	bin, _, _ := a.paths()
-	info, err := os.Lstat(bin)
-	if err != nil {
-		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryUnavailable", "installation binary is unavailable: %v", err)
-	}
-	if !info.Mode().IsRegular() {
-		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
-	}
-	hash, err := fileDigest(bin)
+	deployed.binary, err = m.verifyCoreImage(ctx, bin)
 	if err != nil {
 		return m, deployedConfig{}, err
-	}
-	if hash != m.BinarySHA {
-		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
 	}
 	m.Listeners.CoreOS = installedCoreOS(bin)
 	if err := a.verifyLifecycle(m); err != nil {
@@ -233,7 +273,46 @@ func (a *App) loadGeneration(target string) (manifest, deployedConfig, error) {
 	if err := a.validateTUN(m, applied.TUN); err != nil {
 		return m, deployedConfig{}, err
 	}
-	return m, deployedConfig{target: target, manifestSHA: digest(raw), raw: cfg}, nil
+	return m, deployed, nil
+}
+
+// A missing ACL can make the image unreadable before the usual grant
+// check runs. Do not offer a repair that would execute an unverified file.
+func (m manifest) verifyCoreImage(ctx context.Context, bin string) (os.FileInfo, error) {
+	info, err := m.checkCoreDigest(ctx, bin)
+	if m.networkAdmin && err != nil && ctx.Err() == nil {
+		return nil, diag.New("diagnostic.tun.coreImage", "Cannot verify the authorized Mihomo binary. Have an administrator check the protected image and its ACL before authorizing TUN again. %w", err)
+	}
+	return info, err
+}
+
+// Verify and identify the same open file. A later lookup by path could
+// identify an unverified replacement when checking listener ownership.
+func (m manifest) checkCoreDigest(ctx context.Context, bin string) (os.FileInfo, error) {
+	info, err := os.Lstat(bin)
+	if err != nil {
+		return nil, diag.New("diagnostic.installation.binaryUnavailable", "installation binary is unavailable: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
+	}
+	f, err := os.Open(bin)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	hash, err := hashContents(contextReader{ctx, f})
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, opened) || hash != m.BinarySHA {
+		return nil, diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
+	}
+	return opened, nil
 }
 
 func (a *App) readGenerationConfig(target, sha string) ([]byte, error) {

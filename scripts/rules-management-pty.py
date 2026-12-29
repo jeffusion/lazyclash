@@ -122,13 +122,23 @@ def fixed_controls(terminal, words):
     return refresh_position(terminal), label_position(terminal, words["providers.close"])
 
 
+def resize_provider_panel(terminal, width, height, words):
+    # The old viewport can retain scroll-00 after both actions are clipped.
+    # Wait for the modal toolbar and footer before sending Home or scrolling.
+    def ready():
+        cells = terminal.screen.cells
+        return (any("▦" in row and "↻" in row[width // 2:] for row in cells[:height // 2])
+                and any(words["providers.close"] in "".join(row) for row in cells[height // 2:-1]))
+
+    terminal.resize_until(width, height, ready, f"Provider panel did not reflow at {width}x{height}")
+
+
 def check_filtered_scroll(preview, terminal, output, words, args, total):
     RULES.search(terminal, "scroll-")
     terminal.wait(words["providers.filtered_count"] % (len(SCROLL_SOURCES), total))
     first = SCROLL_SOURCES[0]
     for width, height in SIZES:
-        terminal.resize(width, height)
-        terminal.settle()
+        resize_provider_panel(terminal, width, height, words)
         terminal.key(b"\x1b[H")
         terminal.wait(first)
         terminal.settle()

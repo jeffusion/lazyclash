@@ -35,6 +35,7 @@ type SetupView struct {
 type InstallCard struct {
 	layout.Block
 	Panel, Chart layout.Region
+	sideWidth    int
 	Clock        Clock
 	StatusRow    int
 }
@@ -55,6 +56,24 @@ type builder struct {
 
 func (d *InstallCard) Floating() bool { return d.Panel.X > 0 }
 
+const panelGap = 2
+
+// Panels returns the actual colored surfaces, excluding the gap in wide mode.
+func (d InstallCard) Panels() []layout.Region {
+	main := d.Panel
+	if main.W <= 0 || main.H <= 0 {
+		return nil
+	}
+	if d.sideWidth == 0 {
+		return []layout.Region{main}
+	}
+	main.W -= d.sideWidth + panelGap
+	side := d.Panel
+	side.W = d.sideWidth
+	side.X += main.W + panelGap
+	return []layout.Region{main, side}
+}
+
 // Limit the reading width even when a panel spans the entire viewport.
 func PanelInset(width int) int {
 	const maxContent = 120
@@ -67,7 +86,7 @@ func (d *builder) line(value, color string) {
 
 func (d *builder) control(action, label string) {
 	id := "setup." + action
-	value := widget.ButtonWithin(d.width, label, widget.ButtonOptions{Kind: widget.ButtonSecondary, Surface: theme.Panel,
+	value := widget.ButtonWithin(d.width, label, widget.ButtonOptions{Decorations: d.Controls.Decorations, Kind: widget.ButtonSecondary, Surface: theme.Panel,
 		Focused: d.Controls.KeyboardFocus() == id, Hovered: d.Controls.Hover == id, Plain: d.Controls.Plain})
 	row := len(d.Lines)
 	d.Lines = append(d.Lines, layout.Crop(value, d.width))
@@ -103,7 +122,7 @@ func (d *builder) buttonGroup(buttons []modal.Action, footer bool) layout.Block 
 		blocked := button.ID == "install" && !d.CanInstall || d.Model.Cancelling && button.ID == "cancel" ||
 			(button.ID == "start" || button.ID == "refresh" || button.ID == "import") && d.Busy || button.ID == "done" && d.Starting
 		compact := button.ID == "cancel" || button.ID == "change-route" || button.ID == "choose-file" || button.ID == "resolve"
-		options := widget.ButtonOptions{
+		options := widget.ButtonOptions{Decorations: d.Controls.Decorations,
 			Kind: kind, Surface: theme.Panel, Compact: compact, Focused: !blocked && d.Controls.KeyboardFocus() == id, Hovered: d.Controls.Hover == id,
 			Disabled: blocked && !d.Busy, Busy: blocked && d.Busy, Plain: d.Controls.Plain,
 		}
@@ -281,7 +300,11 @@ func (d *builder) buildPanel(width int) {
 			break
 		}
 		if w.Plan.ExistingVersion != "" {
-			d.line(d.Locale.T("wizard.replace_summary"), theme.Warning)
+			summary := "wizard.replace_summary"
+			if w.Plan.NetworkAuthorized && w.Plan.Operation != "use existing" {
+				summary = "diagnostic.warning.authorizedReplacement"
+			}
+			d.line(d.Locale.T(summary), theme.Warning)
 			d.line(w.Plan.ExistingVersion+" → "+w.Plan.Release.Version, theme.Foreground)
 		}
 		d.buttons(modal.Action{ID: "back", Label: d.Locale.T("wizard.back")}, modal.Action{ID: "install", Label: d.Locale.T("wizard.install")})

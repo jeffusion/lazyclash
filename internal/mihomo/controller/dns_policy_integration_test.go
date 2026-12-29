@@ -85,6 +85,12 @@ dns:
 			proxyResolver.Store(0)
 			stop := startIntegrationCore(t, ctx, bin, home, path, client)
 			defer stop()
+			// Mihomo publishes rules before the internal DNS resolver.
+			// Wait for both without issuing a real DNS query.
+			waitIntegrationReady(t, ctx, "DNS profile", func(ctx context.Context) bool {
+				rules, err := client.Rules(ctx)
+				return err == nil && len(rules) != 0 && client.ConfirmDNS(ctx) == nil
+			})
 			raw, err := client.request(ctx, http.MethodGet, "/dns/query?name=fixture.example&type=A", nil)
 			testutil.NoError(t, err)
 			var reply struct{ Answer []struct{ Data string } }

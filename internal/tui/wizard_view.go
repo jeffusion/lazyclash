@@ -49,7 +49,7 @@ func (m *Model) wizardControlDisabled(id string) bool {
 
 func (m *Model) wizardDocument(width int) (modal.Document, []modal.Action, string) {
 	w := &m.wizard
-	d := modal.Document{Icons: m.icons(), Pointer: m.dialogPointer, Locale: m.locale, Width: max(1, width), Hover: m.hover, Plain: m.lowColor(), Busy: m.busy, Disabled: m.wizardControlDisabled}
+	d := modal.Document{Decorations: m.decorations, Icons: m.icons(), Pointer: m.dialogPointer, Locale: m.locale, Width: max(1, width), Hover: m.hover, Plain: m.lowColor(), Busy: m.busy, Disabled: m.wizardControlDisabled}
 	if m.downloads.Open {
 		return (downloads.View{
 			Model: &m.downloads, Focus: w.Focus, Error: w.Problem, ReleaseURL: w.Release.URL, Job: m.job,
@@ -258,8 +258,8 @@ func (m *Model) downloadBar(width int, surface string, fallback widget.ProgressS
 	style := fallback
 	if m.lowColor() {
 		style = widget.ProgressThin
-	} else if m.switchGlyphs.capsule() {
+	} else if m.capabilities.CapsuleGlyphs() {
 		style = widget.ProgressRounded
 	}
-	return widget.Progress{Style: style, Width: width, Surface: surface, FullColor: theme.Info, EmptyColor: theme.Divider}
+	return widget.Progress{Decorations: m.decorations, Style: style, Width: width, Surface: surface, FullColor: theme.Info, EmptyColor: theme.Divider}
 }

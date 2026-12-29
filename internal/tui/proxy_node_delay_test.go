@@ -164,6 +164,8 @@ func TestProxiesNodeDelayRightAlignsValuesAndFollowsTheirWidth(t *testing.T) {
 				m.snapshot.Proxies["HK 01"] = proxy
 				expected := widget.IconTest
 				switch state {
+				case "untested":
+					m.hover = "node.0.1"
 				case "success", "timeout", "failed":
 					setProxyTestMeasurement(t, &m, "PROXY", "HK 01", controller.ProxyDelay{State: state, Delay: 57})
 					if state == "success" {
@@ -219,6 +221,7 @@ func TestProxyReferenceActionsKeepEqualCardInsets(t *testing.T) {
 		for _, icons := range []widget.Icons{widget.BasicIcons, widget.NerdIcons} {
 			frame := m.proxyFrame()
 			frame.Icons = icons
+			frame.Hover = "node.0.0"
 			card := frame.Node(0, 0, 38)
 			label := icons.Glyph(widget.IconTest)
 			if ms > 0 {
@@ -231,6 +234,39 @@ func TestProxyReferenceActionsKeepEqualCardInsets(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestProxyNodeGraphicTestIconFollowsCardInteraction(t *testing.T) {
+	t.Setenv("LAZYCLASH_ICONS", "")
+	m, _ := proxiesModel(t, 160, 45)
+	m, _ = update(m, tea.EnvMsg{"TERM=xterm-kitty"}, tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 21})
+	const delayID = "proxies.delay.0.0"
+	delay := findTarget(t, m, delayID)
+	arrow := findTarget(t, m, "proxies.reference.0.0")
+	checkHidden := func() {
+		t.Helper()
+		for _, icon := range m.controlMotion.frame(m.painted).Icons {
+			if delay.Contains(icon.X, icon.Y) {
+				t.Fatal("unfocused card retained a graphic test icon")
+			}
+		}
+		targetIcon(t, m, arrow.ID)
+	}
+	checkHidden()
+	for _, id := range []string{"node.0.0", arrow.ID, delayID} {
+		hit := findTarget(t, m, id)
+		m, _ = update(m, tea.MouseMotionMsg{X: hit.X, Y: hit.Y})
+		targetIcon(t, m, delayID)
+		if findTarget(t, m, delayID) != delay || findTarget(t, m, arrow.ID) != arrow {
+			t.Fatalf("hovering %s moved an inline action", id)
+		}
+	}
+	m, _ = update(m, tea.MouseMotionMsg{X: 0, Y: 0})
+	checkHidden()
+	m, _ = update(m, special(tea.KeyDown))
+	targetIcon(t, m, delayID)
+	m, _ = update(m, special(tea.KeyRight))
+	checkHidden()
 }
 
 func TestProxiesNodeDelayTimeoutDoesNotUnderlineOnHoverOrFocus(t *testing.T) {
