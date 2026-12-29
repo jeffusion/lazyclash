@@ -229,6 +229,15 @@ def save_lan_toggle(terminal, words):
     terminal.click_text(words["profile_settings.save"])
 
 
+def restore_wide_editor(terminal, words):
+    # Both layouts show the same values and actions. Wait for the action
+    # row to move beyond the old right edge before clicking Save.
+    previous_width = terminal.screen.columns
+    terminal.resize_until(
+        160, 45, lambda: any(x >= previous_width for x, _ in terminal.screen.text_positions(words["ports.cancel"])),
+        "Editor actions did not move to the wide dialog")
+
+
 def apply_settings_review(terminal, words):
     terminal.wait(words["ports.apply"])
     terminal.settle()
@@ -284,7 +293,7 @@ def dismiss_toasts(terminal):
     raise AssertionError("Toasts still cover the Settings cards")
 
 
-def fixture_terminal(preview, binary, report, language, profile, *, no_bind_ips=False, switches=False, keepalive=False):
+def fixture_terminal(preview, binary, report, language, profile, *, no_bind_ips=False, switches=False, keepalive=False, tun=False):
     environment = {"LAZYCLASH_SETTINGS_PTY_REPORT": str(report), "LAZYCLASH_SETTINGS_PTY_LANGUAGE": language}
     if switches:
         environment["LAZYCLASH_SETTINGS_PTY_SWITCHES"] = "1"
@@ -294,6 +303,8 @@ def fixture_terminal(preview, binary, report, language, profile, *, no_bind_ips=
     else:
         # Other scenarios locate the pixel track explicitly.
         environment["LAZYCLASH_SWITCH_STYLE"] = "pixel"
+    if tun:
+        environment["LAZYCLASH_SETTINGS_PTY_TUN"] = "1"
     if keepalive:
         environment["LAZYCLASH_SETTINGS_PTY_KEEPALIVE_RESTART"] = "1"
     if no_bind_ips:
@@ -1135,8 +1146,7 @@ def check_switch_interactions(preview, terminal, words, profile, output, args):
     preview.capture(terminal, output, "allow-lan-confirm-40x24", args)
     terminal.key(b"\r")
     terminal.wait_absent(words["ports.reviewed"])
-    terminal.resize(160, 45)
-    terminal.settle()
+    restore_wide_editor(terminal, words)
     terminal.click_text(words["profile_settings.save"])
     terminal.wait(words["ports.confirmSave"])
     apply_settings_review(terminal, words)
@@ -1180,6 +1190,13 @@ def save_core_editor(terminal, words):
     terminal.settle()
     _, button_y = position(terminal, words["ports.cancel"])
     click(terminal, terminal.screen.require_text(words["profile_settings.save"], first_row=button_y))
+
+
+def wait_for_core_save(terminal, words):
+    # The editor can disappear before Apply finishes. Its progress dialog
+    # still consumes clicks until the Settings footer returns.
+    terminal.wait(words["dashboard.footer.quit"])
+    dismiss_toasts(terminal)
 
 
 def open_keepalive(terminal, words):
@@ -1238,14 +1255,14 @@ def check_keepalive_restart(preview, terminal, words, output, args):
     preview.capture(terminal, output, "keepalive-restart-40x24", args)
     terminal.key(b"\r")
     terminal.wait_absent(words["settings.keepAliveRestartTitle"])
-    terminal.resize(160, 45)
+    restore_wide_editor(terminal, words)
     terminal.wait(words["keepalive.enable"])
     terminal.wait("52")
     save_core_editor(terminal, words)
     terminal.wait(words["ports.apply_restart"])
     terminal.click_text(words["ports.apply_restart"])
     terminal.wait_absent(words["settings.keepAliveRestartTitle"])
-    dismiss_toasts(terminal)
+    wait_for_core_save(terminal, words)
     open_keepalive(terminal, words)
     terminal.wait("52")
     terminal.key(b"\x1b")
@@ -1271,18 +1288,24 @@ def check_dns_override(preview, terminal, words, output, args):
     terminal.wait_absent("resolver.example")
     terminal.resize(160, 45)
     terminal.wait("Fake-IP ❯")
-    dismiss_toasts(terminal)
+    wait_for_core_save(terminal, words)
     assert "192.0.2.53" not in terminal.screen.text()
     terminal.click_text(words["settings.dnsOverride"])
     terminal.wait("resolver.example")
+    # Disabling the override replaces the textarea with a read-only
+    # list of the same servers. Wait for the editor hint to disappear
+    # before locating Save, which moves up with the shorter dialog.
+    terminal.wait(words["dns.upstreamRule"])
     terminal.key(b" ")
+    terminal.wait_absent(words["dns.upstreamRule"])
     save_core_editor(terminal, words)
     terminal.wait_absent(words["dns.enable"])
     terminal.wait(words["settings.dnsInherited"] + " ❯")
-    dismiss_toasts(terminal)
+    wait_for_core_save(terminal, words)
     terminal.click_text(words["settings.dnsOverride"])
     terminal.wait(words["dns.enable"])
     terminal.key(b" ")
+    terminal.wait(words["dns.upstreamRule"])
     terminal.wait("resolver.example")
     terminal.key(b"\x1b")
     terminal.wait_absent(words["dns.enable"])

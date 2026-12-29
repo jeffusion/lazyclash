@@ -256,6 +256,45 @@ class PollingTests(unittest.TestCase):
         terminal.send.assert_called_once_with(b"\t")
         self.assertEqual(terminal.raw, b"oldnew focus")
 
+    def test_local_install_waits_for_focus_before_sending_another_tab(self):
+        terminal = PollingTerminal([{}, {}, {}, {}, {"data": b"focus"}, {}, {}])
+        terminal.wait = Mock()
+        terminal.send = Mock()
+        terminal.screen.text = lambda: "Path  ›[ Install from file ]" if terminal.raw else "› Path"
+        # Only the Tab redraw is delayed. The source and path are already visible.
+        terminal.key = lambda data: terminal.send(data) if data == b"\t" else None
+        terminal.local_ready("/tmp/test-mihomo")
+        terminal.send.assert_called_once_with(b"\t")
+
+    def test_install_result_refreshes_only_the_failed_status_read(self):
+        module = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))
+        terminal = PollingTerminal()
+        terminal.screen.text = lambda: "Could not refresh the service status.  ›[Refresh]"
+        terminal.click_text = Mock()
+        terminal.wait = Mock()
+        module["wait_install_result"](terminal, "Import config")
+        terminal.click_text.assert_called_once_with("Refresh")
+        terminal.wait.assert_called_once_with("Import config", timeout=30)
+        terminal.screen.text = lambda: "Installation complete  Running"
+        module["wait_install_result"](terminal, "Running")
+        terminal.click_text.assert_called_once()
+
+    def test_only_a_recovered_start_dismisses_the_retained_install_result(self):
+        module = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))
+        terminal = PollingTerminal()
+        terminal.click_text = Mock()
+        terminal.screen.text = lambda: "Installation complete  Running\n[Import config] [View overview]"
+        terminal.raw.extend(b"refresh current state: earlier operation")
+        start = len(terminal.text())
+        module["dismiss_recovered_install"](terminal, start)
+        terminal.click_text.assert_not_called()
+        terminal.raw.extend(b"refresh current state: context deadline exceeded")
+        module["dismiss_recovered_install"](terminal, start)
+        terminal.click_text.assert_called_once_with("View overview")
+        terminal.screen.text = lambda: "Installation complete  Unknown\n[Refresh] [View overview]"
+        module["dismiss_recovered_install"](terminal, start)
+        terminal.click_text.assert_called_once()
+
     def test_overview_cards_wait_for_the_outline_before_reading_a_heading(self):
         module = runpy.run_path(str(Path(__file__).with_name("overview-pty.py")))
         terminal = PollingTerminal([{}, {"data": b"clock"}, {}, {},

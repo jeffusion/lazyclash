@@ -23,7 +23,10 @@ import time
 import uuid
 
 
-def run(command, success=True, timeout=90, env=None):
+COMMAND_TIMEOUT = 90
+
+
+def run(command, success=True, timeout=COMMAND_TIMEOUT, env=None):
     result = subprocess.run([str(x) for x in command], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, timeout=timeout, env=env)
     if success is not None and (result.returncode == 0) != success:
@@ -60,12 +63,20 @@ class HTTPFixture(socketserver.StreamRequestHandler):
         while self.rfile.readline() not in (b"\r\n", b"\n", b""):
             pass
         if request.startswith(b"CONNECT "):
-            self.server.connects.append(request.split()[1].decode())
+            authority = request.split()[1]
+            # Background HTTPS probes also traverse TUN. Do not count them
+            # as HTTP traffic or try to read a TLS handshake as HTTP headers.
+            if authority.endswith(b":443"):
+                self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
             self.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             self.wfile.flush()
-            request = self.rfile.readline()
+            request = self.rfile.readline().split()
+            if len(request) != 3 or request[0] != b"GET":
+                return
             while self.rfile.readline() not in (b"\r\n", b"\n", b""):
                 pass
+            self.server.connects.append((authority.decode(), request[1].decode()))
         body = b"lazyclash-scope-fixture\n"
         self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: " +
                          str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
@@ -439,8 +450,12 @@ def check_tun_family(instance, fixture, dns, has_ipv6):
         result = run([*curl, "--resolve", f"dual.invalid:{port}:[2001:db8::77],127.0.0.1",
                       f"http://dual.invalid:{port}/"])
         assert result.stdout == b"lazyclash-scope-fixture\n" and len(fixture.connects) == count
-    result = run([*curl, "http://203.0.113.77/"])
-    assert result.stdout == b"lazyclash-scope-fixture\n" and len(fixture.connects) > count
+    # After the DNS probe the proxy may use a domain for this address.
+    # Identify this exact request even when other tunnels are active.
+    path = "/family-" + uuid.uuid4().hex
+    result = run([*curl, f"http://203.0.113.77{path}"])
+    assert result.stdout == b"lazyclash-scope-fixture\n"
+    assert any(target == path for _, target in fixture.connects[count:])
     check_tun_dns(dns)
     family = "dual-stack" if has_ipv6 else "IPv4-only"
     print(("Host" if instance.root else "User") + f" automatic {family} TUN routes, HTTP and DNS passed", flush=True)
@@ -486,11 +501,12 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
     assert user.status()["Capabilities"].get("tun_needs_install", False) == fresh
     check_chinese_tun_confirmation(user, terminal_class, work)
     for columns, rows in ((80, 24), (120, 36)):
-        terminal = terminal_class(user.command)
+        # Hit-test the first frame at the target size. Immediately after a
+        # resize the PTY can still contain the clipped, pre-resize controls.
+        terminal = terminal_class(user.command, columns=columns, rows=rows)
         try:
             terminal.wait("Overview")
             terminal.wait("Running")
-            terminal.resize(columns, rows)
             terminal.settle()
             open_tun_confirmation(terminal, user=True)
             assert ("Install, authorize and enable" in terminal.screen.text()) == fresh
@@ -503,7 +519,10 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
                     assert not helper.exists(), "Cancel installed a system helper"
             else:
                 terminal.key(b"\t\r")
-                wait(lambda: user.status()["TUNActual"])
+                # Keep reading the PTY while sudo installs the helper and
+                # the application activates TUN under the instance lock.
+                terminal.wait("TUN is enabled.", timeout=COMMAND_TIMEOUT)
+                assert user.status()["TUNActual"]
             terminal.exit()
         finally:
             terminal.cleanup()
@@ -528,7 +547,7 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
     try:
         conn.request("GET", "/user-tun")
         assert conn.getresponse().read() == b"lazyclash-scope-fixture\n"
-        assert "203.0.113.77:80" in fixture.connects
+        assert ("203.0.113.77:80", "/user-tun") in fixture.connects
     finally:
         conn.close()
     check_tun_dns(dns)
@@ -586,11 +605,10 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
     check_tun_family(user, fixture, dns, has_ipv6)
     user.use_case("tun", "off")
     assert_tun_released(user)
-    terminal = terminal_class(user.command)
+    terminal = terminal_class(user.command, columns=160, rows=45)
     try:
         terminal.wait("Overview")
         terminal.wait("Running")
-        terminal.resize(160, 45)
         terminal.key(b"7")
         terminal.wait("Start Page")
         terminal.wait("TUN Mode")
@@ -602,7 +620,7 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
         terminal.key(b"\t\r")
         # The system grant disappears before sudo finishes. Wait for the
         # application to regain its terminal and confirm the new state.
-        terminal.wait("TUN access revoked for the current user")
+        terminal.wait("TUN access revoked for the current user", timeout=COMMAND_TIMEOUT)
         assert not user.status()["Capabilities"]["tun_authorized"]
         terminal.exit()
     finally:
@@ -610,19 +628,18 @@ def check_user_tun(user, root, profile, fixture, dns, terminal_class, work, mixe
     assert not user.status()["Capabilities"]["tun_authorized"]
     assert not user.status()["Capabilities"].get("tun_needs_install")
     assert_tun_released(user)
-    print("User TUN: terminal authorization, dual-stack UID routing, persistent CONNECT, firewall loss, crash cleanup and revocation passed", flush=True)
+    family = "dual-stack" if has_ipv6 else "IPv4-only"
+    print(f"User TUN: terminal authorization, {family} UID routing, persistent CONNECT, firewall loss, crash cleanup and revocation passed", flush=True)
 
 
 def root_tun_ui_smoke(root, terminal_class, work):
     check_chinese_tun_confirmation(root, terminal_class, work)
     for columns, rows in ((120, 36), (80, 24)):
-        terminal = terminal_class(root.command)
+        terminal = terminal_class(root.command, columns=columns, rows=rows)
         try:
             terminal.wait("Overview")
             terminal.wait("Running")
-            terminal.resize(columns, rows)
             terminal.settle()
-            terminal.wait("Overview")
             open_tun_confirmation(terminal)
             (work / ("pty-root-tun-%dx%d.txt" % (columns, rows))).write_text(terminal.screen.text())
             terminal.key(b"\r")
@@ -633,8 +650,9 @@ def root_tun_ui_smoke(root, terminal_class, work):
             if columns == 120:
                 open_tun_confirmation(terminal)
                 terminal.key(b"\t\r")
-                wait(lambda: root.status()["TUNActual"])
-                assert root.status()["TUN"]
+                terminal.wait("TUN is enabled.", timeout=COMMAND_TIMEOUT)
+                status = root.status()
+                assert status["TUNActual"] and status["TUN"]
                 print("Root TUI explicit confirmation enabled actual TUN", flush=True)
             terminal.exit()
         finally:
@@ -753,10 +771,9 @@ def run_scopes(args, work, binary):
         print("sudo selects the root system instance without copying or adopting user state", flush=True)
         # Root TUI must be reachable with the same packaged executable.
         import pty_driver as module
-        terminal = module.Terminal(root.command)
+        terminal = module.Terminal(root.command, columns=120, rows=36)
         try:
             terminal.wait("Overview")
-            terminal.resize(120, 36)
             terminal.settle()
             terminal.wait("System Service")
             terminal.wait("systemd")
@@ -811,7 +828,7 @@ def run_scopes(args, work, binary):
             try:
                 connection.request("GET", "/through-tun")
                 assert connection.getresponse().read() == b"lazyclash-scope-fixture\n"
-                assert authority in fixture.connects
+                assert (authority, "/through-tun") in fixture.connects
             finally:
                 connection.close()
         print("Host TUN HTTP traffic verified over " + ("IPv4 and IPv6" if has_ipv6 else "IPv4"), flush=True)

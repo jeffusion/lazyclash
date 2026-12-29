@@ -496,8 +496,14 @@ class Terminal:
         self.settle()
         # The local source shortcut focuses the path input. Follow real Tab
         # navigation so the viewport reveals the focused installation action.
+        def focus_positions():
+            return [(y, line.index("›")) for y, line in enumerate(self.screen.text().splitlines()) if "›" in line]
+
         for _ in range(16):
+            before = focus_positions()
             self.key(b"\t")
+            self.wait_until(lambda: focus_positions() != before, "Tab did not move local installation focus",
+                            read_first=False)
             self.settle()
             if re.search(r"›\s*(?:\[\s*)?Install from file(?:\s*\])?(?=\s{2,}|$)", self.screen.text(), re.MULTILINE):
                 return

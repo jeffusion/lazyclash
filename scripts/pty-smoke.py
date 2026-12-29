@@ -25,6 +25,29 @@ def wait_log_subscription(terminal):
                         "Log subscription did not become ready", timeout=20)
 
 
+def wait_install_result(terminal, expected):
+    # A committed install/start can outlive its first service status read.
+    # Retry only the read, and still require the original result.
+    def ready():
+        screen = terminal.screen.text()
+        return expected in screen or ("Could not refresh the service status." in screen
+                                      and "Refresh" in screen)
+
+    terminal.wait_until(ready, "Installation did not show " + expected, timeout=30, read_first=False)
+    if expected not in terminal.screen.text():
+        terminal.click_text("Refresh")
+        terminal.wait(expected, timeout=30)
+
+
+def dismiss_recovered_install(terminal, start_mark):
+    # A verified start normally closes the result. If the first status read
+    # failed, a later refresh confirms Running but deliberately keeps it open.
+    screen = terminal.screen.text()
+    if ("Installation complete" in screen and "Running" in screen and "View overview" in screen
+            and "refresh current state:" in terminal.text()[start_mark:]):
+        terminal.click_text("View overview")
+
+
 def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
     def status():
         return json.loads(subprocess.check_output(instance.product("status", "--json"), timeout=15))
@@ -63,7 +86,7 @@ def start_with_port_conflict(terminal, instance, occupied_port, manual_port):
             raise AssertionError("Missing port recommendation\n" + screen)
         expected = int(match.group(1))
         terminal.click_text("Use this port and start")
-    terminal.wait("Running", timeout=30)
+    wait_install_result(terminal, "Running")
     observed = status()
     if (not observed["Service"]["Active"] or observed["Service"]["PID"] <= 0
             or observed["MixedPort"] != expected or expected == occupied_port):
@@ -110,9 +133,11 @@ def main():
             terminal.key(b"3")
             terminal.wait("Go to installation")
             for columns, rows in [(80, 24), (120, 32)]:
-                terminal.resize(columns, rows)
-                terminal.wait("Go to installation")
-                terminal.settle()
+                terminal.resize_until(
+                    columns, rows,
+                    lambda: "q Quit" in "".join(terminal.screen.cells[-1])
+                    and "Go to installation" in terminal.screen.text(),
+                    f"Profile controls did not reflow at {columns}x{rows}")
                 if "Subscription URL or config path" in terminal.screen.text():
                     raise AssertionError("uninstalled profile page exposed a source input")
             terminal.click_text("Go to installation")
@@ -143,7 +168,8 @@ def main():
             terminal.wait("Download and install")
             terminal.key(b"\x1b")
             terminal.wait("q Quit")
-            terminal.resize(120, 40)
+            terminal.resize_until(120, 40, lambda: "q Quit" in "".join(terminal.screen.cells[-1]),
+                                  "Installation controls did not reflow at 120x40")
 
             # First two version checks pass (preflight and recheck), while the
             # staged executable's third -v blocks inside the real install job.
@@ -214,7 +240,7 @@ def main():
             mark = len(terminal.text())
             terminal.key(b"\r")
             terminal.wait("is installed and verified", after=mark)
-            terminal.wait("Import config")
+            wait_install_result(terminal, "Import config")
             terminal.wait("Start core")
             if args.conflict_port:
                 for unexpected in (f"127.0.0.1:{args.conflict_port} is unavailable", "Start port conflict", "Change port"):
@@ -224,6 +250,7 @@ def main():
             terminal.wait_absent("Import config")
             terminal.key(b"1")
             terminal.wait("Start core")
+            start_mark = len(terminal.text())
             if args.mode == "install-local-start" and args.conflict_port:
                 start_with_port_conflict(terminal, instance, args.conflict_port, args.mixed_port)
             elif args.mode == "install-local-start":
@@ -237,13 +264,15 @@ def main():
                 if service_status()["Active"]:
                     raise AssertionError("Installation started the service before the explicit Start core action")
                 terminal.click_text("Start core")
-                terminal.wait("Running", timeout=30)
+                wait_install_result(terminal, "Running")
                 active = service_status()
                 if not active["Active"] or active["PID"] <= 0:
                     raise AssertionError("Start core did not start the dedicated service")
             else:
                 terminal.key(b"\x1b")
                 terminal.wait("Stopped")
+            if args.mode == "install-local-start":
+                dismiss_recovered_install(terminal, start_mark)
             terminal.wait_absent("Import config")
             terminal.exit()
         elif args.mode == "no-profile":
