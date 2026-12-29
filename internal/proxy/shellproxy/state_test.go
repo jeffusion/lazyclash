@@ -919,9 +919,9 @@ func TestStateRejectsSymlinkAndWorldReadableFilesWithoutWriting(t *testing.T) {
 		t.Fatalf("symlink target modified %v %v", entries, err)
 	}
 	path := filepath.Join(outside, "state")
-	if err = os.WriteFile(path, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.NoError(t, os.WriteFile(path, []byte("x"), 0600))
+	// Set the unsafe mode after creation so a restrictive umask cannot strip the read bits.
+	testutil.NoError(t, os.Chmod(path, 0644))
 	if _, err = privateRead(path); err == nil {
 		t.Fatal("world-readable state accepted")
 	}
