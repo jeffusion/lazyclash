@@ -155,6 +155,41 @@ class PollingTests(unittest.TestCase):
         terminal.wait_proxy_port_saved(17897)
         self.assertEqual(len(terminal.intervals), 5)
 
+    def test_review_waits_for_a_slow_validation_once_without_submitting_it(self):
+        terminal = PollingTerminal()
+        terminal.key = Mock()
+        terminal.screen.text = lambda: "Checking changes\nChecking runtime settings\nChecking port availability"
+        terminal.wait = Mock(side_effect=[smoke.WaitTimeout("still validating"), None])
+        smoke.wait_runtime_review(terminal, "Removing the last account")
+        self.assertEqual([call.args for call in terminal.wait.call_args_list], [("Removing the last account",)] * 2)
+        self.assertEqual([call.kwargs["timeout"] for call in terminal.wait.call_args_list], [20, 100])
+        terminal.key.assert_not_called()
+
+    def test_expired_review_does_not_chain_a_previous_screen_into_the_final_error(self):
+        terminal = PollingTerminal()
+        terminal.screen.text = lambda: "Checking runtime settings"
+        terminal.wait = Mock(side_effect=[smoke.WaitTimeout("earlier screen"), smoke.WaitTimeout("last screen")])
+        with self.assertRaisesRegex(smoke.WaitTimeout, "last screen") as raised:
+            smoke.wait_runtime_review(terminal, "Apply & restart")
+        self.assertIsNone(raised.exception.__context__)
+
+    def test_review_rejects_unexpected_or_incomplete_screens_without_retry(self):
+        for message, closed, synchronized, state in (
+            ("Edit User Authentication\nCancel   Save", False, False, "text"),
+            ("Applying runtime settings", False, False, "text"),
+            ("Checking runtime settings", True, False, "text"),
+            ("Checking runtime settings", False, True, "text"),
+            ("Checking runtime settings", False, False, "csi"),
+        ):
+            with self.subTest(message=message, closed=closed, synchronized=synchronized, state=state):
+                terminal = PollingTerminal()
+                terminal.screen.text = lambda: message
+                terminal.closed, terminal.screen.synchronized, terminal.screen.state = closed, synchronized, state
+                terminal.wait = Mock(side_effect=smoke.WaitTimeout("missing review"))
+                with self.assertRaisesRegex(smoke.WaitTimeout, "missing review"):
+                    smoke.wait_runtime_review(terminal, "Apply & restart")
+                terminal.wait.assert_called_once_with("Apply & restart", timeout=20)
+
     def test_hot_save_waits_once_more_only_for_a_visible_operation(self):
         terminal = PollingTerminal()
         terminal.key = Mock()
@@ -300,6 +335,25 @@ class PollingTests(unittest.TestCase):
                 terminal.click.assert_called_once_with(23, 2)
                 terminal.click_text.assert_not_called()
                 terminal.wait.assert_called_once_with("Add user", timeout=30)
+
+    def test_account_save_waits_for_both_scrolled_fields_without_printing_the_value(self):
+        enter = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["enter_account"]
+        terminal = Mock()
+        value = "fixture-value-not-for-output"
+
+        def observe(ready, description, *, timeout):
+            self.assertNotIn(value[-8:], description)
+            for text in ("replacement", value, "replacement " + value[:-1]):
+                terminal.screen.text.return_value = text
+                self.assertFalse(ready())
+            terminal.screen.text.return_value = "replacement  Password  " + value[-10:]
+            self.assertTrue(ready())
+
+        terminal.wait_until.side_effect = observe
+        enter(terminal, "replacement", value)
+        terminal.wait_until.assert_called_once()
+        self.assertEqual([c.args[0] for c in terminal.paste.call_args_list], ["replacement", value])
+        terminal.key.assert_called_once_with(b"\t")
 
     def test_connections_tab_only_dismisses_an_obscuring_dashboard_timeout(self):
         module = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))

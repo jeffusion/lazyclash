@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from pty_driver import ANSI, PROFILE_UPDATE_ICON, Screen, Terminal, cell_width, char_width
+from pty_driver import ANSI, PROFILE_UPDATE_ICON, Screen, Terminal, cell_width, char_width, wait_runtime_review
 
 LOG_FOLLOWING = "Live · Following"
 
@@ -326,7 +326,7 @@ def main():
                 terminal.key(b"\x05\x15" + str(value).encode("ascii"))
 
             def confirm_restart(before):
-                terminal.wait("Apply & restart")
+                wait_runtime_review(terminal, "Apply & restart")
                 terminal.wait("active connections will be interrupted")
                 if json.loads(cli("settings", "show")) != before:
                     raise AssertionError("Settings changed before restart confirmation")

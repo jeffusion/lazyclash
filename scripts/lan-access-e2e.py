@@ -9,7 +9,7 @@ import subprocess
 
 from e2e_instance import UnixHTTPConnection, UserInstance
 from geodata_e2e import accepted, geosite, local_sources
-from pty_driver import Terminal, wait_runtime_saved
+from pty_driver import Terminal, wait_runtime_review, wait_runtime_saved
 
 
 DOMAIN = "lan-probe.fixture.invalid"
@@ -161,7 +161,7 @@ def verify(instance, origin, output):
         # validator must fetch and publish the missing GeoSite, requiring a restart.
         geo.unlink()
         toggle("*")
-        terminal.wait("Apply & restart")
+        wait_runtime_review(terminal, "Apply & restart")
         terminal.wait("active connections will be interrupted")
         terminal.wait("No account required")
         terminal.settle()
@@ -171,6 +171,7 @@ def verify(instance, origin, output):
         terminal.wait("Binding address")
         assert not geo.exists() and lifecycle_events(unit) == initial
         terminal.click_text("Save")
+        wait_runtime_review(terminal, "Apply & restart")
         terminal.click_text("Apply & restart")
         wait_lan_saved(terminal, True, restart=True)
         assert geo.read_bytes() == origin.content["/geosite"]

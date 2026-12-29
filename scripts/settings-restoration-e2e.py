@@ -16,7 +16,7 @@ import time
 
 from e2e_instance import UserInstance, UnixHTTPConnection, accepted_mixed_connection, inbound_keepalive_timer
 from geodata_e2e import local_sources
-from pty_driver import Terminal, wait_runtime_saved
+from pty_driver import Terminal, wait_runtime_review, wait_runtime_saved
 
 
 ORIGIN = "https://panel.fixture.invalid"
@@ -163,7 +163,7 @@ def check_keepalive(terminal, instance, port):
         terminal.click(*switch)
         wait_keepalive_control(terminal, enabled, editor=True)
         click_save(terminal)
-        terminal.wait("Change TCP Keep Alive?")
+        wait_runtime_review(terminal, "Change TCP Keep Alive?")
         terminal.wait("Back to edit")
         terminal.wait("Apply & restart")
         terminal.key(b"\r")  # Safe default returns to the same draft.
@@ -171,7 +171,7 @@ def check_keepalive(terminal, instance, port):
         wait_keepalive_control(terminal, enabled, editor=True)
         assert check_saved_keepalive(instance, not enabled)["PID"] == pid, "review restarted the core"
         click_save(terminal)
-        terminal.wait("Change TCP Keep Alive?")
+        wait_runtime_review(terminal, "Change TCP Keep Alive?")
         terminal.click_text("Apply & restart")
         wait_keepalive_saved(terminal, enabled, restart=True)
         service = check_saved_keepalive(instance, enabled)
@@ -230,7 +230,7 @@ def toggle_controller(terminal, paused, *, running):
         terminal.wait_absent(read_only)
     click_save(terminal)
     if running:
-        terminal.wait("Apply & restart")
+        wait_runtime_review(terminal, "Apply & restart")
         terminal.click_text("Apply & restart")
     terminal.wait_controller_saved(restart=running)
 
@@ -300,6 +300,16 @@ def open_auth(terminal, count):
     terminal.settle()
 
 
+def enter_account(terminal, username, password):
+    terminal.paste(username)
+    terminal.key(b"\t")
+    terminal.paste(password)
+    # The single-line field scrolls. Wait for the end of the input, keeping
+    # the value out of timeout descriptions. HTTP verifies the full password.
+    terminal.wait_until(lambda: username in terminal.screen.text() and password[-8:] in terminal.screen.text(),
+                        "Account inputs did not finish rendering", timeout=30)
+
+
 def check_auth(terminal, instance, port, origin):
     password = secrets.token_urlsafe(24)
 
@@ -317,7 +327,7 @@ def check_auth(terminal, instance, port, origin):
 
     def save_accounts(warning, count):
         click_save(terminal)
-        terminal.wait(warning)
+        wait_runtime_review(terminal, warning)
         terminal.click_text("Apply settings")
         value = auth_summary(count)
         wait_runtime_saved(terminal, lambda text, _: "Add user" not in text and "Apply settings" not in text
@@ -332,7 +342,7 @@ def check_auth(terminal, instance, port, origin):
         request("127.0.0.1", 200, username)
 
     open_auth(terminal, 0)
-    terminal.key(b"first\t" + password.encode())
+    enter_account(terminal, "first", password)
     terminal.click_text("Exceptions")
     terminal.wait("skip-auth-prefixes")
     terminal.key(b"\t" + NETWORK.encode())
@@ -359,8 +369,7 @@ def check_auth(terminal, instance, port, origin):
     terminal.key(b"\x1b")
     terminal.wait_absent("Add user")
     open_auth(terminal, 0)
-    terminal.key(b"replacement")
-    terminal.key(b"\t" + password.encode())
+    enter_account(terminal, "replacement", password)
     save_accounts("will need a username and password", 1)
     check_policy("replacement")
     request("127.0.0.1", 403, "first")

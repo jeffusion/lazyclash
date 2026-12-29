@@ -272,6 +272,25 @@ class WaitTimeout(AssertionError):
     """The PTY did not reach the requested state before its deadline or EOF."""
 
 
+def _wait_runtime_progress(terminal, title, timeout, wait):
+    # A change can spend time validating the whole configuration or restarting
+    # the service. Extend the wait only for an active, fully rendered operation.
+    try:
+        return wait(timeout)
+    except WaitTimeout:
+        if (timeout >= 120 or terminal.closed or terminal.screen.synchronized
+                or terminal.screen.state != "text" or title not in terminal.screen.text()):
+            raise
+    # Do not chain the previous screen into a later, redacted PTY failure.
+    wait(120 - timeout)
+
+
+def wait_runtime_review(terminal, warning):
+    """Wait for the exact warning without resubmitting the draft."""
+    _wait_runtime_progress(terminal, "Checking runtime settings", 20,
+                           lambda timeout: terminal.wait(warning, timeout=timeout))
+
+
 def wait_runtime_saved(terminal, ready, problem, *, restart=False, confirmation="Runtime settings applied"):
     """Wait for an actionable settings row after the application task ends."""
     refresh = False
@@ -294,16 +313,8 @@ def wait_runtime_saved(terminal, ready, problem, *, restart=False, confirmation=
     def applied():
         return finished(allow_refresh=True)
 
-    # A confirmed restart waits for the service hooks as well as validation.
-    try:
-        terminal.wait_until(applied, problem, timeout=120 if restart else 30)
-    except WaitTimeout:
-        # A hot change also validates a full configuration. Give the original
-        # operation the remaining budget only while its progress is visible.
-        if (restart or terminal.closed or terminal.screen.synchronized or terminal.screen.state != "text"
-                or "Applying runtime settings" not in terminal.screen.text()):
-            raise
-        terminal.wait_until(applied, problem, timeout=90)
+    _wait_runtime_progress(terminal, "Applying runtime settings", 120 if restart else 30,
+                           lambda timeout: terminal.wait_until(applied, problem, timeout=timeout))
     if refresh:
         # Follow a committed save's explicit recovery instructions exactly
         # once. Never resubmit the draft or dismiss a publication failure.
