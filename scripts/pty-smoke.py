@@ -25,6 +25,20 @@ def wait_log_subscription(terminal):
                         "Log subscription did not become ready", timeout=20)
 
 
+def wait_runtime_rules(terminal):
+    # After a listener restart a fresh rules read competes with status
+    # checks. Retry only a timed-out read, once, using the page shortcut.
+    def loaded_or_timed_out():
+        text = terminal.screen.text()
+        return "All remaining traffic" in text or (
+            "Could not load rules" in text and "context deadline exceeded" in text and "Retry" in text)
+
+    terminal.wait_until(loaded_or_timed_out, "Rules did not load after listener changes", timeout=20)
+    if "All remaining traffic" not in terminal.screen.text():
+        terminal.key(b"\x12")  # Ctrl+R
+        terminal.wait("All remaining traffic")
+
+
 def wait_install_actions(terminal):
     # The write already committed. On a slow disk or an emulated guest
     # follow the wizard's explicit read-only recovery, never retry Install.
@@ -420,11 +434,12 @@ def main():
                     check_version(HTTPConnection("127.0.0.1", args.controller_port, timeout=5),
                                   {"Authorization": "Bearer " + controller_secret})
 
+            runtime_stage = "checking the running core after listener changes"
             terminal.key(b"2")
             terminal.wait("Proxy providers")
             terminal.wait("PROXY")
             terminal.key(b"5")
-            terminal.wait("All remaining traffic")
+            wait_runtime_rules(terminal)
             terminal.key(b"6")
             wait_log_subscription(terminal)
             connection = HTTPConnection("127.0.0.1", args.mixed_port, timeout=5)
@@ -740,7 +755,8 @@ def main():
                       "Apply & restart", "reopen the editor", "unavailable", "API access key", "Back to Settings",
                       "Applying runtime settings", "Runtime settings applied", "Could not refresh the dashboard",
                       "Could not publish", "Edit Proxy Ports", "Proxy Ports", "Enter Edit ports", "Enter Choose language",
-                      "Edit External Control (API)", "Enter Edit HTTP(S) Listener")
+                      "Edit External Control (API)", "Enter Edit HTTP(S) Listener", "Loading rules",
+                      "Could not load rules", "context deadline exceeded", "Retry", "All remaining traffic")
             visible = ", ".join(label for label in labels if terminal.screen.find_text(label))
             raise AssertionError(f"{runtime_stage}: {str(exc).splitlines()[0]} (visible: {visible})") from None
         raise

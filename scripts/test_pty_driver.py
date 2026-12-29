@@ -191,6 +191,31 @@ class PollingTests(unittest.TestCase):
                     terminal.wait_proxy_port_saved(17897)
                 terminal.wait_until.assert_called_once()
 
+    def test_runtime_rules_retries_only_an_explicit_read_timeout(self):
+        wait = runpy.run_path(str(Path(__file__).with_name("pty-smoke.py")))["wait_runtime_rules"]
+        deadline = "Could not load rules\ncontext deadline exceeded\nRetry"
+        for text, retry in ((deadline, True), ("All remaining traffic", False)):
+            terminal = PollingTerminal([{}])
+            terminal.key = Mock()
+            terminal.screen.text = lambda: text
+            terminal.wait = Mock()
+            wait(terminal)
+            if retry:
+                terminal.key.assert_called_once_with(b"\x12")
+                terminal.wait.assert_called_once_with("All remaining traffic")
+            else:
+                terminal.key.assert_not_called()
+                terminal.wait.assert_not_called()
+
+        for text in ("Could not load rules\nRetry", "context deadline exceeded\nRetry",
+                     "Could not load rules\ncontext deadline exceeded"):
+            terminal = PollingTerminal([{"closed": True}])
+            terminal.screen.text = lambda: text
+            terminal.key = Mock()
+            with self.assertRaises(smoke.WaitTimeout):
+                wait(terminal)
+            terminal.key.assert_not_called()
+
     def test_controller_save_waits_for_an_actionable_listener_row(self):
         action = "Enter Edit HTTP(S) Listener"
         terminal = PollingTerminal([{}, {}, {}])
