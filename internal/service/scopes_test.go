@@ -98,3 +98,57 @@ func TestAuthorizedSystemdUnitsKeepManagerAndUseOrdinaryBootFile(t *testing.T) {
 		}
 	}
 }
+
+func TestTUNLegacySystemdWritablePaths(t *testing.T) {
+	const (
+		home        = "/var/lib/lazyclash/fixture 50%"
+		runtimePath = home + "/installation/runtime"
+		runtimeOnly = `"/var/lib/lazyclash/fixture 50%%/installation/runtime"`
+		withHooks   = `"/var/lib/lazyclash/fixture 50%%" "/var/lib/lazyclash/owners/0"`
+	)
+	for _, tc := range []struct {
+		version int64
+		scope   Scope
+		grant   bool
+		paths   string
+	}{
+		{219, System, false, runtimeOnly},
+		{229, System, false, runtimeOnly},
+		{229, System, true, withHooks},
+		{232, System, true, withHooks},
+		{233, System, true, runtimeOnly},
+		{239, System, true, runtimeOnly},
+		{229, User, true, ""},
+		{232, User, true, ""},
+	} {
+		s, _ := testManager(t)
+		s.Scope, s.Home, s.Lifecycle = tc.scope, home, home+"/installation/lazyclash"
+		s.version.Store(tc.version)
+		unit, err := s.definition(t.Context(), home+"/installation/mihomo", home+"/installation/current/config.yaml", runtimePath, tc.grant)
+		testutil.NoError(t, err)
+		if tc.scope == User {
+			if strings.Contains(unit, "ReadWrite") || strings.Contains(unit, "PermissionsStartOnly") {
+				t.Errorf("system sandbox in user unit for systemd %d", tc.version)
+			}
+			continue
+		}
+		if strings.Count(unit, "ReadWriteDirectories=") != 1 || !strings.Contains(unit, "\nReadWriteDirectories="+tc.paths+"\n") ||
+			!strings.Contains(unit, "\nPermissionsStartOnly=true\nReadOnlyDirectories=/\n") ||
+			!strings.Contains(unit, "\nUser="+s.Account()+"\n") || !strings.Contains(unit, "\nNoNewPrivileges=true\n") {
+			t.Errorf("systemd %d grant=%t did not confine the core and allow the lifecycle hooks\n%s", tc.version, tc.grant, unit)
+		}
+	}
+	s, _ := testManager(t)
+	s.Scope, s.Home, s.Lifecycle = System, home, home+"/installation/lazyclash"
+	s.version.Store(228)
+	if _, err := s.definition(t.Context(), "/core", "/config", runtimePath, true); err == nil {
+		t.Fatal("systemd without ambient capabilities accepted a grant")
+	}
+	s.version.Store(229)
+	for _, dir := range []string{"/", "/var/lib/lazyclash/other"} {
+		s.Home = dir
+		if _, err := s.definition(t.Context(), "/core", "/config", runtimePath, true); err == nil {
+			t.Errorf("legacy sandbox accepted unrelated home %q", dir)
+		}
+	}
+}

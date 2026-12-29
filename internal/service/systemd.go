@@ -469,7 +469,23 @@ func (s *Systemd) definition(ctx context.Context, bin, config, data string, netw
 		// Only the fixed hooks run as root. The core always runs under the
 		// dedicated account with a read-only system.
 		if legacy {
-			content += "PermissionsStartOnly=true\nReadOnlyDirectories=/\nProtectHome=true\nPrivateTmp=true\nReadWriteDirectories=" + paths[2] + "\n"
+			writable := paths[2]
+			if network && version < 233 {
+				// On systemd 229–232 PermissionsStartOnly skips the UID
+				// change for hooks, but not the read-only mount namespace.
+				// The root hooks atomically publish boot.yaml and status
+				// under Home and coordinate only in the UID 0 slot. DAC
+				// still limits the dedicated core account to runtime.
+				if filepath.Clean(s.Home) == "/" || filepath.Clean(data) != filepath.Join(s.Home, "installation", "runtime") {
+					return "", errors.New("invalid system service runtime directory")
+				}
+				home, err := quote(s.Home)
+				if err != nil {
+					return "", err
+				}
+				writable = home + ` "` + tun.SystemOwnerDirectory + `"`
+			}
+			content += "PermissionsStartOnly=true\nReadOnlyDirectories=/\nProtectHome=true\nPrivateTmp=true\nReadWriteDirectories=" + writable + "\n"
 		} else {
 			content += "ProtectSystem=strict\nProtectHome=true\nPrivateTmp=true\nReadWritePaths=" + paths[2] + "\n"
 			prefix = "+:"

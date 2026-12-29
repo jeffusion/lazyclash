@@ -24,7 +24,6 @@ import (
 	"github.com/nelvko/lazyclash/internal/store"
 )
 
-const ownerDirectory = "/var/lib/lazyclash/owners"
 const maxRecord = 16384
 
 // The administration transaction creates a separate slot for each UID.

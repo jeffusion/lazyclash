@@ -13,6 +13,12 @@ import (
 	"github.com/nelvko/lazyclash/internal/process"
 )
 
+const ownerDirectory = "/var/lib/lazyclash/owners"
+
+// SystemOwnerDirectory is the only slot written by the system service's
+// root lifecycle hooks. Older systemd releases need its path in the unit.
+const SystemOwnerDirectory = ownerDirectory + "/0"
+
 const (
 	Preparing = "preparing"
 	Active    = "active"

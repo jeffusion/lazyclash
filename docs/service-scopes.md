@@ -66,7 +66,9 @@ sudo /usr/local/bin/lazyclash core start
 
 发布目录由 root 拥有，服务账号只获得所需的遍历、配置读取和二进制执行权限。`installation/runtime` 单独归该服务账号所有，是运行缓存的可写边界。原始 Profile、订阅、密钥和事务日志不对其他用户开放。版本探测与配置校验也降至专用账号，清理附加组与 root 环境，不因管理命令由 root 发起就以 root 执行候选 Mihomo。setuid/setgid 和带文件 capabilities 的内核会被拒绝。
 
-系统 unit 使用 `NoNewPrivileges=true`、`ProtectHome=true` 和私有临时目录。systemd 240 及以上使用 `ProtectSystem=strict` 和 `ReadWritePaths=`，旧版使用 `ReadOnlyDirectories=/` 和 `ReadWriteDirectories=`，仅开放 runtime 写入。系统服务授权后设置 `CapabilityBoundingSet=CAP_NET_ADMIN` 和 `AmbientCapabilities=CAP_NET_ADMIN`。生命周期管理和 Mihomo 执行身份分离。
+系统 unit 使用 `NoNewPrivileges=true`、`ProtectHome=true` 和私有临时目录。systemd 240 及以上使用 `ProtectSystem=strict` 和 `ReadWritePaths=`，更早版本使用 `ReadOnlyDirectories=/` 和 `ReadWriteDirectories=`。系统服务授权后设置 `CapabilityBoundingSet=CAP_NET_ADMIN` 和 `AmbientCapabilities=CAP_NET_ADMIN`。生命周期管理和 Mihomo 执行身份分离。
+
+在 systemd 229–232 上，`PermissionsStartOnly=true` 让启动和退出钩子以 root 运行，但只读挂载也会作用于这些钩子。仅在这个版本范围的已授权系统服务中，为钩子保留两个可写挂载路径。钩子在本实例的数据目录中原子发布 `installation/boot.yaml` 和启动诊断，在 `/var/lib/lazyclash/owners/0` 中更新系统实例的归属。两个目录均归 root 所有，专用账号仍只能写入 `installation/runtime`。其余版本和未授权的系统服务只需为运行目录配置写入例外。实现差异见 [systemd 229](https://github.com/systemd/systemd/blob/v229/src/core/execute.c#L1768-L1791)、[systemd 232](https://github.com/systemd/systemd/blob/v232/src/core/execute.c#L2049-L2062) 和 [systemd 233](https://github.com/systemd/systemd/blob/v233/src/core/execute.c#L1996-L2007)。
 
 ## TUN 策略、冲突与清理
 
