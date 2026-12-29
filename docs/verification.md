@@ -1,8 +1,10 @@
 # 验证指南
 
-从仓库根目录运行命令。宿主构建需要 Go 1.26 或更新版本、Python 3 和 Make。Linux 服务与 TUN 的端到端测试会安装内核、操作服务和网络设备，应使用专用虚拟机。
+从仓库根目录运行命令。构建需要 Go 1.26 或更新版本、Python 3 和 Make。Linux 验证使用[测试机 tx](#tx-隔离测试)，容器无法覆盖的场景再使用[专用虚拟机](#linux-虚拟机)。当前旧内核 Linux 工作机缺少 `pidfd`，不要在该机跑测试。
 
 ## 本地检查
+
+在 `tx` 上，`make build` 可在宿主机的普通账号临时工作区运行。以下完整测试和脚本测试放入 `lc-test` 容器。
 
 ```sh
 make check
@@ -336,6 +338,58 @@ curl -fsSL https://lazyclash.pages.dev/en/install.sh | sh
 下载版本标记、校验清单的单次请求限时 30 秒，发行包限时 30 分钟。连接限时 8 秒，持续约 20 秒无数据时中止。版本标记最多 128 字节，校验清单最多 64 KiB，发行包最多 64 MiB。使用本地 HTTPS 夹具验证时，先返回带 512 字节正文的重定向，再返回短版本号，确认中间响应不会被误判为版本文件过大。也要检查超限的最终文件不会进入安装流程。
 
 跨进程续传使用同一测试账号和隔离的 `XDG_CACHE_HOME`。下载中按 `Ctrl+C`，记录 `lazyclash/installer/` 下的 `.part` 文件大小。重新运行安装命令，确认脚本重新获取校验清单，续传请求从已保存的字节数开始，成功后移除对应文件。交互终端的进度应从已保存的下载量继续，无需单独显示断点位置。非交互日志仍应记录准确的续传字节数。版本、架构或校验值变化时不能复用旧文件。安装新版成功后，检查仅删除当前账号和架构下版本号更低的未完成下载。安装失败或缓存被占用时保留旧文件。缓存被其他进程锁定、路径不安全或没有 `flock` 时应使用临时目录。系统安装测试还会传入调用者的缓存目录，确认 root 只使用自己的缓存。
+
+## tx 隔离测试
+
+`tx` 是 Linux 测试机的 SSH 别名。按测试是否可能影响系统选择运行位置。
+
+| 运行位置 | 适用范围 |
+| --- | --- |
+| 宿主机普通账号 | 在独立临时目录中编译、运行 `go vet`，或用 `-run` 指定已确认无系统副作用的单元测试，例如 `go test ./internal -run '^TestPackageDependencies$'`。 |
+| `lc-test user` | 完整 Go 测试、竞态检查、Python 脚本测试、PTY 和普通用户场景。 |
+| `lc-test root` | 需要容器内 root 权限、无 systemd 的内置监护和网络隔离场景。 |
+| `lc-test system` | 需要 systemd、用户服务、双账号、授权或服务生命周期的场景。 |
+
+宿主机使用独立的 `HOME`、XDG 目录和构建缓存。SSH 默认以 root 登录时，先切换到普通身份再执行项目命令。不要直接在宿主机安装、启停或替换 lazyclash、Mihomo，或改动已有实例、订阅、权限、网络、路由、DNS、防火墙和服务。涉及安装、权限、服务、网络或 TUN 的测试，以及无法确认副作用的测试，一律放在容器或专用 VM 中。不要把 `tx` 填入下文的 `$VM`。
+
+容器基础环境已预装 Go、Make、GCC、Git、Python、Pillow、Node.js、npm、Ruby、jq、`vi` 和 dconf 等工具，无需每次重装。部分工具及 Go 离线模块源通过 `/input/lc-test-tools-v1` 只读共享。单次容器内安装的软件随容器退出而丢弃。
+
+用 `go env GOPROXY` 和 `go mod verify` 核对依赖。更新依赖后如遇缺包，需维护离线模块源或在宿主机编译测试程序。不要修改容器网络或覆盖共享工具目录。
+
+大型测试包可按 [Linux 验证脚本](../scripts/verify-linux.sh) 的方式分开编译和执行。宿主机普通账号用 `./scripts/project-go test -c -o "$out" "$package"` 逐包编译，另跑 `./scripts/project-go vet ./... github.com/charmbracelet/ultraviolet/...`。在容器内还原包目录、所需源码和 `testdata`，进入对应目录运行测试程序。用 `-test.v -test.count=1 -test.timeout=15m` 记录通过、失败和按条件跳过的用例。完整检查要覆盖主模块和固定的 Ultraviolet 依赖。
+
+使用容器前先执行 `ssh tx lc-test check`。该命令用预置的 Mihomo 验证隔离、双用户服务、ACL、文件能力、TUN 建卡和路由释放。通过后，按改动选择入口，将可信 Bash 脚本从标准输入传入。下例分别检查普通用户、无 systemd 的 root 环境和 systemd 用户服务。
+
+```sh
+ssh tx lc-test user <<'TEST'
+set -eu
+test "$(id -u)" = 1000
+for tool in go make gcc git python3 node npm ruby jq vi dconf; do command -v "$tool"; done
+go env GOPROXY
+/input/mihomo -v
+TEST
+
+ssh tx lc-test root <<'TEST'
+set -eu
+test "$(id -u)" = 0
+test "$(cat /proc/1/comm)" != systemd
+ip link show lo
+TEST
+
+ssh tx lc-test system <<'TEST'
+set -eu
+systemctl is-active user@1000.service user@1001.service
+runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show-environment >/dev/null
+TEST
+```
+
+- `user` 以普通账号 `tester` 运行。`root` 和 `system` 使用容器内的 root，只有 `system` 启动 systemd。两个普通账号是 `tester`（UID 1000）和 `peer`（UID 1001），没有免密 sudo。使用独立测试目录和专用服务名。
+- 用户管理器已启动不代表已启用 linger。验证持久用户服务时，在当次 `lc-test system` 容器内用 `loginctl show-user tester -p Linger` 检查，按用例需要临时启用，结束后恢复。
+- 可在 `tx` 宿主机以普通账号为 Linux amd64 编译测试程序，再交给容器执行。需要传入文件时，只在 `tx:/var/lib/lc-test/input/` 下为本次测试新建唯一子目录，容器通过 `/input/` 只读访问。确保目录可遍历、程序可执行。预置的 `/input/mihomo` 为 v1.19.36，需要授权时先复制到容器内的可写目录。禁止覆盖共享文件、上传真实订阅或凭据。结束后只清理自己创建的输入子目录。
+- 每次调用都会创建独立的 Debian 13 容器，默认只有回环网络。把需要共享状态的准备、测试、核验和清理放在同一次调用内。退出后容器写入丢弃，输入目录保留。SSH 返回脚本退出码。自检只证明环境可用，仍须运行本次改动对应的测试。
+- 同时只允许一个任务，资源上限为 1 GiB 内存、160% CPU、384 个任务和 90 分钟。入口忙时等待或改用专用 VM，不要终止其他会话或绕过锁。自检失败时保留诊断，不要在宿主机直接重试。
+
+容器与宿主机共用内核。需要整机重启、更换内核、其他架构、真实外网或依赖 OrbStack 的完整脚本时，使用下文的专用 VM。记录实际运行环境、通过项和未覆盖项。
 
 ## Linux 虚拟机
 

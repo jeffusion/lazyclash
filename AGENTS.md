@@ -13,5 +13,8 @@ Go 1.26+ 的 Mihomo 管理器，以 TUI 为主。允许为明确需求重构，�
 ## 验证与交付
 
 - 按改动验证实际行为。`make check` 对主模块和固定的 Ultraviolet 依赖运行测试与 vet，竞态检查用 `make race`。脚本测试用 `python3 -m unittest discover -s scripts -p 'test_*.py'`。
-- Linux 改动先读[验证指南](docs/verification.md)，在专用 VM 运行 `./scripts/verify-linux.sh "$VM"`。涉及用户服务或真实终端时运行 `./scripts/e2e.sh "$VM"`，双作用域或 host TUN 按指南运行 `service-scopes-e2e.sh`。交叉编译不能替代运行验证。
+- Linux 验证先读[验证指南](docs/verification.md#tx-隔离测试)，使用测试机 `tx`，不要在当前旧内核 Linux 工作机跑测试。宿主机只用普通账号和独立临时目录做编译、`go vet` 及已确认无系统副作用的定向单元测试。
+- 完整套件（含 `make check`、`make race` 和脚本测试）、PTY、安装、服务、权限、网络和 TUN 测试在 `tx` 的 `lc-test` 容器内运行。先用 `ssh tx lc-test check` 自检，再按需选择 `user`、`root` 或 `system`。范围不明时用容器。自检和交叉编译不能替代验收。
+- 禁止直接在 `tx` 宿主机安装、启停或替换 lazyclash、Mihomo，禁止改动宿主网络、DNS、服务及已有实例数据。隔离入口不可用时，不得把容器测试移到宿主机。
+- 容器无法覆盖的场景使用专用 VM。按指南运行 `./scripts/verify-linux.sh "$VM"`，涉及用户服务或真实终端时运行 `./scripts/e2e.sh "$VM"`，双作用域或 host TUN 运行 `service-scopes-e2e.sh`。不得将 `tx` 作为这些脚本的 `$VM`。
 - 使用 Conventional Commits。同步更新受影响的文档，PR 说明验证结果与限制，TUI 改动附终端截图和测试尺寸。
