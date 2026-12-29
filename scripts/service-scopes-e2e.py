@@ -653,8 +653,10 @@ def check_profile_address_family(user, fixture, dns, has_ipv6):
 
 
 def check_hot_switch(user, mixed):
+    from geodata_e2e import established_udp
+
     before, unit = user.process(), user.unit.read_bytes()
-    # Keep one proxied CONNECT session alive through every off/on cycle.
+    # Keep both ordinary proxy transports open through every off/on cycle.
     with socket.create_server(("127.0.0.1", 0)) as target, socket.create_connection(("127.0.0.1", mixed), timeout=10) as client:
         target.settimeout(10)
         addr = "127.0.0.1:%d" % target.getsockname()[1]
@@ -664,7 +666,7 @@ def check_hot_switch(user, mixed):
         assert response.status == 200
         client.sendall(b"A")
         dest, _ = target.accept()
-        with dest:
+        with dest, established_udp(mixed) as check_udp:
             dest.settimeout(10)
             assert dest.recv(1) == b"A"
             for _ in range(20):
@@ -673,12 +675,14 @@ def check_hot_switch(user, mixed):
                 assert user.process() == before
                 client.sendall(b"B")
                 assert dest.recv(1) == b"B"
+                check_udp()
                 enable_tun(user)
                 assert user.process() == before and user.unit.read_bytes() == unit
                 dest.sendall(b"C")
                 assert client.recv(1) == b"C"
+                check_udp()
         response.close()
-    print("Twenty native TUN off/on cycles kept the PID, user unit and ordinary CONNECT session", flush=True)
+    print("Twenty native TUN off/on cycles kept the PID, user unit, CONNECT session and SOCKS5 UDP mapping", flush=True)
 
 
 def check_handoff(user, root, other):
