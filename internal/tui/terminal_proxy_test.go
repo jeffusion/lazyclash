@@ -187,6 +187,18 @@ func TestTerminalSwitchNeedsAnObservedRequestToRecoverFromShellErrors(t *testing
 	if target, ok := o.networkView().TerminalStatus().Toggle.Intent(); !ok || target {
 		t.Fatal("a failed shell acknowledgment should still allow cancelling a known request")
 	}
+	// A failed off has a saved off intent, but the shell still owns the
+	// variables. Retrying must not enable the proxy or start a stopped core.
+	o.Snapshot.TerminalProxy = shellproxy.Status{State: "error", Loaded: true, Revision: 8, Managed: true, HookConfirmed: true}
+	for _, active := range []bool{true, false} {
+		o.Snapshot.Service.Active = active
+		if !active {
+			o.Snapshot.Service.State = "inactive"
+		}
+		if target, ok := o.networkView().TerminalStatus().Toggle.Intent(); !ok || target {
+			t.Fatalf("failed off must offer another off, active=%t", active)
+		}
+	}
 }
 
 func TestTerminalAuthAllowsSavedAccountsAndKeepsWaitingCancellable(t *testing.T) {

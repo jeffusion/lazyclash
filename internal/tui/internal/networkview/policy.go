@@ -145,6 +145,9 @@ func (o State) terminal() (on bool, action string) {
 		if t.Revision == 0 {
 			return on, "" // No trusted direction to invert.
 		}
+		// If off failed, the shell still owns the addresses. Offer another
+		// off even when the core has stopped since the failed attempt.
+		on = t.Desired || t.Managed
 	case "outdated":
 		if !o.Busy {
 			return on, "terminal.updateIntegration"
