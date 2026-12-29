@@ -86,6 +86,7 @@ LAZYCLASH_TEST_DESKTOP_TRAFFIC=1 LAZYCLASH_TEST_DESKTOP_CLIENT="$out/gio_client"
 
 - 在隔离账号中分别从无文件、已有文件但没有 `ProxyType` 和已有 `ProxyType=0` 开始。首次创建时对比早已打开和之后打开的应用。复测同进程切换可使用已存在的文件。在真实流量用例中用 `LAZYCLASH_TEST_DESKTOP_CLIENT="$out/kio_client:$out/qt_client"` 可同时观察两个客户端。
 - 同一客户端进程使用新 URL，验证直连 → 混合端口 A → 端口 B → 关闭后直连，再复开和关闭。用虚拟机非回环地址上的源站与 Mihomo `/connections` 核对每个请求。分别记录第一次请求和后续结果。
+- 浏览器实测可将 `LAZYCLASH_TEST_DESKTOP_CLIENT` 设为 `internal/proxy/sysproxy/testdata/` 下 `firefox_traffic.py` 或 `chromium_client.py` 的绝对路径。换端口时，Chromium 可能先报 `net::ERR_PROXY_CONNECTION_FAILED`。测试记录这次失败，保持同一标签页，用新 URL 复查。每次设置变化后须在 6 秒内确认实际路径，持续失败仍判为不通过。
 - 覆盖其他手动代理和 PAC。验证启动时不改、主动打开时直接切换、关闭时模式为关。核对其他字段、例外、权限和私有记录。只改 HTTPS 地址，刷新后改回，再切换端口并停止内核，外部设置应保留。
 
 - 验证既有的 Plasma 绕过项时，让 `lc-desktop-bypass.test` 只解析到客机的非回环 IPv4 地址，先在桌面例外中加入该域名，再设置 `LAZYCLASH_TEST_PLASMA_BYPASS=lc-desktop-bypass.test`。首次建文件的场景可用 `LAZYCLASH_TEST_CLIENT_START_ENABLED=1` 验证已开启后启动的应用。
