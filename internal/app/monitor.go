@@ -265,22 +265,27 @@ func runtimeChanged() error {
 // StopWouldDisconnect is a best-effort warning for an explicit stop. Unlike
 // normal observations, it must not run recovery before stop intent is saved.
 func (a *App) StopWouldDisconnect(ctx context.Context) bool {
-	// Verifying the installation can involve reading the entire core binary.
-	// Give the controller its own short window once ownership is confirmed.
-	inspectCtx, finish := context.WithTimeout(ctx, 2*time.Second)
+	// Hashing the core, verifying its running process and querying connections
+	// each need time to finish. User login policy is irrelevant to this warning.
+	filesCtx, finish := context.WithTimeout(ctx, 2*time.Second)
 	defer finish()
-	unlock, err := a.lockHome(inspectCtx)
+	unlock, err := a.lockHome(filesCtx)
 	if err != nil {
 		return false
 	}
-	s, client, _, err := a.inspectRuntimeLocked(inspectCtx)
+	m, _, err := a.readCurrent(filesCtx)
+	if err != nil {
+		unlock()
+		return false
+	}
+	status, err := a.terminalProcess(ctx)
 	unlock()
-	if err != nil || s.State != "ready" {
+	if err != nil || !status.Active {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	active, err := client.Connections(ctx)
+	active, err := a.client(m, status.PID).Connections(ctx)
 	return err == nil && len(active.Connections) > 0
 }
 
