@@ -186,8 +186,6 @@ func (t *tooltipState) key(msg tea.KeyPressMsg, focus string, editing bool) bool
 		if editing {
 			return false
 		}
-		fallthrough
-	case "f1":
 		hit := t.focused(focus)
 		if hit.ID == "" {
 			return false

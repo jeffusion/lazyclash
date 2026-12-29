@@ -110,6 +110,11 @@ def hover(terminal, x, y):
     terminal.settle()
 
 
+def hover_field_help(terminal, label):
+    x, y = position(terminal, label)
+    hover(terminal, terminal.screen.cells[y].index("ⓘ", x), y)
+
+
 def switch_track(enabled, capsule=False):
     if capsule:
         return "\ue0b6 \ue0b6\ue0b4" if enabled else "\ue0b6\ue0b4 \ue0b4"
@@ -418,7 +423,7 @@ def check_request_preferences(preview, terminal, words, output, args):
     terminal.wait(words["settings.editorCommand"] + " ⓘ")
     assert "$VISUAL" not in terminal.screen.text()
     preview.capture(terminal, output, "settings-editor", args)
-    terminal.key(b"\x1bOP")
+    hover_field_help(terminal, words["settings.editorCommand"])
     terminal.wait("$VISUAL")
     terminal.key(b"\x1b")
     terminal.wait_absent("$VISUAL")
@@ -454,7 +459,7 @@ def check_request_preferences(preview, terminal, words, output, args):
         prefix = words["settings.app." + first + ".hint"][:12]
         assert prefix not in terminal.screen.text()
         focus_input(field)
-        terminal.key(b"\x1bOP")
+        hover_field_help(terminal, field)
         terminal.wait(prefix)
         preview.capture(terminal, output, "settings-" + first + "-help", args)
         terminal.key(b"\x1b")
@@ -468,7 +473,7 @@ def check_request_preferences(preview, terminal, words, output, args):
         focus_input(field)
         terminal.key(b"\x15" + value.encode())
         focus_input(timeout)
-        terminal.key(b"\x1bOP")
+        hover_field_help(terminal, timeout)
         terminal.wait("1–")
         terminal.key(b"\x1b")
         terminal.wait_absent("1–")
@@ -1339,15 +1344,10 @@ def check_proxy_ports(preview, terminal, words, output, args, *, controller_port
     terminal.wait_absent(words["access.randomPort"])
     tip_text = words["access.mixed.tooltip"][:12]
     label_x, label_y = position(terminal, words["access.mixed"])
-    icon_x = terminal.screen.cells[label_y].index("ⓘ", label_x)
-    hover(terminal, icon_x, label_y)
+    hover_field_help(terminal, words["access.mixed"])
     terminal.wait(tip_text)
     preview.capture(terminal, output, "proxy-ports-tooltip", args)
     hover(terminal, label_x, label_y)
-    terminal.wait_absent(tip_text)
-    terminal.key(b"\x1bOP")  # F1 shows the focused field's explanation.
-    terminal.wait(tip_text)
-    terminal.key(b"\x1b")
     terminal.wait_absent(tip_text)
     terminal.wait(words["access.proxyTitle"])
     terminal.resize(200, 46)

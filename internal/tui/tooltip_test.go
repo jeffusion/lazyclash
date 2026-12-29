@@ -17,6 +17,17 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/widget"
 )
 
+func hoverFieldHelp(t *testing.T, m Model, field string) Model {
+	t.Helper()
+	icon := findTarget(t, m, layout.TooltipPrefix+field)
+	m, _ = update(m, tea.MouseMotionMsg{X: icon.X, Y: icon.Y})
+	m, _ = update(m, m.tooltip.generation)
+	if m.tooltip.open != icon.ID || m.tooltip.bounds.W == 0 || m.tooltip.keyboard {
+		t.Fatalf("missing hover help for %s", field)
+	}
+	return m
+}
+
 func TestTooltipLabelUsesRenderedCells(t *testing.T) {
 	tip := layout.Tooltip{Owner: "toggle", Text: "Help"}
 	for _, width := range []int{40, 8, 3} {
@@ -101,7 +112,7 @@ func TestTooltipHoverDelayAndKeyboardOwnership(t *testing.T) {
 	if tip.open != "" {
 		t.Fatal("leaving the icon kept a mouse tooltip open")
 	}
-	tip.key(special(tea.KeyF1), first.Owner, false)
+	tip.key(key("?"), first.Owner, false)
 	tip.motion(second.ID(), image.Pt(4, 0))
 	stale = tip.generation
 	tip.motion(first.ID(), image.Pt(0, 0))
@@ -115,7 +126,7 @@ func TestTooltipHoverDelayAndKeyboardOwnership(t *testing.T) {
 	if tip.keyboard || tip.open != second.ID() {
 		t.Fatal("dwelling on another icon did not switch to its explanation")
 	}
-	tip.key(special(tea.KeyF1), first.Owner, false)
+	tip.key(key("?"), first.Owner, false)
 	if !tip.keyboard || tip.open != first.ID() {
 		t.Fatal("keyboard did not take ownership of the focused control's tooltip")
 	}
@@ -165,7 +176,7 @@ func TestTooltipHoverTiming(t *testing.T) {
 		hover("")
 		tip.dismiss()
 		waitFor("a", 500*time.Millisecond)
-		tip.key(special(tea.KeyF1), "b", false)
+		tip.key(key("?"), "b", false)
 		waitFor("a", 500*time.Millisecond)
 	})
 }
@@ -215,7 +226,7 @@ func TestTooltipFocusCancelsStaleTimers(t *testing.T) {
 			t.Fatal("an earlier visit interfered with the current focus delay")
 		}
 	}
-	for _, k := range []tea.KeyPressMsg{key("?"), key("？"), special(tea.KeyF1)} {
+	for _, k := range []tea.KeyPressMsg{key("?"), key("？")} {
 		next, _ := update(m, k)
 		if next.tooltip.open != next.focus || !next.tooltip.keyboard {
 			t.Fatal("explicit help should open immediately")
@@ -264,9 +275,9 @@ func TestFocusedGroupTestTooltipDismissalAndActivation(t *testing.T) {
 	if m.focus != action || m.tooltip.open != "" {
 		t.Fatal("dismissing the group tooltip should keep focus on the action")
 	}
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	if m.tooltip.open != action {
-		t.Fatal("the focused action's tooltip did not reopen on F1")
+		t.Fatal("the focused action's tooltip did not reopen on ?")
 	}
 	m, _ = update(m, special(tea.KeyEnter))
 	defer m.proxies.StopTests()

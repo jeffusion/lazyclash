@@ -36,7 +36,7 @@ func TestProfileTitleTooltipAndSelection(t *testing.T) {
 				t.Fatalf("expected a distinctive title without automatic help, got %q", label)
 			}
 			if tc.pair && findTarget(t, m, profiles.DragPrefix+"0").TooltipTextRect() != at {
-				t.Fatal("dragging and F1 disagree on the title position")
+				t.Fatal("dragging and keyboard help disagree on the title position")
 			}
 			m, _ = update(m, tea.MouseMotionMsg{X: at.Min.X, Y: at.Min.Y + 1})
 			if m.tooltip.pointer.ID != "" {
@@ -56,9 +56,9 @@ func TestProfileTitleTooltipAndSelection(t *testing.T) {
 			if strings.ReplaceAll(shown, " ", "") != strings.ReplaceAll(name, " ", "") || !strings.Contains(rows[m.height-1], m.tr("navigation.profiles.click")) {
 				t.Fatalf("wrapped title %q, footer %q", shown, rows[m.height-1])
 			}
-			m, _ = update(m, special(tea.KeyEscape), special(tea.KeyF1))
+			m, _ = update(m, special(tea.KeyEscape), key("?"))
 			if m.focus != card.ID || !m.tooltip.keyboard || m.tooltip.bounds != bounds {
-				t.Fatal("F1 should show the same name on the focused card")
+				t.Fatal("? should show the same name on the focused card")
 			}
 			point := tea.Mouse{X: at.Min.X, Y: at.Min.Y, Button: tea.MouseLeft}
 			m, cmd := update(m, tea.MouseClickMsg(point))
@@ -85,7 +85,7 @@ func TestProfileTitleTooltipCannotApplyAnObscuredNeighbor(t *testing.T) {
 	b.snapshot.ProfileDetails[0].Name = strings.Repeat("大", 126)
 	m.adoptSnapshot(b.snapshot)
 	m, _ = update(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	card := findTarget(t, m, "profile.1")
 	at := tea.MouseMotionMsg{X: card.X + card.W/2, Y: card.Y + card.H - 1}
 	m, _ = update(m, at)
@@ -114,7 +114,7 @@ func TestProfileTitleAvoidsRedundantOrSensitiveTooltips(t *testing.T) {
 	}
 }
 
-func TestProfileTitleF1RevealsClippedName(t *testing.T) {
+func TestProfileTitleHelpRevealsClippedName(t *testing.T) {
 	m := profilesPreview(false)
 	t.Cleanup(m.cancel)
 	m.snapshot.ProfileDetails[1].Name = strings.Repeat("长名称", 8) + " (12)"
@@ -126,8 +126,8 @@ func TestProfileTitleF1RevealsClippedName(t *testing.T) {
 	if card.Tooltip.Text != "" || m.tooltip.offscreen.ID != card.ID {
 		t.Fatal("a clipped name should have only an offscreen keyboard hint")
 	}
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	if m.tooltip.open != card.ID || m.tooltip.bounds.H == 0 || m.scroll >= grid.Card(0).Y+1 || m.busy {
-		t.Fatal("F1 should bring the hidden title into view and show its full name")
+		t.Fatal("? should bring the hidden title into view and show its full name")
 	}
 }

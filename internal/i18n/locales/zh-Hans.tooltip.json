@@ -15,6 +15,5 @@
   "tooltip.cancelTask": "取消任务",
   "tooltip.latestLogs": "跳到最新",
   "tooltip.shortcut": "? 说明",
-  "tooltip.editShortcut": "F1 说明",
   "tooltip.dismiss": "Esc 关闭说明"
 }

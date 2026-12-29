@@ -272,7 +272,7 @@ func TestProxyAddressClipboardSelectsOnlyOnExplicitRequest(t *testing.T) {
 			if m.tooltip.open != copyButton.ID || m.tooltip.bounds.W == 0 || copyButton.W != 4 || !copyButton.Tooltip.OnFocus || copyButton.Tooltip.Text != m.tr("settings.copyProxyAddress") || reads != 0 {
 				t.Fatal("hover must explain that credentials will be copied before accessing them")
 			}
-			m, _ = update(m, special(tea.KeyEscape), special(tea.KeyF1))
+			m, _ = update(m, special(tea.KeyEscape), key("?"))
 			if m.tooltip.open != copyButton.ID || m.keyHints.generation != 0 || reads != 0 {
 				t.Fatal("focused copy control lost its contextual help")
 			}

@@ -260,9 +260,9 @@ func TestWebsiteEditorShowsHintsOnDemandAndErrorsBelowFields(t *testing.T) {
 		m.locale, m.width, m.height = i18n.New(lang), 80, 24
 		m.beginWebsiteEdit(prefs.Website{})
 		m.layout()
-		m, _ = update(m, special(tea.KeyF1))
-		if m.tooltip.bounds.W == 0 || m.focus != "websiteEditor.address" {
-			t.Fatal("no help for the site address")
+		m = hoverFieldHelp(t, m, "websiteEditor.address")
+		if m.focus != "websiteEditor.address" {
+			t.Fatal("hover changed the site address focus")
 		}
 		m, _ = update(m, special(tea.KeyEsc), special(tea.KeyEnter))
 		field := findTarget(t, m, "websiteEditor.address")

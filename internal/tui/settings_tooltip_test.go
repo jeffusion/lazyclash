@@ -70,7 +70,7 @@ func TestCoreSettingsTooltipsKeepYAMLKeysIntact(t *testing.T) {
 			m.theme, m.colorProfile, m.noColor = prefs.ThemeDark, colorprofile.TrueColor, false
 			m.revealContentFocus()
 			m.layout()
-			m, _ = update(m, special(tea.KeyF1))
+			m, _ = update(m, key("?"))
 			box := m.tooltip.bounds
 			if m.tooltip.open != layout.TooltipPrefix+tc.id || box.H < 2 {
 				t.Fatalf("%s/%s: missing help", lang, tc.id)
@@ -104,7 +104,7 @@ func TestSettingsTooltipKeepsConfigKeySecondaryInsideItsColumn(t *testing.T) {
 		m := settingsTooltipModel()
 		m.width, m.theme, m.colorProfile, m.noColor = tc.width, tc.mode, colorprofile.TrueColor, false
 		m.layout()
-		m, _ = update(m, special(tea.KeyF1))
+		m, _ = update(m, key("?"))
 		box := m.tooltip.bounds
 		g := dashboardGeometry(m.dashboardOptions())
 		if box.H < 2 || box.X < g.X+g.Width/2 || box.X+box.W > g.X+g.Width {
@@ -167,7 +167,11 @@ func TestTooltipKeyboardNavigationAndOverlays(t *testing.T) {
 	if m.focus != owner || m.busy {
 		t.Fatal("clicking the icon activated a control")
 	}
-	for _, open := range []tea.KeyPressMsg{key("?"), key("？"), special(tea.KeyF1)} {
+	m, _ = update(m, special(tea.KeyF1))
+	if m.tooltip.open != "" || m.focus != owner || m.keyHints.pending {
+		t.Fatal("F1 should leave the focused setting unchanged")
+	}
+	for _, open := range []tea.KeyPressMsg{key("?"), key("？")} {
 		m, _ = update(m, open)
 		if m.tooltip.bounds.W == 0 || m.keyHints.hidden || !strings.Contains(footer(), m.tr("tooltip.dismiss")) {
 			t.Fatal("keyboard should show the focused explanation")
@@ -187,7 +191,7 @@ func TestTooltipKeyboardNavigationAndOverlays(t *testing.T) {
 	if m.tooltip.open != "" || m.focus != owner {
 		t.Fatal("Escape should dismiss just the explanation")
 	}
-	m, _ = update(m, special(tea.KeyF1), special(tea.KeyTab))
+	m, _ = update(m, key("?"), special(tea.KeyTab))
 	if m.focus != "settings.tcpKeepAlive" || m.tooltip.open != "" || !strings.Contains(footer(), info) {
 		t.Fatal("Tab did not advance directly to the next control")
 	}
@@ -195,7 +199,7 @@ func TestTooltipKeyboardNavigationAndOverlays(t *testing.T) {
 	if m.tooltip.open != layout.TooltipPrefix+m.focus || m.keyHints.pending || m.keyHints.hidden {
 		t.Fatal("the question mark should show TCP Keep Alive help")
 	}
-	m, _ = update(m, shiftTab(), special(tea.KeyF1))
+	m, _ = update(m, shiftTab(), key("?"))
 	m, _ = update(m, tea.WindowSizeMsg{Width: 40, Height: 16})
 	if m.tooltip.bounds.W == 0 || m.focus != owner {
 		t.Fatal("resizing lost a visible keyboard tooltip")
@@ -226,9 +230,9 @@ func TestTooltipRevealsFocusedSettingAfterScrolling(t *testing.T) {
 	if m.tooltip.offscreen.Tooltip.Owner != m.focus {
 		t.Fatal("expected to have scrolled the focused control out of view")
 	}
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	if m.keyHints.generation != 0 || m.tooltip.bounds.W == 0 || m.tooltip.offscreen.ID != "" {
-		t.Fatal("F1 did not reveal the off-screen focused explanation")
+		t.Fatal("? did not reveal the off-screen focused explanation")
 	}
 }
 
@@ -257,7 +261,7 @@ func TestProxyAuthHelpKeepsTheRowClickable(t *testing.T) {
 	if m.network.Open || m.busy {
 		t.Fatal("the help icon opened the account editor")
 	}
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	if m.tooltip.open != icon.ID || !strings.Contains(ansi.Strip(m.screen), "authentication") {
 		t.Fatal("missing user verification YAML key")
 	}

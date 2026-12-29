@@ -441,7 +441,7 @@ func dashboardKeyHints(o dashboardOptions) (string, layout.Region) {
 		Busy: o.Busy, Dim: o.Dim, SidebarOpen: o.SidebarOpen, EditingInput: o.EditingInput, OverlayOwnsKeys: o.OverlayOwnsKeys,
 	}
 	if tips := o.tooltips; tips != nil {
-		footer.FocusedTip = tips.focused(o.Focus)
+		footer.HasTip = !o.EditingInput && tips.focused(o.Focus).ID != ""
 		if tips.open != "" {
 			active := tooltipAnchor(tips.anchors, tips.open)
 			footer.OpenTip = &active.Tooltip

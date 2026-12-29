@@ -1638,12 +1638,12 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
                         "missing short copy hint next to the icon")
     assert words["network.manualConfig.applyHelp"][:14] not in terminal.screen.text()
     preview.capture(terminal, output, "copy-hover-120x32", args)
-    terminal.key(b"\x1bOP")
+    terminal.key(b"?")
     terminal.wait(words["network.manualConfig.applyHelp"][:14])
     preview.capture(terminal, output, "copy-help-120x32", args)
     terminal.key(b"\x1b")
     terminal.wait_absent(words["network.manualConfig.applyHelp"][:14])
-    terminal.key(b"\t\x1bOP")
+    terminal.key(b"\t?")
     terminal.wait(help_text[:16])
     preview.capture(terminal, output, "default-help-120x32", args)
     terminal.key(b"\x1b")
@@ -1679,7 +1679,7 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     terminal.exit()
     calls = json.loads(report.read_text())
     assert calls["terminal_changes"] == calls["settings_reads"] == calls["settings_writes"] == 0, calls
-    print("PASS terminal settings, verified address, environment clipboard and F1 help", flush=True)
+    print("PASS terminal settings, verified address, environment clipboard and question mark help", flush=True)
 
 
 def exercise_manual_credentials(preview, terminal, output, words, profile, args):

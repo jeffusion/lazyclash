@@ -28,7 +28,7 @@ func (m *Model) handleKey(v tea.KeyPressMsg) (tea.Cmd, bool) {
 			return cmd, false
 		}
 	}
-	if key == "esc" || key == "?" || key == "？" || key == "f1" {
+	if key == "esc" || key == "?" || key == "？" {
 		_, _, editing := m.activeInputField()
 		if m.tooltip.key(v, m.tooltipFocus(), editing || m.network.Open && m.network.EditingText()) {
 			if m.tooltip.open != "" && m.tooltip.open == m.tooltip.offscreen.ID {

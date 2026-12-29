@@ -116,7 +116,7 @@ func TestTerminalDefaultExplanationOnlyOnDemand(t *testing.T) {
 		if strings.Contains(ansi.Strip(m.screen), help) || m.network.Focus != "terminal.default" {
 			t.Fatal("unexpected static switch help or focus")
 		}
-		m, _ = update(m, special(tea.KeyF1))
+		m, _ = update(m, key("?"))
 		if m.tooltip.open == "" || tooltipAnchor(m.tooltip.anchors, m.tooltip.open).Tooltip.Text != help {
 			t.Fatalf("%s: default tooltip unavailable", lang)
 		}
@@ -168,11 +168,11 @@ func TestTerminalCopyLabelAndHelp(t *testing.T) {
 			m, _ = update(m, tea.MouseMotionMsg{X: icon.X + icon.W/2, Y: icon.Y})
 			m, _ = update(m, m.tooltip.generation)
 			check("tooltip.copy")
-			m, _ = update(m, special(tea.KeyF1))
+			m, _ = update(m, key("?"))
 			check("network.manualConfig.applyHelp")
-			m, _ = update(m, special(tea.KeyF1))
+			m, _ = update(m, key("?"))
 			if m.tooltip.open != "" || !m.network.Open || m.network.Focus != icon.ID {
-				t.Fatal("F1 did not dismiss help and keep focus")
+				t.Fatal("? did not dismiss help and keep focus")
 			}
 			m, _ = update(m, shiftTab(), special(tea.KeyTab))
 			m = finishFocusTooltip(t, m)
@@ -194,7 +194,7 @@ func TestTerminalCopyFormatDoesNotChangeTheDetectedShellOrPreferences(t *testing
 	defer m.stopRuntime()
 	m.width, m.height = 120, 32
 	m.layout()
-	m, _ = update(m, special(tea.KeyF1))
+	m, _ = update(m, key("?"))
 	help := tooltipAnchor(m.tooltip.anchors, m.tooltip.open).Tooltip
 	if m.tooltip.open == "" || help.Text != m.tr("network.manualConfig.applyHelp") {
 		t.Fatal("copy help must explain where the address and bypass rules come from")

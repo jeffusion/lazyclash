@@ -23,7 +23,7 @@ type Footer struct {
 	Locale                                                i18n.Localizer
 	Hints                                                 shortcuts.Hints
 	Busy, Dim, SidebarOpen, EditingInput, OverlayOwnsKeys bool
-	FocusedTip                                            layout.Region
+	HasTip                                                bool
 	OpenTip                                               *layout.Tooltip
 }
 
@@ -34,11 +34,7 @@ func (o Footer) Render() (string, layout.Region) {
 	tail := o.Locale.T("dashboard.footer.hideHints")
 	minGap := 2
 	compact := o.Page != "" && width < 50 && !o.OverlayOwnsKeys
-	hasTip := o.FocusedTip.ID != ""
 	info := o.Locale.T("tooltip.shortcut")
-	if o.EditingInput {
-		info = o.Locale.T("tooltip.editShortcut")
-	}
 	click := o.Locale.T("navigation.profiles.click")
 	bindings := slices.Clone(o.Hints)
 	if o.Help != "" {
@@ -51,10 +47,10 @@ func (o Footer) Render() (string, layout.Region) {
 	var compactSuffix string
 	if o.OverlayOwnsKeys {
 		tail = o.Locale.T("dashboard.footer.hideHintsAfterClose")
-		if hasTip {
+		if o.HasTip {
 			tail = info
 		}
-		if len(bindings) > 0 && (!hasTip || o.EditingInput && !o.FocusedTip.TooltipOnly()) &&
+		if len(bindings) > 0 && !o.HasTip &&
 			ansi.StringWidth(bindings.String())+minGap+ansi.StringWidth(tail) > width {
 			// Keep the dialog's primary editing and exit keys on a short footer.
 			tail, minGap = "", 0
@@ -81,7 +77,7 @@ func (o Footer) Render() (string, layout.Region) {
 				break
 			}
 		}
-		if hasTip {
+		if o.HasTip {
 			primaryWidth = max(primaryWidth, ansi.StringWidth(info))
 		}
 		if primaryWidth+ansi.StringWidth(tail+quit)+minGap <= width {
@@ -115,7 +111,7 @@ func (o Footer) Render() (string, layout.Region) {
 		}
 		bindings.Group(dismiss)
 	}
-	if hasTip && !o.OverlayOwnsKeys && o.OpenTip == nil {
+	if o.HasTip && !o.OverlayOwnsKeys && o.OpenTip == nil {
 		bindings.Group(info)
 	}
 	bindings = slices.DeleteFunc(bindings, func(b bubbleskey.Binding) bool {
@@ -207,11 +203,6 @@ func (o Footer) Render() (string, layout.Region) {
 			tail = o.Locale.T("dashboard.footer.hideHints")
 		}
 	}
-	// Keep the way out discoverable when a field's F1 hint takes the
-	// last few cells that would otherwise hold the cancel action.
-	if o.OverlayOwnsKeys && o.EditingInput && hasTip && tail == info && slices.ContainsFunc(bindings, isBackHint) && !slices.ContainsFunc(selected, isBackHint) {
-		tail = layout.Crop("Esc  F1", width-leftWidth)
-	}
 	if width >= 3 && o.OverlayOwnsKeys && tail == "" && slices.ContainsFunc(bindings, isBackHint) && !strings.Contains(left, "Esc ") {
 		if left == "" {
 			left = "Esc"
@@ -278,7 +269,7 @@ func keyHintPriority(label string, narrowProxy bool) int {
 	switch label {
 	case "Enter", "o", shortcuts.ReturnRule.Help().Key:
 		return 0
-	case "/", "?", "F1":
+	case "/", "?":
 		return 1
 	case "↑↓", "↑↓←→", "←→", "→":
 		if narrowProxy {
@@ -313,7 +304,7 @@ func helpText(s, background string, dimmed bool) string {
 	// Keep key names brighter than explanations without changing cell geometry.
 	parts := strings.Split(s, " ")
 	keys := map[string]bool{
-		"Tab": true, "Enter": true, "Esc": true, "F1": true, "Ctrl+C": true,
+		"Tab": true, "Enter": true, "Esc": true, "Ctrl+C": true,
 		shortcuts.HideHints.Help().Key: true, shortcuts.InstallLanguage.Help().Key: true,
 		shortcuts.ToggleSky.Help().Key: true,
 		shortcuts.PetCat.Help().Key:    true,

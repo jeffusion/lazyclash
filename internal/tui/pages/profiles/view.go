@@ -308,7 +308,7 @@ func (m View) paintProfileCard(grid Grid, index, width, height int, reason []str
 		}
 	}
 	if draggable && labelWidth > 0 {
-		// F1 belongs to the card. Pointer events over the name go to its drag handle.
+		// Keyboard help belongs to the card. Pointer events over the name go to its drag handle.
 		titleHit := layout.Region{ID: dragID, X: x, Y: titleRow, W: labelWidth, H: 1, Tooltip: parent.Tooltip}
 		if titleHit.Tooltip.Text != "" {
 			titleHit.Tooltip.TextAnchor = image.Rect(0, 0, labelWidth, 1)

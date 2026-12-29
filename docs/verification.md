@@ -396,7 +396,7 @@ python3 scripts/core-toggle-e2e.py --binary "$PWD/bin/lazyclash" --mihomo "$MIHO
 
 运行 `python3 scripts/overview-pty.py --scenario terminal-start --profile truecolor`，在 120×32、80×24、40×16 检查启动确认、首次激活的三个选项以及取消后恢复「已关闭」且未写入剪贴板。这个场景使用内存后端。改用 `--scenario terminal-toggle` 可在 160×45、120×32 和 80×24 检查已加载集成时概览只更新开关，省略成功通知。
 
-用 `--scenario terminal-settings` 检查终端设置和新终端默认偏好的帮助。120×32 和 80×24 下，Shell、代理状态和代理地址之间各留一行空白。40×16 下三项紧凑排列，「代理环境变量」保留全称，宽度不足时格式选择框和复制图标一起在下一行靠右显示。悬停复制图标应只显示「复制」，此时按一次 F1 应展开详细说明。用键盘取消选择，再用鼠标切换到 Fish，核对识别到的 Shell 仍为 Bash。检查 OSC 52 只在主动复制时发送，命令不含绕过变量。
+用 `--scenario terminal-settings` 检查终端设置和新终端默认偏好的帮助。120×32 和 80×24 下，Shell、代理状态和代理地址之间各留一行空白。40×16 下三项紧凑排列，「代理环境变量」保留全称，宽度不足时格式选择框和复制图标一起在下一行靠右显示。悬停复制图标应只显示「复制」，此时按一次 `?` 应展开详细说明。用键盘取消选择，再用鼠标切换到 Fish，核对识别到的 Shell 仍为 Bash。检查 OSC 52 只在主动复制时发送，命令不含绕过变量。
 
 用 `--scenario temporary-bash --scenario manual-dash --scenario manual-nu --scenario manual-credentials` 检查临时 Bash 选项、手动配置入口和复制凭据时的账号选择与取消。内核重启或热加载后，完整快照核验前应禁用复制环境变量，手动关闭命令仍可用。真实内核用例 `--temporary-bash` 从 Dash 打开临时 Bash，验证启停、HTTP 和 SOCKS 访问、启用验证后的同步、退出后原环境和启动文件保持不变。
 
