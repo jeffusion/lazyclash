@@ -77,7 +77,7 @@ func (m *Manager) readPending(owner Identity) (pendingRecord, error) {
 	if pending.Owner != owner || pending.UpdatedAt.IsZero() || time.Since(pending.UpdatedAt) > pendingTTL || pending.UpdatedAt.After(time.Now().Add(time.Minute)) {
 		return pendingRecord{}, os.ErrNotExist
 	}
-	if pending.Revision > maxRequestRevision {
+	if !validRevision(pending.Revision) {
 		return pendingRecord{}, fmt.Errorf("invalid pending request revision")
 	}
 	return pending, nil
@@ -651,7 +651,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		}
 		path := filepath.Join(m.StateDir, "pending", entry.Name())
 		var p pendingRecord
-		if readJSON(path, &p) != nil || p.Revision > maxRequestRevision || p.Endpoint.Namespace != namespace ||
+		if readJSON(path, &p) != nil || !validRevision(p.Revision) || p.Endpoint.Namespace != namespace ||
 			path != m.pendingPath(p.Owner) || m.ownerState(p.Owner) != ownerLive {
 			continue
 		}

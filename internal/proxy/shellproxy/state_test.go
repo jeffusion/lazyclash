@@ -434,6 +434,9 @@ func TestInconsistentReceiptCannotClaimAnInheritedAddress(t *testing.T) {
 		"2 1 1 0 0 0 - 0\n", "2 1 1 7890 1 0 - 1\n", "2 1 0 7890 0 0 - 0\n",
 		"2 1 1 7890 0 0 - 0\n", "2 1 0 0 0 0 - 1\n",
 		"2 10000000000000000000 1 7890 0 0 - 1\n",
+		"2 1 1 7890 0 2 - 1\n", "2 1 1 7890 0 3 - 1\n",
+		"2 1 1 7890 0 0 - 1", "2 1 1 7890 0 0 -\n1\n",
+		"2 1 1 +7890 0 0 - 1\n", "2 1 1 7890 0 0 - 01\n",
 	} {
 		testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte(ack)))
 		s, err := m.Current()
@@ -695,6 +698,71 @@ func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	if _, err = m.readPending(owner); err != nil {
 		t.Fatal("failure consumed pending", err)
 	}
+}
+
+func TestInvalidPendingRevisionCannotBecomeAnActivation(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+	testutil.NoError(t, m.Set(true, ep))
+	p, err := m.readPending(owner)
+	testutil.NoError(t, err)
+	for _, revision := range []uint64{0, maxRequestRevision + 1} {
+		p.Revision = revision
+		testutil.NoError(t, jsonFile(m.pendingPath(owner), p))
+		if _, err := m.Attach(owner.Shell, owner.PID, ""); err == nil {
+			t.Fatal("attached a malformed activation")
+		}
+		testutil.NoError(t, m.PublishBypass("", "new.test"))
+		if _, err := m.readPending(owner); err == nil {
+			t.Fatal("publication authorized a malformed activation")
+		}
+	}
+}
+
+func TestUninstallRetryMustMatchSessionOwnerAndRevisionRange(t *testing.T) {
+	owner, other := testOwner(100), testOwner(200)
+	m := stateManager(t, owner)
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	id := a.SessionID
+	before, err := m.readRequest(id)
+	testutil.NoError(t, err)
+	for _, ticket := range []uninstallTicket{
+		{SessionID: id, Owner: other, Revision: 2},
+		{SessionID: id, Owner: owner, Revision: maxRequestRevision + 1},
+	} {
+		m.caller = func() (Identity, error) { return ticket.Owner, nil }
+		testutil.NoError(t, jsonFile(m.uninstallTicketPath(id), ticket))
+		if _, err := m.RequestUninstall(); err == nil {
+			t.Fatal("retried an invalid detach")
+		}
+		m.liveness = func(Identity) ownerState { return ownerGone }
+		if ready, err := m.uninstallReady(id); ready || err == nil {
+			t.Fatal("worker authorized cleanup from an invalid ticket")
+		}
+		if after, err := m.readRequest(id); err != nil || after != before {
+			t.Fatal("uninstall changed an unrelated request")
+		}
+	}
+}
+
+func TestUninstallCanFinishAfterSessionGC(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	id, err := m.RequestUninstall()
+	testutil.NoError(t, err)
+	m.liveness = func(Identity) ownerState { return ownerGone }
+	m.gcLocked()
+	if _, err := os.Stat(m.sessionDir(id)); !os.IsNotExist(err) {
+		t.Fatal("dead session still present")
+	}
+	testutil.NoError(t, m.FinishUninstall(t.Context(), id))
 }
 
 func TestUninstallWaitsForCurrentShellRestorationACK(t *testing.T) {

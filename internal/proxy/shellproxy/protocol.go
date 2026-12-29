@@ -29,6 +29,10 @@ func parseBit(value string) (bool, error) {
 // check the full range as text, without relying on shell integer precision.
 const maxRequestRevision uint64 = 9_999_999_999_999_999_999
 
+func validRevision(revision uint64) bool {
+	return revision > 0 && revision <= maxRequestRevision
+}
+
 func nextRevision(current uint64) uint64 {
 	if current == maxRequestRevision {
 		return 1
@@ -42,7 +46,7 @@ func parseRequest(data []byte) (Request, error) {
 		return Request{}, fmt.Errorf("invalid terminal proxy request")
 	}
 	revision, err := strconv.ParseUint(f[1], 10, 64)
-	if err != nil || revision == 0 || revision > maxRequestRevision {
+	if err != nil || !validRevision(revision) {
 		return Request{}, fmt.Errorf("invalid request revision")
 	}
 	port, err := strconv.Atoi(f[4])
@@ -91,7 +95,7 @@ func parseACK(data []byte) (Acknowledgment, error) {
 		return result, fmt.Errorf("invalid acknowledgment endpoint revision")
 	}
 	result.Revision, err = strconv.ParseUint(f[1], 10, 64)
-	if err != nil || result.Revision == 0 || result.Revision > maxRequestRevision {
+	if err != nil || !validRevision(result.Revision) {
 		return result, fmt.Errorf("invalid acknowledgment revision")
 	}
 	result.Enabled, err = parseBit(f[2])
@@ -107,15 +111,20 @@ func parseACK(data []byte) (Acknowledgment, error) {
 		return result, err
 	}
 	result.Error, err = strconv.Atoi(f[5])
-	if err != nil || result.Error < 0 || result.Error > 255 {
+	if err != nil || result.Error < 0 || result.Error > 2 || result.Error == 2 && result.AuthHash == "" {
 		return result, fmt.Errorf("invalid acknowledgment error")
+	}
+	// Only a complete, single receipt can establish management of a shell.
+	if string(data) != fmt.Sprintf("2 %d %d %d %d %d %s %d\n", result.Revision, bit(result.Enabled),
+		result.Port, bit(result.Detached), result.Error, f[6], result.EndpointRevision) {
+		return result, fmt.Errorf("invalid acknowledgment encoding")
 	}
 	// Enabled and Port describe actual ownership, including on failure.
 	// A failed off may retain the old port with no new endpoint revision.
 	if result.Enabled != (result.Port > 0) || result.AuthHash != "" && result.EndpointRevision == 0 {
 		return result, fmt.Errorf("inconsistent acknowledgment endpoint")
 	}
-	if result.Error == 0 && (result.Enabled != (result.EndpointRevision > 0) || result.Detached && result.Enabled) {
+	if result.Detached && result.EndpointRevision != 0 || result.Error == 0 && result.Enabled != (result.EndpointRevision > 0) {
 		return result, fmt.Errorf("inconsistent acknowledgment state")
 	}
 	return result, nil
