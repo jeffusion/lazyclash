@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/mihomo"
@@ -186,6 +187,10 @@ func (a *App) terminalEndpointLocked(ctx context.Context, startIfStopped bool) (
 		// Starting can publish a new generation. Verify its actual listener.
 		return a.terminalEndpointLocked(ctx, false)
 	}
+	return a.observedTerminalEndpointLocked(ctx, m, status)
+}
+
+func (a *App) observedTerminalEndpointLocked(ctx context.Context, m manifest, status service.Status) (shellproxy.Endpoint, error) {
 	port, err := a.liveLoopbackPort(ctx, m, status, false)
 	if err != nil {
 		return shellproxy.Endpoint{}, err
@@ -306,9 +311,37 @@ func (a *App) ResolveTerminalDefault(ctx context.Context, m *shellproxy.Manager)
 	if pending {
 		return errors.New("terminal proxy is waiting for installation recovery")
 	}
-	endpoint, err := a.terminalEndpointLocked(ctx, false)
+	// Avoid hashing a stopped core at every prompt. Check the owned process
+	// without querying login policy, before doing the full file verification.
+	status, err := a.terminalProcess(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.Active || serviceChanging(status) {
+		return errors.New("terminal proxy is waiting for the core")
+	}
+	filesCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	mf, _, err := a.readCurrent(filesCtx)
+	cancel()
+	if err != nil {
+		return err
+	}
+	// Do not spend the short listener probe deadline on file verification.
+	ctx, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer stop()
+	endpoint, err := a.observedTerminalEndpointLocked(ctx, mf, status)
 	if err != nil {
 		return err
 	}
 	return m.ResolveDefault(ctx, endpoint)
+}
+
+func (a *App) terminalProcess(ctx context.Context) (service.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if manager, ok := a.Service.(*service.Systemd); ok {
+		bin, config, data := a.paths()
+		return manager.InspectOwnedProcess(ctx, bin, config, data)
+	}
+	return a.verifiedProcess(ctx)
 }

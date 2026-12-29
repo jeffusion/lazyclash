@@ -181,6 +181,9 @@ func TestTerminalProxyStatusNextSteps(t *testing.T) {
 		check("unsupported", l.T("cli.terminal.manual"))
 		s.TerminalProxy.CanStartBash = true
 		check("unsupported", l.T("dashboard.network.temporary"), l.T("cli.terminal.temporary"))
+		s.TerminalProxy.External = true
+		check("unsupported", l.T("terminal.state.external"), l.T("cli.terminal.temporary"))
+		s.TerminalProxy.External = false
 		s.TerminalPortIssue = app.TerminalProbeFailed
 		check("unsupported", l.T("network.manualConfig.probeFailed"))
 		if status, hint := terminalStatus(l, s); strings.Contains(status, l.T("dashboard.network.temporary")) || hint == l.T("cli.terminal.temporary") {

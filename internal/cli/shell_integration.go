@@ -1,13 +1,11 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
-	"time"
 
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
@@ -109,8 +107,6 @@ func newShellCommand(home, name string) *cobra.Command {
 	}}
 	finish.Flags().StringVar(&finishSession, "session", "", "Session awaiting restoration")
 	ready := &cobra.Command{Use: "_ready", Hidden: true, Args: noArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		ctx, cancel := context.WithTimeout(cmd.Context(), 250*time.Millisecond)
-		defer cancel()
 		m, err := shellproxy.New()
 		if err != nil {
 			return err
@@ -119,7 +115,7 @@ func newShellCommand(home, name string) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return backend.ResolveTerminalDefault(ctx, m)
+		return backend.ResolveTerminalDefault(cmd.Context(), m)
 	}}
 	userinfo := &cobra.Command{Use: "_userinfo PORT FINGERPRINT", Hidden: true, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		port, err := strconv.Atoi(args[0])

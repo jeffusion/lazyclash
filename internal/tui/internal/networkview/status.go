@@ -89,6 +89,11 @@ func (o State) TerminalStatus() widget.StatusControl {
 	}
 	if t.ShowExternal() {
 		control.Message = o.statusText("dashboard.network.external", "terminal.state.external")
+		if s.TerminalCanOpenBash() {
+			control.HintKey = "dashboard.network.temporaryHelp"
+		} else if t.State == "unsupported" {
+			control.HintKey = "dashboard.network.manualHelp"
+		}
 		return control
 	}
 	switch t.State {

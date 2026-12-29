@@ -153,7 +153,7 @@ def check_temporary_bash(env, run, argv, port, instance, output):
 
     def enter(term, *, start):
         marker = term.start_tui(command)
-        x, y = term.wait_terminal_state("New session", "██░░")
+        x, y = term.wait_terminal_state("External", "██░░")
         os.write(term.fd, f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m'.encode())
         if start:
             term.wait("Start and enable")
@@ -171,7 +171,8 @@ def check_temporary_bash(env, run, argv, port, instance, output):
 
     with closing(Terminal("dash", dict(env, HTTPS_PROXY="original", NO_PROXY="office.test"), output)) as term:
         assert "Enable now" in term.command(command + " on", expected=1)
-        assert "New session" in term.command(command + " status")
+        status = term.command(command + " status")
+        assert "External proxy variables" in status and "Enable now" in status
         marker = enter(term, start=True)
         term.command(f'test -n "$BASH_VERSION" && test "$http_proxy" = http://127.0.0.1:{port}')
         check_authenticated_client(term, port)
@@ -364,8 +365,13 @@ def check_new_terminal_default(shell, env, command, run, argv, port, instance):
         authenticated.command('test "${HTTPS_PROXY+x}" != x')
         authenticated.toggle(command, 'Enable')
         check_authenticated_client(authenticated, port)
+        authenticated.command('export HTTP_PROXY=manual; unset https_proxy; export -n HTTPS_PROXY')
         change_password()
         authenticated.command(':')
+        authenticated.command('test "$HTTP_PROXY" = manual && test "${https_proxy+x}" != x && ! printenv HTTPS_PROXY >/dev/null')
+        check_authenticated_client(authenticated, port)
+        authenticated.command(command + ' on')
+        authenticated.command('test "$HTTP_PROXY" = "$http_proxy" && test "$https_proxy" = "$http_proxy" && printenv HTTPS_PROXY >/dev/null')
         check_authenticated_client(authenticated, port)
         print('PASS default and explicit authenticated HTTP/SOCKS, same-port password rotation and proxy cleanup')
     finally:
@@ -407,6 +413,8 @@ def check_new_terminal_default(shell, env, command, run, argv, port, instance):
         finally:
             disabled.close()
         waiting.command('export HTTP_PROXY=manual NO_PROXY=edited; unset all_proxy')
+        run(argv+['core', 'stop'])
+        waiting.command('test "$HTTP_PROXY" = manual && test -n "$http_proxy"')
         off(waiting, 'Vars changed')
         waiting.command('test -z "${HTTPS_PROXY+x}${HTTP_PROXY+x}${all_proxy+x}" && test "$NO_PROXY" = edited')
     finally:

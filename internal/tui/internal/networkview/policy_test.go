@@ -71,6 +71,11 @@ func TestTemporaryBashRequiresVerifiedListenerOrStoppedCore(t *testing.T) {
 		s.TerminalProxy.CanStartBash = true
 	}
 	v.Overview = true
+	s.TerminalProxy.External = true
+	check("dashboard.network.external", "dashboard.network.temporaryHelp", true, 17891)
+	s.TerminalProxy.CanStartBash = false
+	check("dashboard.network.external", "dashboard.network.manualHelp", false, 17891)
+	s.TerminalProxy.External, s.TerminalProxy.CanStartBash = false, true
 	v.StateUnavailable = true
 	check("dashboard.status.unknown", "", false, 17891)
 	v.StateUnavailable = false

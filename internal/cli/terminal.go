@@ -74,6 +74,9 @@ func terminalStatus(locale i18n.Localizer, s app.Snapshot) (string, string) {
 	}
 	label, hint := "", ""
 	if t.ShowExternal() {
+		if s.TerminalCanOpenBash() {
+			return tr("terminal.state.external"), tr("cli.terminal.temporary")
+		}
 		return tr("terminal.state.external"), settings
 	}
 	switch state {

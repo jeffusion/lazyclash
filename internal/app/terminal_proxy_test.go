@@ -251,6 +251,43 @@ func TestTerminalDefaultProbeYieldsToWriterAndLeavesRecoveryToManager(t *testing
 	}
 }
 
+func TestTerminalDefaultOnlyProbesAStableOwnedCore(t *testing.T) {
+	for _, state := range []string{"inactive", "reloading", "unowned", "active"} {
+		t.Run(state, func(t *testing.T) {
+			a, svc := installedApp(t)
+			if state == "unowned" {
+				svc.verifyErr = errors.New("unowned service")
+			}
+			a.Service = monitorService{Services: svc, inspect: func(ctx context.Context) (service.Status, error) {
+				if state == "unowned" {
+					t.Fatal("inspected a service after ownership verification failed")
+				}
+				if state == "active" {
+					// A slow service query must not consume the listener budget.
+					select {
+					case <-time.After(275 * time.Millisecond):
+					case <-ctx.Done():
+						return service.Status{}, ctx.Err()
+					}
+				}
+				return service.Status{State: state, Active: state != "inactive"}, nil
+			}}
+			serveConfigReadback(a, `{"mixed-port":18789,"mode":"rule","tun":{"enable":false}}`)
+			probed := errors.New("listener probed")
+			a.ProbeProxy = func(ctx context.Context, port int) error {
+				if _, bounded := ctx.Deadline(); !bounded || ctx.Err() != nil || port != 18789 {
+					t.Fatal("invalid listener probe", port, ctx.Err())
+				}
+				return probed
+			}
+			err := a.ResolveTerminalDefault(t.Context(), &shellproxy.Manager{})
+			if err == nil || errors.Is(err, probed) != (state == "active") || len(svc.actions) != 0 {
+				t.Fatalf("state %s, probe error %v, service actions %v", state, err, svc.actions)
+			}
+		})
+	}
+}
+
 func TestAuthenticatedTerminalUsesFirstAccountAndManualCopyUsesSelectedAccount(t *testing.T) {
 	a, svc := installedApp(t)
 	seedDeployedAccess(t, a, []string{"first:secret", "name@:p'@ss"}, mihomo.AccessRules{LANAllowedIPs: mihomo.DefaultLANAllowedIPs})
