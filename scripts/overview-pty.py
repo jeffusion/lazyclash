@@ -1679,14 +1679,15 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     copy = next(point for point in text_points(terminal, "⧉") if point[1] == row)
     command = clipboard_command(terminal, words, copy)
     assert command.splitlines() == [b"set -gx " + name + b" " + url for name, url in addresses]
-    terminal.wait_absent(words["notification.copyRequested"])
-    terminal.click_text("Fish")
-    terminal.wait("PowerShell")
-    terminal.click_text("PowerShell")
-    terminal.wait_absent("Bash / Zsh / Dash")
-    terminal.settle()
-    command = clipboard_command(terminal, words)
-    assert command.splitlines() == [b"$env:" + name + b" = " + url for name, url in addresses]
+    for current, target, prefix in (("Fish", "Nushell", b"$env."), ("Nushell", "PowerShell", b"$env:")):
+        terminal.wait_absent(words["notification.copyRequested"])
+        terminal.click_text(current)
+        terminal.wait(target)
+        terminal.click_text(target)
+        terminal.wait_absent("Bash / Zsh / Dash")
+        terminal.settle()
+        command = clipboard_command(terminal, words)
+        assert command.splitlines() == [prefix + name + b" = " + url for name, url in addresses]
     terminal.key(b"\x1b")
     terminal.exit()
     calls = json.loads(report.read_text())

@@ -80,7 +80,7 @@ func TestEnvironmentCommandPlainFormats(t *testing.T) {
 		"zsh":        {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
 		"dash":       {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
 		"fish":       {"set -gx http_proxy ", `set -gx ALL_PROXY "socks5h://127.0.0.1:7891"`, 6},
-		"nu":         {"load-env {", `ALL_PROXY: "socks5h://127.0.0.1:7891"`, 8},
+		"nu":         {"$env.http_proxy = ", `$env.ALL_PROXY = "socks5h://127.0.0.1:7891"`, 6},
 		"powershell": {"$env:http_proxy = ", `$env:ALL_PROXY = "socks5h://127.0.0.1:7891"`, 6},
 		"cmd":        {`set "HTTP_PROXY=`, `set "ALL_PROXY=socks5h://127.0.0.1:7891"`, 3},
 	} {
