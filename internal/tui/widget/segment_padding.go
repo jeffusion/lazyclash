@@ -7,6 +7,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/theme"
 )
 
@@ -15,6 +16,7 @@ import (
 type segmentRail struct {
 	x, y, width int
 	surface     string
+	graphics    bool
 	segments    []segmentFill
 }
 
@@ -76,6 +78,12 @@ func (r segmentRail) hasRoom(rows []string, rails []segmentRail) bool {
 
 func (r segmentRail) resolve(rows []string, p *Painted) {
 	padded := r.hasRoom(rows, p.rails)
+	if !r.graphics {
+		if padded {
+			r.insetText(rows)
+		}
+		return
+	}
 	for i, seg := range r.segments {
 		f := capsuleFace(seg.fill, seg.left, seg.right)
 		f.X, f.Y, f.Width = r.x+i*r.width, r.y, r.width
@@ -85,5 +93,39 @@ func (r segmentRail) resolve(rows []string, p *Painted) {
 			continue
 		}
 		p.Faces = append(p.Faces, f)
+	}
+}
+
+// The smallest horizontal blocks leave a fine rim. The two semicircles
+// nest in the existing padding, keeping the text and focus centered.
+func (r segmentRail) insetText(rows []string) {
+	// Ambiguous-width block glyphs must not run into a neighboring control.
+	if ansi.StringWidth("▁") != 1 || ansi.StringWidth("▔") != 1 {
+		return
+	}
+	rail := r.segments[0].rail
+	put := func(x, y int, text string) {
+		layout.PutRows(rows, x, y, text, ansi.StringWidth(rows[y]))
+	}
+	rim := func(glyph string) string {
+		return theme.Render(strings.Repeat(glyph, r.width*len(r.segments)-2), rail, r.surface, false)
+	}
+	put(r.x+1, r.y-1, rim("▁"))
+	put(r.x+1, r.y+1, rim("▔"))
+	for i, seg := range r.segments {
+		if seg.fill == rail {
+			continue
+		}
+		left := theme.Render(" ", theme.Foreground, rail, false)
+		right := left
+		if i == 0 {
+			left = capsuleLeft(rail, r.surface)
+		}
+		if i == len(r.segments)-1 {
+			right = capsuleRight(rail, r.surface)
+		}
+		x := r.x + i*r.width
+		put(x, r.y, left+capsuleLeft(seg.fill, rail))
+		put(x+r.width-2, r.y, capsuleRight(seg.fill, rail)+right)
 	}
 }

@@ -173,6 +173,17 @@ def assert_direct_empty(terminal, words):
         if columns < 50 and all(words["dashboard.mode." + mode] in value for mode in ("rule", "global", "direct")):
             top = y + 1  # Narrow modes remain outside the centered message area.
             continue
+        if columns < 50 and y == top and "▔" in value:
+            # A single line of modes can draw a rim in the spare cells.
+            # Check both edges without changing the message's centering area.
+            faces = proxy_mode_faces(terminal, words)
+            assert all(fy == y - 1 for _, fy, _ in faces), "detached mode rim"
+            start = faces[0][0] + 1
+            end = faces[-1][0] + faces[-1][2] - 1
+            for edge, glyph in ((y - 2, "▁"), (y, "▔")):
+                expected = " " * (start - left) + glyph * (end - start) + " " * (right - end)
+                assert "".join(terminal.screen.cells[edge][left:right]) == expected, "unexpected mode rim"
+            continue
         content.append(value)
         for x in range(left, right):
             cell = row[x]

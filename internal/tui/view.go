@@ -137,9 +137,15 @@ func (m *Model) renderFrame(repairFocus bool) {
 		defer func() { m.connections.Frame = nil }()
 	}
 	// Focus repair can cache a complete overview for this draw.
-	m.decorations = nil
-	if !m.lowColor() && m.capabilities.CanRenderImages() {
-		m.decorations = &widget.Decorations{SquareSwitches: m.pixelSwitches, ReducedMotion: m.capabilities.ReducedMotion()}
+	// Text and graphics share one set of layout marks. Only image-capable
+	// terminals receive the image decorations used by the other controls.
+	m.marks, m.decorations = nil, nil
+	images := m.capabilities.CanRenderImages()
+	if !m.lowColor() && (m.capabilities.CapsuleGlyphs() || images) {
+		m.marks = &widget.Decorations{SquareSwitches: m.pixelSwitches, ReducedMotion: m.capabilities.ReducedMotion()}
+	}
+	if m.marks != nil && images {
+		m.decorations = m.marks
 		if m.icons() == widget.GraphicIcons {
 			if m.busy {
 				m.decorations.BusyFrame = m.spinner.View()
@@ -203,14 +209,14 @@ func (m *Model) renderFrame(repairFocus bool) {
 			art := m.about.View()
 			base, behind.images = art.Content, art.Images
 		} else {
-			base, behind.controls = m.decorations.Resolve(base)
+			base, behind.controls = m.marks.Resolve(base)
 		}
 		behind.screen, behind.targets, behind.shade = base, hits, shade
 		if m.decorations != nil && m.contentLayer() == layerMirrorGuide && m.downloads.Open {
 			// Compose the editor and page before applying one common veil.
 			base, _ = m.renderWizard(base)
 			parent := &dialogBackdrop{bounds: m.dialogBounds}
-			base, parent.controls = m.decorations.Resolve(base)
+			base, parent.controls = m.marks.Resolve(base)
 			parent.screen, behind.parent = base, parent
 			m.dialogBounds = layout.Region{}
 		}
@@ -298,8 +304,8 @@ func (m *Model) renderFrame(repairFocus bool) {
 	}
 	underTooltip := m.screen
 	m.paintTooltip(&o, g, cache)
-	m.screen, m.painted = m.decorations.Resolve(m.screen)
-	m.decorations = nil
+	m.screen, m.painted = m.marks.Resolve(m.screen)
+	m.marks, m.decorations = nil, nil
 	cards := cache.overview.Cards
 	var chart layout.Region
 	switch {
@@ -357,6 +363,7 @@ func (m *Model) renderOverlay(base string, o *dashboardOptions) {
 	case layerMirrorGuide:
 		if m.downloads.Open && m.decorations == nil {
 			base, _ = m.renderWizard(base)
+			base, _ = m.marks.Resolve(base)
 			base = theme.ShadeBackdrop(base, m.colorProfile, o.EffectiveTheme == prefs.ThemeLight)
 		}
 		m.screen, m.targets = m.renderMirrorGuide(base)

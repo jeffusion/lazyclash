@@ -9,74 +9,106 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nelvko/lazyclash/internal/tui/theme"
 )
 
-func paddingSegments(d *Decorations) Segmented {
-	return Segmented{
-		Shape: Shape{Capsule: true, Decorations: d}, Surface: theme.Panel,
+func paddingSegments(d *Decorations, graphics bool) Segmented {
+	s := Segmented{
+		Shape: Shape{Capsule: true}, Surface: theme.Panel,
 		Items:    []Segment{{ID: "a", Label: "规则"}, {ID: "b", Label: "全局"}, {ID: "c", Label: "直连"}},
 		Selected: "b", Hovered: "c", Focused: "a",
 	}
+	if graphics {
+		s.Shape.Decorations = d
+	} else {
+		s.Shape.SegmentPadding = d
+	}
+	return s
 }
 
-func TestTextSegmentsKeepOriginalSingleLine(t *testing.T) {
-	s := paddingSegments(nil)
-	s.Size, s.Selected, s.Hovered = SegmentedComfortable, "a", ""
-	for _, caps := range []bool{true, false} {
-		s.Shape.Capsule = caps
-		view := s.Layout(80)
-		if len(view.Lines) != 1 || len(view.Targets) != 3 || ansi.StringWidth(view.Lines[0]) != 24 {
-			t.Fatalf("unexpected text rail: %+v", view)
+func TestSegmentPaddingTextUsesSpareCells(t *testing.T) {
+	d := new(Decorations)
+	s := paddingSegments(d, false)
+	s.Items[0].Count = "19"
+	s.Selected, s.Focused = "a", "a"
+	block, counted := s.LayoutWithCount(42)
+	s.Shape.SegmentPadding = nil
+	compact := s.Layout(42)
+	if !counted || len(block.Lines) != 1 || !slices.Equal(block.Targets, compact.Targets) {
+		t.Fatal("padding changed count, height or hit regions")
+	}
+	w := ansi.StringWidth(block.Lines[0])
+	blank := theme.Render("前 "+strings.Repeat(" ", w)+" 后", theme.Foreground, s.Surface, false)
+	face := "前 " + block.Lines[0] + " 后"
+	clean, painted := d.Resolve(blank + "\n" + face + "\n" + blank)
+	if strings.ContainsAny(clean, "▄▀") || strings.Contains(clean, drawMark) || len(painted.Faces) != 0 {
+		t.Fatal("text padding leaked a half block, layout mark or image")
+	}
+	lines := strings.Split(ansi.Strip(clean), "\n")
+	for _, line := range lines {
+		if ansi.StringWidth(line) != w+6 || !strings.HasPrefix(line, "前 ") || !strings.HasSuffix(line, " 后") {
+			t.Fatalf("overwrote adjacent cells: %q", line)
 		}
-		for i, hit := range view.Targets {
-			if hit.W != 8 || hit.X != i*8 || hit.Y != 0 || hit.H != 1 {
-				t.Fatalf("unexpected text hit: %+v", hit)
+	}
+	if !strings.Contains(lines[1], "\ue0b6\ue0b6规则 19\ue0b4 ") || !strings.HasSuffix(lines[1], "\ue0b4\ue0b4 后") {
+		t.Fatalf("expected centered selection and hover inside the outer rail: %q", lines[1])
+	}
+	cells := uv.NewScreenBuffer(w+6, 3)
+	uv.NewStyledString(clean).Draw(cells, cells.Bounds())
+	track := rgba64(lipgloss.Color(theme.Raised))
+	for y, glyph := range map[int]string{0: "▁", 2: "▔"} {
+		for x := 4; x < 3+w-1; x++ {
+			c := cells.CellAt(x, y)
+			if c.Content != glyph || rgba64(c.Style.Fg) != track || rgba64(c.Style.Bg) != rgba64(lipgloss.Color(s.Surface)) {
+				t.Fatalf("broken track at (%d,%d): %+v", x, y, c)
 			}
 		}
-		if strings.Contains(view.Lines[0], drawMark) {
-			t.Fatal("text rail should not request decorations")
-		}
-		if caps && ansi.Strip(view.Lines[0]) != "\ue0b6 规则 \ue0b4  全局    直连 \ue0b4" {
-			t.Fatalf("unexpected one-line capsule: %q", ansi.Strip(view.Lines[0]))
+	}
+	for _, x := range []int{4, 3 + block.Targets[0].W - 2} {
+		c := cells.CellAt(x, 1)
+		if rgba64(c.Style.Bg) != track || rgba64(c.Style.Fg) != rgba64(lipgloss.Color(theme.PrimaryButtonBackground)) {
+			t.Fatalf("selected cap at x=%d does not sit on the track: %+v", x, c)
 		}
 	}
 }
 
 func TestSegmentPaddingRequiresTwoFreeMargins(t *testing.T) {
-	d := new(Decorations)
-	s := paddingSegments(d)
-	face := s.Layout(24).Lines[0]
-	space := func(color string) string {
-		return theme.Render(strings.Repeat(" ", 24), theme.Foreground, color, false)
-	}
-	gap := space(s.Surface)
-	compact := s
-	compact.Size = SegmentedCompact
-	for name, screen := range map[string]string{
-		"compact":           gap + "\n" + compact.Layout(24).Lines[0] + "\n" + gap,
-		"narrow":            gap + "\n" + s.Layout(18).Lines[0] + "\n" + gap,
-		"top clipped":       face + "\n" + gap,
-		"bottom clipped":    gap + "\n" + face,
-		"label clipped":     gap + "\n" + ansi.Truncate(face, 19, "") + "\n" + gap,
-		"occupied":          gap + "\n" + face + "\n" + strings.Repeat(" ", 23) + "x",
-		"different surface": space(theme.Background) + "\n" + face + "\n" + gap,
-		"wrapped":           gap + "\n" + strings.Join(s.Layout(14).Lines, "\n") + "\n" + gap,
-		"shared gap":        strings.Join([]string{gap, face, gap, face, gap}, "\n"),
-	} {
-		clean, painted := d.Resolve(screen)
-		if ansi.Strip(clean) != ansi.Strip(screen) || strings.Contains(clean, drawMark) ||
-			slices.ContainsFunc(painted.Faces, func(f ButtonFace) bool { return f.Padding != nil }) {
-			t.Errorf("%s: failed to keep the compact rail", name)
+	for _, graphics := range []bool{false, true} {
+		d := new(Decorations)
+		s := paddingSegments(d, graphics)
+		face := s.Layout(24).Lines[0]
+		space := func(color string) string {
+			return theme.Render(strings.Repeat(" ", 24), theme.Foreground, color, false)
+		}
+		gap := space(s.Surface)
+		compact := s
+		compact.Size = SegmentedCompact
+		for name, screen := range map[string]string{
+			"compact":           gap + "\n" + compact.Layout(24).Lines[0] + "\n" + gap,
+			"narrow":            gap + "\n" + s.Layout(18).Lines[0] + "\n" + gap,
+			"top clipped":       face + "\n" + gap,
+			"bottom clipped":    gap + "\n" + face,
+			"label clipped":     gap + "\n" + ansi.Truncate(face, 19, "") + "\n" + gap,
+			"occupied":          gap + "\n" + face + "\n" + strings.Repeat(" ", 23) + "x",
+			"different surface": space(theme.Background) + "\n" + face + "\n" + gap,
+			"wrapped":           gap + "\n" + strings.Join(s.Layout(14).Lines, "\n") + "\n" + gap,
+			"shared gap":        strings.Join([]string{gap, face, gap, face, gap}, "\n"),
+		} {
+			clean, painted := d.Resolve(screen)
+			if ansi.Strip(clean) != ansi.Strip(screen) || strings.Contains(clean, drawMark) ||
+				slices.ContainsFunc(painted.Faces, func(f ButtonFace) bool { return f.Padding != nil }) {
+				t.Errorf("graphics=%v: %s: failed to keep the compact rail", graphics, name)
+			}
 		}
 	}
 }
 
 func TestSegmentPaddingImagesUseConcentricCapsules(t *testing.T) {
 	d := new(Decorations)
-	s := paddingSegments(d)
+	s := paddingSegments(d, true)
 	s.Size, s.Selected = SegmentedComfortable, "a"
 	gap := theme.Render(strings.Repeat(" ", 36), theme.Foreground, s.Surface, false)
 	_, painted := d.Resolve(gap + "\n" + s.Layout(36).Lines[0] + "\n" + gap)

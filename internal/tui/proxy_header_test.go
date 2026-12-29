@@ -131,9 +131,9 @@ func TestProxiesIdleSearchLeavesDirectoryAndMembersUnobstructed(t *testing.T) {
 func TestProxyProvidersHeaderKeepsModeOrderAcrossSizes(t *testing.T) {
 	for _, lang := range []string{i18n.English, i18n.Chinese} {
 		for _, size := range []struct{ width, height, en, zh int }{
-			{20, 7, 8, 8}, {40, 16, 10, 8}, // Dedicated, possibly wrapped row.
-			{50, 18, 8, 6}, {60, 20, 8, 6}, {80, 24, 8, 8}, // Shared header.
-			{100, 20, 10, 8}, {120, 32, 10, 8}, {216, 55, 10, 8},
+			{20, 7, 8, 8}, {40, 16, 12, 12}, // Dedicated, possibly wrapped row.
+			{50, 18, 8, 6}, {60, 20, 8, 6}, {80, 24, 8, 10}, // Shared header.
+			{100, 20, 10, 12}, {120, 32, 12, 12}, {216, 55, 12, 12},
 		} {
 			t.Run(fmt.Sprintf("%s/%dx%d", lang, size.width, size.height), func(t *testing.T) {
 				m := headerModel("proxies", size.width, size.height)

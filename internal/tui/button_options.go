@@ -3,11 +3,11 @@ package tui
 import "github.com/nelvko/lazyclash/internal/tui/widget"
 
 func (m *Model) controlShape() widget.Shape {
-	return widget.Shape{Capsule: m.capabilities.CapsuleGlyphs() && !m.lowColor(), Decorations: m.decorations}
+	return widget.Shape{Capsule: m.capabilities.CapsuleGlyphs() && !m.lowColor(), Decorations: m.decorations, SegmentPadding: m.marks}
 }
 
 func (o dashboardOptions) controlShape() widget.Shape {
-	return widget.Shape{Capsule: o.CapsuleSwitches && !o.PlainButtons, Decorations: o.decorations}
+	return widget.Shape{Capsule: o.CapsuleSwitches && !o.PlainButtons, Decorations: o.decorations, SegmentPadding: o.marks}
 }
 
 func (o dashboardOptions) secondaryButton(id, surface string) widget.ButtonOptions {

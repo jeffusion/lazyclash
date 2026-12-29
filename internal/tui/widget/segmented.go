@@ -23,7 +23,7 @@ type SegmentedSize uint8
 const (
 	SegmentedAuto        SegmentedSize = iota // Pad when the whole group fits on one row.
 	SegmentedCompact                          // Keep only the cells for the two ends.
-	SegmentedComfortable                      // Allow extra room for graphics without changing row breaks.
+	SegmentedComfortable                      // Prefer a wide rail while preserving row breaks.
 )
 
 // Room for the label and both pairs of rounded ends, even for short labels.
@@ -83,13 +83,12 @@ func (s Segmented) dimensions(width int) (segmentWidth, perRow int) {
 		contentWidth = max(contentWidth, w)
 	}
 	segmentWidth = min(width, contentWidth+2) // focus gutter and trailing padding
-	// Keep the original one-cell side padding on text terminals. Only a
-	// graphical rail can use the extra width to round the taller ends.
+	// Glyph and color detection can change the end cells without moving siblings.
 	if s.Size != SegmentedCompact {
 		n, preferred := len(s.Items), segmentWidth+2
 		if s.Size == SegmentedComfortable {
 			n = min(n, width/segmentWidth)
-			if n == len(s.Items) && s.Shape.Decorations != nil && !s.Plain {
+			if n == len(s.Items) {
 				preferred = max(preferred, comfortableSegmentWidth)
 			}
 		}
@@ -124,10 +123,10 @@ func (s Segmented) LayoutWithCount(width int) (layout.Block, bool) {
 	if perRow == 0 {
 		return b, false
 	}
-	marks := s.Shape.Decorations
+	marks := cmp.Or(s.Shape.Decorations, s.Shape.SegmentPadding)
 	var rail *segmentRail
 	if marks != nil && s.rounded(w) && s.Size != SegmentedCompact && perRow >= len(s.Items) {
-		rail = &segmentRail{width: w, surface: cmp.Or(s.Surface, theme.Background)}
+		rail = &segmentRail{width: w, surface: cmp.Or(s.Surface, theme.Background), graphics: s.Shape.Decorations != nil}
 	}
 	for start := 0; start < len(s.Items); start += perRow {
 		var row strings.Builder

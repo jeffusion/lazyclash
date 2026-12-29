@@ -121,11 +121,7 @@ func TestRoutingModeSelectionUsesTheSameObservationOnBothPages(t *testing.T) {
 				overview := overviewFrame(m.navigationOptions()).Card("overview.card.dashboard.control.routingMode", 80)
 				proxy := m.proxyFrame().ModeControl().Layout(80)
 				label := m.tr("dashboard.mode." + tc.selected)
-				width := 8
-				if language == i18n.English {
-					width = 10
-				}
-				want := "*" + strings.Repeat(" ", (width-ansi.StringWidth(label))/2-1) + label
+				want := "*" + strings.Repeat(" ", (12-ansi.StringWidth(label))/2-1) + label
 				for _, block := range []layout.Block{overview, proxy} {
 					if !strings.Contains(ansi.Strip(strings.Join(block.Lines, "\n")), want) {
 						t.Fatalf("missing selected mode %q in %v", want, block.Lines)
@@ -166,7 +162,11 @@ func TestProxySegmentsReserveTitleAndKeepActionGap(t *testing.T) {
 		if width == 80 && !strings.Contains(row, "lazyClash ▎ 代理") {
 			t.Fatalf("extra padding displaced the compact page title: %q", row)
 		}
-		if first.W != 8 || first.W != last.W || last.Y != action.Y || action.X-last.X-last.W != 4 {
+		wantWidth := 12
+		if width == 80 {
+			wantWidth = 10
+		}
+		if first.W != wantWidth || first.W != last.W || last.Y != action.Y || action.X-last.X-last.W != 4 {
 			t.Fatalf("unexpected proxy header at %d: %q", width, row)
 		}
 	}
@@ -180,8 +180,8 @@ func TestOverviewSegmentsHoverAndFocusStayIndependent(t *testing.T) {
 	m.width, m.height, m.page, m.focus = 120, 32, "overview", "mode.direct"
 	m.layout()
 	selected, other := findTarget(t, m, "mode.rule"), findTarget(t, m, "mode.global")
-	if selected.W != 8 || other.X != selected.X+8 {
-		t.Fatal("text overview should use the 24-cell rail")
+	if selected.W != 12 || other.X != selected.X+12 {
+		t.Fatal("overview should use the 36-cell rail")
 	}
 	m, _ = update(m, tea.MouseMotionMsg{X: other.X + 1, Y: other.Y})
 	cells := themeViewCells(m)
@@ -198,19 +198,22 @@ func TestSegmentedRailFollowsTerminalCapabilities(t *testing.T) {
 	m.locale = i18n.New(i18n.Chinese)
 	m.width, m.height = 120, 32
 	m.capabilities = textCapabilities(true)
-	check := func(width int, padded bool) {
+	m.layout()
+	hit := findTarget(t, m, "mode.rule")
+	if hit.W != 12 || hit.H != 1 {
+		t.Fatalf("unexpected mode target %+v", hit)
+	}
+	check := func(graphic, text bool) {
 		t.Helper()
-		m.layout()
 		checkGraphicGeometry(t, &m)
-		hit := findTarget(t, m, "mode.rule")
-		if m.decorations != nil || hit.W != width || hit.H != 1 {
-			t.Fatalf("unexpected mode target %+v", hit)
+		if m.marks != nil || m.decorations != nil || findTarget(t, m, hit.ID) != hit {
+			t.Fatal("terminal capability changes leaked layout state or changed the hit region")
 		}
 		lines := strings.Split(m.screen, "\n")
 		for _, y := range []int{hit.Y - 1, hit.Y + 1} {
-			row := ansi.Strip(ansi.Cut(lines[y], hit.X, hit.X+3*hit.W))
-			if strings.ContainsAny(row, "▁▔▂▃▅▆▇") {
-				t.Fatalf("text margin leaked at row %d: %q", y, row)
+			row := ansi.Strip(ansi.Cut(lines[y], hit.X, hit.X+hit.W))
+			if strings.ContainsAny(row, "▁▔") != text {
+				t.Fatalf("wrong text decoration at row %d: %q", y, row)
 			}
 			found := false
 			for _, img := range m.View().Images {
@@ -221,27 +224,29 @@ func TestSegmentedRailFollowsTerminalCapabilities(t *testing.T) {
 					t.Fatalf("label covered by %T", img.Image)
 				}
 			}
-			if found != padded {
-				t.Fatalf("image at margin row %d: got %v, want %v", y, found, padded)
+			if found != graphic {
+				t.Fatalf("image at margin row %d: got %v, want %v", y, found, graphic)
 			}
 		}
 	}
-	check(8, false)
-	// An overlay protocol alone cannot draw the full control safely.
-	m.capabilities.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolITerm2, CellWidth: 10, CellHeight: 24})
-	check(8, false)
+	check(false, true)
 	m.capabilities.Update(tea.ModeReportMsg{Mode: ansi.ModeSynchronizedOutput, Value: ansi.ModeReset})
 	for _, protocol := range []tea.ImageProtocol{tea.ImageProtocolITerm2, tea.ImageProtocolSixel, tea.ImageProtocolKitty} {
 		m.capabilities.Update(tea.ImageSupportMsg{Protocol: protocol, CellWidth: 10, CellHeight: 24})
-		check(12, true)
+		m.layout()
+		check(true, false)
 	}
-	m.width, m.height = 80, 24
-	check(12, false) // The route occupies the row below the selection.
-	m.width, m.height = 120, 32
 	m.capabilities.Update(tea.ImageSupportMsg{})
-	check(8, false)
+	m.layout()
+	check(false, true)
 	m.noColor = true
-	check(8, false)
+	m.layout()
+	check(false, false)
+	m.noColor = false
+	m.width, m.height = 80, 24
+	m.layout()
+	hit = findTarget(t, m, "mode.rule")
+	check(false, false)
 }
 
 func TestConnectionSegmentsPreserveFieldAndSortSpace(t *testing.T) {

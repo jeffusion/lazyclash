@@ -25,6 +25,7 @@ import (
 )
 
 type dashboardOptions struct {
+	marks                *widget.Decorations
 	decorations          *widget.Decorations
 	coreNumber           *settings.NumberEditor
 	settingsTab          settings.Tab

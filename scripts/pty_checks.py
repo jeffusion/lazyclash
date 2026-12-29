@@ -79,6 +79,18 @@ def check_segmented_selection(terminal, titles, selected, profile, counts=None, 
         background = styles[x][1]
         right = left + face_width - 1
         cells = terminal.screen.cells[y]
+        if 0 < y < len(terminal.screen.cells) - 1 and terminal.screen.cells[y - 1][x] == "▁":
+            first, last = left == positions[0][0], left == positions[-1][0]
+            track = terminal.screen.styles[y - 1][x][0]
+            for row, glyph in ((y - 1, "▁"), (y + 1, "▔")):
+                for col in range(left + int(first), right + 1 - int(last)):
+                    assert terminal.screen.cells[row][col] == glyph, "incomplete track rim"
+                    assert terminal.screen.styles[row][col][0] == track, "uneven track color"
+            for col, outer in ((left, first), (right, last)):
+                assert styles[col][0 if outer else 1] == track, "inner capsule touches the parent"
+            if segment == selected or cells[left + 1] == "\ue0b6":
+                left, right = left + 1, right - 1
+                assert styles[left][1] == styles[right][1] == track, "inner caps must sit on the track"
         if segment == selected:
             assert (cells[left], cells[right]) == ("\ue0b6", "\ue0b4"), "selected capsule lost an end cap"
         for col in range(left, right + 1):

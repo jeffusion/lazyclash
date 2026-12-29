@@ -133,6 +133,7 @@ type Model struct {
 	capabilities     terminal.Capabilities
 	chartImage       terminal.Raster
 	iconSet          *widget.IconSet
+	marks            *widget.Decorations
 	decorations      *widget.Decorations
 	painted          widget.Painted
 	surfaces         []tea.Image

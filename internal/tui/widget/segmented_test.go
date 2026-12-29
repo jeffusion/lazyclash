@@ -113,7 +113,7 @@ func TestSegmentedCentersLabelAndVisibleCountWithinReservedWidth(t *testing.T) {
 
 func TestSegmentedSizeFitsWholeRailsBeforeAddingPadding(t *testing.T) {
 	s := Segmented{
-		Shape: Shape{Capsule: true, Decorations: new(Decorations)}, Selected: "global",
+		Shape: Shape{Capsule: true}, Selected: "global",
 		Items: []Segment{{ID: "rule", Label: "规则"}, {ID: "global", Label: "全局"}, {ID: "direct", Label: "直连"}},
 	}
 	for _, tc := range []struct {

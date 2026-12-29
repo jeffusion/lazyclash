@@ -57,7 +57,7 @@ func (m *Model) dashboardOptions() dashboardOptions {
 	o.Notifications, o.Spinner = items, m.spinner.View()
 	o.heldNotice = m.heldNotification()
 	o.NotificationStyle = m.notificationStyle()
-	o.decorations = m.decorations
+	o.marks, o.decorations = m.marks, m.decorations
 	o.CapsuleSwitches = m.capabilities.CapsuleGlyphs()
 	o.PlainSwitches = m.plainSwitch()
 	if len(m.switchMotion.slides) > 0 {

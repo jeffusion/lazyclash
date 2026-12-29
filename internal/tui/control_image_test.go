@@ -54,27 +54,6 @@ func checkGraphicTargets(t *testing.T, before, after []layout.Region) {
 	}
 }
 
-// On the overview only the three mode buttons grow with the graphical
-// rail. Keep the whole group centered and every other hit area unchanged.
-func checkOverviewGraphicTargets(t *testing.T, text, graphic []layout.Region) {
-	t.Helper()
-	middle, ok := layout.Find(text, "mode.global")
-	if !ok {
-		t.Fatal("missing mode selection")
-	}
-	want := slices.Clone(text)
-	center := middle.X + middle.W/2
-	modes := []string{"mode.rule", "mode.global", "mode.direct"}
-	for i, hit := range want {
-		if col := slices.Index(modes, hit.ID); col >= 0 {
-			const width = 12
-			want[i].X = center - len(modes)*width/2 + col*width
-			want[i].W = width
-		}
-	}
-	checkGraphicTargets(t, want, graphic)
-}
-
 func TestGraphicalNavigationCorners(t *testing.T) {
 	for _, tc := range []struct {
 		width, height int
@@ -165,7 +144,7 @@ func TestGraphicalControlsPreserveInteraction(t *testing.T) {
 	m.renderLayout()
 	check()
 	m, _ = update(m, tea.ImageSupportMsg{})
-	checkOverviewGraphicTargets(t, m.targets, before)
+	checkGraphicTargets(t, before, m.targets)
 	if len(m.View().Images) != 0 || len(m.painted.Meters) != 0 || m.focus != focus {
 		t.Fatal("fallback left stale images or moved controls")
 	}

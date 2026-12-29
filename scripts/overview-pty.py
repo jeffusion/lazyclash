@@ -624,7 +624,11 @@ def inspect_row_cards(preview, terminal, output, width, height, words, profile, 
                 mode_titles = route_mode_titles(preview, terminal, words, x, y, right, bottom)
                 check_segmented_selection(terminal, mode_titles, selected, profile)
                 modes = mode_titles["rule"][1] - y
-                assert modes == 3 and lines[1] == lines[2] == lines[4] == lines[6] == "", lines
+                assert modes == 3 and lines[1] == lines[6] == "", lines
+                if profile == "no-color":
+                    assert lines[2] == lines[4] == "", lines
+                else:
+                    assert lines[2] and set(lines[2]) == {"▁"} and lines[4] == "▔" * len(lines[2]), lines
             if scenario in ("running", "pending", "drift", "direct", "stopped"):
                 detail = {
                     "running": "AUTO ▾ → 新加坡 02",

@@ -6,6 +6,8 @@ import "github.com/nelvko/lazyclash/internal/tui/theme"
 type Shape struct {
 	Capsule     bool // The terminal has both Powerline semicircles.
 	Decorations *Decorations
+	// Segment padding uses blank cells even on text-only terminals.
+	SegmentPadding *Decorations
 }
 
 // Each Powerline half occupies one of the control's existing padding cells.

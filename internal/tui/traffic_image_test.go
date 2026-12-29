@@ -83,7 +83,7 @@ func TestTrafficImagesAreIndependentOfSwitches(t *testing.T) {
 	kitty := tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20}
 	m, _ = update(m, kitty)
 	check(10, 20)
-	checkOverviewGraphicTargets(t, before, m.targets)
+	checkGraphicTargets(t, before, m.targets)
 	kitty.CellWidth, kitty.CellHeight = 11, 23
 	m, _ = update(m, kitty)
 	check(11, 23)
