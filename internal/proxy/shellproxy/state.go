@@ -214,9 +214,14 @@ func (m *Manager) current() (Status, error) {
 		if ackErr == nil {
 			status.HookConfirmed = true
 			status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(record.SessionID, ack.Port, ack.AuthHash, endpoint.Bypass)
-			if ack.Error != 0 {
+			// An earlier failure does not describe a new request or endpoint.
+			if ack.Error != 0 && ack.Revision == request.Revision && (!request.enabled() || ack.EndpointRevision == endpointRevision) {
 				status.State = "error"
-				status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
+				if ack.Error == 2 {
+					status.Diagnostic = diag.New("diagnostic.shell.credentialRead", "The shell could not read the proxy credentials. It will retry at the next prompt.")
+				} else {
+					status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
+				}
 				status.Detail = status.Diagnostic.Error()
 				return status, nil
 			}

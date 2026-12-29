@@ -327,6 +327,10 @@ func TestPortPublicationRequiresNewACKAndDetectsExternalEnvironmentChanges(t *te
 	if err != nil || s.State != "error" || !s.HookConfirmed || s.Detail == "" || s.Diagnostic == nil {
 		t.Fatalf("failed hook acknowledgment was treated as a user edit: %+v %v", s, err)
 	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: ep.Host}))
+	if s, err := m.Current(); err != nil || s.State != "disabling" || !s.Managed || s.Desired {
+		t.Fatalf("stale hook failure obscured the new request: %+v %v", s, err)
+	}
 	// A damaged receipt does not establish that the shell executed the request.
 	testutil.NoError(t, atomicFile(filepath.Join(m.sessionDir(attachment.SessionID), "ack"), []byte("1 damaged 0 0 0 0 -\n")))
 	s, err = m.Current()
@@ -391,6 +395,11 @@ func TestAuthenticatedSessionFollowsCredentialChangesOnSamePort(t *testing.T) {
 	user = setAccount("rotated /:%@")
 	if value, err := m.HookUserinfo(ep.Port, oldHash); value != "" || err == nil {
 		t.Fatal("stale endpoint resolved a replacement credential")
+	}
+	ack := fmt.Appendf(nil, "2 1 1 %d 0 2 %s %d\n", ep.Port, oldHash, endpointRevision(t, m, attachment.SessionID))
+	testutil.NoError(t, atomicFile(filepath.Join(attachment.SessionDir, "ack"), ack))
+	if s, err := m.Current(); err != nil || s.State != "error" || !s.Managed || !strings.Contains(s.Detail, "credentials") {
+		t.Fatal("missing credential lookup diagnostic", err)
 	}
 	testutil.NoError(t, m.PublishEndpoint(t.Context(), ep))
 	if s, err := m.Current(); err != nil || s.State != "enabling" || !s.Desired {

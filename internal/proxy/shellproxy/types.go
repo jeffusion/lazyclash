@@ -123,6 +123,6 @@ type Acknowledgment struct {
 	Enabled          bool
 	Port             int
 	Detached         bool
-	Error            int
+	Error            int // 0 success, 1 variable update failed, 2 retry credential lookup
 	AuthHash         string
 }

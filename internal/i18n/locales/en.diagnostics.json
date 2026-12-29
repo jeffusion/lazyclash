@@ -36,6 +36,7 @@
   "diagnostic.shell.ackInvalid": "The shell acknowledgment is invalid. The proxy variable changes could not be verified.",
   "diagnostic.shell.ackRead": "Could not read the shell acknowledgment: %w",
   "diagnostic.shell.hookFailed": "The shell could not update proxy variables. Check for read-only variables.",
+  "diagnostic.shell.credentialRead": "The shell could not read the proxy credentials. It will retry at the next prompt.",
   "diagnostic.shell.sessionRead": "Could not verify the current shell session: %w",
   "diagnostic.release.probeSize": "release-file size is invalid or exceeds 64 MiB",
   "diagnostic.release.probeRange": "release-file probe returned an invalid Content-Range",

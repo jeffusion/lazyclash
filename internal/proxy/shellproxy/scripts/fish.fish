@@ -166,10 +166,13 @@ function __lazyclash_sync
                 if test $status = 0; and test (count $__lc_userinfo) = 1; and test -n "$__lc_userinfo"
                     set __lc_address "$__lc_userinfo@$__lc_address"
                 else
-                    set -g __lazyclash_error 1
+                    # Leave the last processed revision intact so the next
+                    # prompt can retry this credential lookup.
+                    set -g __lazyclash_error 2
                 end
             end
-            if test "$__lazyclash_error" = 0; and __lazyclash_snapshot
+            if test "$__lazyclash_error" = 0
+                __lazyclash_snapshot
                 __lazyclash_bypass "$__lc_custom"
                 set -gx LAZYCLASH_SHELL_BYPASS_BASE "$__lazyclash_session|"(string join , -- '' $__lazyclash_bypass_original)
                 for name in $__lazyclash_names
@@ -189,8 +192,6 @@ function __lazyclash_sync
                 end
                 set -g __lazyclash_applied 1
                 set -g __lazyclash_port "$__lc_port"
-            else
-                set -g __lazyclash_error 1
             end
         else if __lazyclash_release "$__lc_action"
             set -g __lazyclash_applied 0
@@ -198,7 +199,7 @@ function __lazyclash_sync
         else
             set -g __lazyclash_error 1
         end
-        set -g __lazyclash_processed "$__lc_revision"
+        test "$__lazyclash_error" = 2; or set -g __lazyclash_processed "$__lc_revision"
     end
     set -l __lc_umask (umask)
     umask 077
@@ -208,7 +209,7 @@ function __lazyclash_sync
     umask $__lc_umask
     test $__lc_written = 0; or return 0
     command mv -f -- "$__lazyclash_dir/ack.$fish_pid.tmp" "$__lazyclash_dir/ack"; or return 0
-    set -g __lazyclash_revision "$__lc_revision"
+    set -g __lazyclash_revision "$__lazyclash_processed"
     if test "$__lazyclash_error" = 0
         if test "$__lc_detach" = 1
             set -eg LAZYCLASH_SHELL_SESSION

@@ -378,6 +378,51 @@ exit $?`, hookQuote(script), hookQuote(dir), hookQuote(dir)))
 	}
 }
 
+func extendHookHelper(t *testing.T, dir, body string) {
+	t.Helper()
+	binary := filepath.Join(filepath.Dir(dir), "attach")
+	file, err := os.OpenFile(binary, os.O_WRONLY|os.O_APPEND, 0)
+	testutil.NoError(t, err)
+	_, err = file.WriteString("cd " + hookQuote(dir) + " || exit 1\n" + body)
+	testutil.NoError(t, file.Close())
+	testutil.NoError(t, err)
+}
+
+func TestHooksRetryCredentialReadWithoutReplayingActivation(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			script, dir := hookFixture(t, shell)
+			extendHookHelper(t, dir, `if [ "$2" = _userinfo ]; then
+    echo probe >> calls
+    [ -f ready ] || exit 1
+    echo fixture:account
+fi
+`)
+			edit, fail := "export HTTP_PROXY=edited", "||"
+			if shell == "fish" {
+				edit, fail = "set -gx HTTP_PROXY edited", "; or"
+			}
+			runHookShell(t, shell, fmt.Sprintf(`source %[1]s %[2]s exit 1
+%[3]s
+printf '1 2 127.0.0.1 17892 %[4]s\n' > %[5]s/endpoint
+__lazyclash_sync
+test "$http_proxy" = http://127.0.0.1:17891 %[2]s exit 2
+test "$__lazyclash_error" != 0 %[2]s exit 3
+touch %[5]s/ready
+__lazyclash_sync
+test "$http_proxy" = http://fixture:account@127.0.0.1:17892 %[2]s exit 4
+test "$HTTP_PROXY" = edited %[2]s exit 5
+grep -q '^2 1 1 17892 0 0 %[4]s 2$' %[5]s/ack %[2]s exit 6
+__lazyclash_sync
+exit 0`, hookQuote(script), fail, edit, strings.Repeat("f", 64), hookQuote(dir)))
+			calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+			if err != nil || string(calls) != "probe\nprobe\n" {
+				t.Fatalf("credential lookups %q: %v", calls, err)
+			}
+		})
+	}
+}
+
 func TestNewShellHooksWaitForLiveDefaultAndStopProbingAfterApply(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) {
@@ -389,11 +434,13 @@ func TestNewShellHooksWaitForLiveDefaultAndStopProbingAfterApply(t *testing.T) {
 			for name, contents := range writes {
 				testutil.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600))
 			}
-			binary := filepath.Join(filepath.Dir(dir), "attach")
-			fixture, err := os.ReadFile(binary)
-			testutil.NoError(t, err)
-			fixture = append(fixture, []byte("if [ \"$2\" = _ready ]; then\ncd "+hookQuote(dir)+" || exit 1\necho probe >> calls\n[ -e ready ] || exit 1\nprintf '1 2 127.0.0.1 17891\\n' > endpoint\nprintf '2 2 sync 127.0.0.1 17891\\n' > request\nfi\n")...)
-			testutil.NoError(t, os.WriteFile(binary, fixture, 0700))
+			extendHookHelper(t, dir, `if [ "$2" = _ready ]; then
+    echo probe >> calls
+    [ -e ready ] || exit 1
+    printf '1 2 127.0.0.1 17891\n' > endpoint
+    printf '2 2 sync 127.0.0.1 17891\n' > request
+fi
+`)
 			if shell == "fish" {
 				runHookShell(t, shell, fmt.Sprintf(`set -gx HTTPS_PROXY corporate
 source %s

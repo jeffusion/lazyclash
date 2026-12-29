@@ -137,21 +137,25 @@ __lazyclash_process() {
             if __lc_userinfo=$(@LAZYCLASH_EXECUTABLE@ __shell _userinfo "$__lc_port" "$__lc_auth" 2>/dev/null) && [ -n "$__lc_userinfo" ]; then
                 __lc_address="$__lc_userinfo@$__lc_address"
             else
-                __lazyclash_error=1
+                # No variables changed. The credential source can recover
+                # without the request or endpoint changing.
+                __lazyclash_error=2
             fi
         fi
-        if [ "$__lazyclash_error" = 0 ] && __lazyclash_update "$__lc_action" "$__lc_address" "$__lc_custom" "$1"; then
-            __lazyclash_port=$__lc_port
-        else
-            __lazyclash_error=1
+        if [ "$__lazyclash_error" = 0 ]; then
+            if __lazyclash_update "$__lc_action" "$__lc_address" "$__lc_custom" "$1"; then
+                __lazyclash_port=$__lc_port
+            else
+                __lazyclash_error=1
+            fi
+            __lazyclash_processed=$__lc_key
         fi
-        __lazyclash_processed=$__lc_key
     fi
     # A failed rename leaves our private temporary file for the retry,
     # including in interactive shells with noclobber enabled.
     local __lc_tmp="$__lazyclash_dir/ack.$__lazyclash_pid.tmp"
     (umask 077; printf '2 %s %s %s %s %s %s %s\n' "$__lc_rev" "$__lazyclash_applied" "$__lazyclash_port" "$__lc_detach" "$__lazyclash_error" "${__lc_auth:--}" "$__lc_er" >| "$__lc_tmp" && command mv -f -- "$__lc_tmp" "$__lazyclash_dir/ack") || return 0
-    __lazyclash_revision=$__lc_key
+    __lazyclash_revision=$__lazyclash_processed
     if [ "$__lazyclash_error" = 0 ] && [ "$__lc_detach" = 1 ]; then
         unset LAZYCLASH_SHELL_SESSION
         __lazyclash_dir=''

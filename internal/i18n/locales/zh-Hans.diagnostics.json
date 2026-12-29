@@ -36,6 +36,7 @@
   "diagnostic.shell.ackInvalid": "回执格式无效，无法确认代理变量是否已更新。",
   "diagnostic.shell.ackRead": "无法读取 Shell 回执，%w",
   "diagnostic.shell.hookFailed": "无法更新代理变量。请检查是否有只读变量。",
+  "diagnostic.shell.credentialRead": "Shell 暂时无法读取代理凭据，返回提示符时会重试。",
   "diagnostic.shell.sessionRead": "无法核实当前 Shell 会话，%w",
   "diagnostic.release.probeSize": "发布文件大小无效或超过 64 MiB",
   "diagnostic.release.probeRange": "发布文件探测返回的 Content-Range 无效",
