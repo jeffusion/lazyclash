@@ -2,7 +2,7 @@
     if [ "${__lc_manual_pid:-}" != "$$" ]; then
         for name in no_proxy NO_PROXY; do
             eval "__lc_present_$name=\${$name+x} __lc_old_$name=\${$name-}"
-            if printenv "$name" >/dev/null; then eval "__lc_exported_$name=1"; else eval "__lc_exported_$name=0"; fi
+            if (eval "$name="; printenv "$name" >/dev/null); then eval "__lc_exported_$name=1"; else eval "__lc_exported_$name=0"; fi
         done
     fi
     remaining="$__lc_old_no_proxy,$__lc_old_NO_PROXY"
@@ -30,10 +30,8 @@
         if [ "$present:$current" = "x:$last" ] && printenv "$name" >/dev/null && (unset "$name") 2>/dev/null; then
             eval "present=\${__lc_present_$name} old=\${__lc_old_$name} exported=\${__lc_exported_$name}"
             unset "$name"
-            if [ "$present" = x ]; then
-                eval "$name=\$old"
-                if [ "$exported" = 1 ]; then export "$name"; fi
-            fi
+            if [ "$present" = x ]; then eval "$name=\$old"; fi
+            if [ "$exported" = 1 ]; then export "$name"; fi
         fi
         unset "__lc_present_$name" "__lc_old_$name" "__lc_exported_$name" "__lc_last_$name"
     done

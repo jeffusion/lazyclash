@@ -10,12 +10,22 @@ __lazyclash_snapshot() {
         __lazyclash_old_present[__lc_i]=${+parameters[$__lc_name]}
         __lazyclash_old_values[__lc_i]=${(P)__lc_name-}
         __lazyclash_old_exported[__lc_i]=${parameters[$__lc_name]-}
+        # 'export name' and 'export name=""' look alike in parameters.
+        # Only the second one has a value visible to child processes.
+        if [[ ${parameters[$__lc_name]-} == scalar-export && -z ${(P)__lc_name} ]] &&
+            (( $+commands[printenv] )) && ! command printenv "$__lc_name" >/dev/null; then
+            __lazyclash_old_present[__lc_i]=0
+        fi
         (( __lc_i++ ))
     done
     return 0
 }
 __lazyclash_restore() {
-    if [[ ${__lazyclash_old_present[$2]} == 0 ]]; then unset "$1"; return; fi
+    if [[ ${__lazyclash_old_present[$2]} == 0 ]]; then
+        unset "$1" || return 1
+        if [[ ${__lazyclash_old_exported[$2]} == scalar-export ]]; then typeset -gx "$1"; fi
+        return
+    fi
     typeset -g "$1=${__lazyclash_old_values[$2]}" || return 1
     if [[ ${__lazyclash_old_exported[$2]} == scalar-export ]]; then typeset -gx "$1"; else typeset -g +x "$1"; fi
 }

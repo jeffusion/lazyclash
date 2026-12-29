@@ -37,7 +37,7 @@ __lazyclash_update() {
     fi
     if [ "$__lc_enabling" = 1 ]; then
         if [ "$__lazyclash_applied" = 0 ]; then
-            __lazyclash_snapshot
+            __lazyclash_snapshot || return 1
             __lazyclash_original="${no_proxy-},${NO_PROXY-}"
         fi
         __lazyclash_bypass "$__lc_custom"

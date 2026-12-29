@@ -85,7 +85,7 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
 	case "bash":
 		attributes = `    local name decl
     for name in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
-        decl=$(declare -p "$name" 2>/dev/null) || continue
+        decl=$(declare -p "$name" 2>/dev/null || { printf -v "$name" '%s' '' && declare -p "$name"; } 2>/dev/null) || decl=''
         case $decl in 'declare -- '*|'declare -x '*) ;; *) printf 'Cannot update %s\n' "$name" >&2; return 1 ;; esac
     done`
 	case "zsh":

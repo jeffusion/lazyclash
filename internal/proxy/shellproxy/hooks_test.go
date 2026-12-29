@@ -264,6 +264,53 @@ exit 0
 	}
 }
 
+func TestZshBypassDistinguishesExportDeclarationFromEmptyValue(t *testing.T) {
+	script, dir := hookFixture(t, "zsh")
+	runHookShell(t, "zsh", fmt.Sprintf(`
+unset no_proxy NO_PROXY
+export no_proxy NO_PROXY=''
+. %s || exit 1
+printf '2 2 off 127.0.0.1 0\n' > %s/request
+__lazyclash_sync
+printenv no_proxy >/dev/null && exit 2
+printenv NO_PROXY >/dev/null || exit 3
+test -z "$NO_PROXY" || exit 4
+no_proxy=lower
+test "$(printenv no_proxy)" = lower || exit 5
+exit 0
+`, hookQuote(script), hookQuote(dir)))
+}
+
+func TestBashHookPreservesUnassignedDeclarations(t *testing.T) {
+	t.Run("export", func(t *testing.T) {
+		script, dir := hookFixture(t, "bash")
+		runHookShell(t, "bash", fmt.Sprintf(`
+unset no_proxy NO_PROXY
+export no_proxy
+. %s || exit 1
+printf '2 2 off 127.0.0.1 0\n' > %s/request
+__lazyclash_sync
+test -z "${no_proxy+x}${NO_PROXY+x}" || exit 2
+no_proxy=lower NO_PROXY=upper
+test "$(printenv no_proxy)" = lower || exit 3
+printenv NO_PROXY >/dev/null && exit 4
+exit 0
+`, hookQuote(script), hookQuote(dir)))
+	})
+	t.Run("readonly", func(t *testing.T) {
+		script, dir := hookFixture(t, "bash")
+		runHookShell(t, "bash", fmt.Sprintf(`
+unset ALL_PROXY
+readonly ALL_PROXY
+export http_proxy=original no_proxy=old
+. %s || exit 1
+test "$http_proxy" = original && test "$no_proxy" = old || exit 2
+grep -q '^2 1 0 0 0 1 - 1$' %s/ack || exit 3
+exit 0
+`, hookQuote(script), hookQuote(dir)))
+	})
+}
+
 func TestBashExportedPromptIsSafeInChildWithoutIntegration(t *testing.T) {
 	script, _ := hookFixture(t, "bash")
 	runHookShell(t, "bash", fmt.Sprintf(`

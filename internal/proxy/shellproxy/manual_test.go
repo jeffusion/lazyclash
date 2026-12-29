@@ -85,6 +85,14 @@ func TestBashManualBypassMatchesHookWithNoCaseMatch(t *testing.T) {
 	}
 }
 
+func TestBashManualRefusesUnassignedInteger(t *testing.T) {
+	script := "declare -i ALL_PROXY\n" + EnvironmentCommand("bash", 17891, false, "")
+	env := runEnvironmentScript(t, "bash", script, "http_proxy=original")
+	if env["http_proxy"] != "original" || env["HTTP_PROXY"] != "" {
+		t.Fatal("unassigned integer caused a partial update")
+	}
+}
+
 func TestManualReadOnlyPreflightKeepsShellOptionsAndEnvironment(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "dash"} {
 		t.Run(shell, func(t *testing.T) {
@@ -153,6 +161,16 @@ func TestManualCloseClearsEvenUnmanagedAndPreservesLaterBypassEdits(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+func TestDashManualRestoresUnassignedExport(t *testing.T) {
+	script := "set -eu\nexport no_proxy\n" + EnvironmentCommand("dash", 17891, false, "") +
+		"\n" + ManualCloseCommand("dash") + "\n" + `test -z "${no_proxy+x}${NO_PROXY+x}"
+no_proxy=lower NO_PROXY=upper`
+	env := runEnvironmentScript(t, "dash", script)
+	if _, present := env["NO_PROXY"]; present || env["no_proxy"] != "lower" {
+		t.Fatal("lost export attributes on unset bypass variables")
 	}
 }
 

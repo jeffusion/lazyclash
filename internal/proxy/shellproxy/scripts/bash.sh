@@ -4,9 +4,14 @@ case $- in *i*) ;; *) return 0 ;; esac
 # to every child Bash, even one that never sources its own integration.
 if [[ $- == *a* ]]; then set +a; __lazyclash_reexport=1; else __lazyclash_reexport=0; fi
 
+# Older Bash hides unassigned declarations from declare -p NAME. Probe a
+# value only in the command substitution, never in the interactive shell.
+__lazyclash_declaration() {
+    declare -p "$1" || { printf -v "$1" '%s' '' && declare -p "$1"; }
+} 2>/dev/null
 __lazyclash_writable() {
     local __lc_decl __lc_flags
-    __lc_decl=$(declare -p "$1" 2>/dev/null) || return 0
+    __lc_decl=$(__lazyclash_declaration "$1") || return 1
     __lc_flags=${__lc_decl#declare }; __lc_flags=${__lc_flags%% *}
     case $__lc_flags in --|-x) return 0 ;; *) return 1 ;; esac
 }
@@ -15,7 +20,7 @@ __lazyclash_snapshot() {
     for __lc_name in no_proxy NO_PROXY; do
         __lazyclash_old_present[__lc_i]=${!__lc_name+x}
         __lazyclash_old_values[__lc_i]=${!__lc_name-}
-        __lc_decl=$(declare -p "$__lc_name" 2>/dev/null) || __lc_decl='declare --'
+        __lc_decl=$(__lazyclash_declaration "$__lc_name") || return 1
         case $__lc_decl in 'declare -x '*) __lazyclash_old_exported[__lc_i]=1 ;; *) __lazyclash_old_exported[__lc_i]=0 ;; esac
         __lc_i=$((__lc_i+1))
     done
@@ -64,7 +69,7 @@ __lazyclash_cleanup() {
 __lazyclash_load() {
     # A readonly prompt configuration cannot host an additive hook.
     local __lc_decl __lc_flags __lc_found=0 __lc_entry __lc_attachment
-    __lc_decl=$(declare -p PROMPT_COMMAND 2>/dev/null) || __lc_decl='declare --'
+    __lc_decl=$(__lazyclash_declaration PROMPT_COMMAND) || return 1
     __lc_flags=${__lc_decl#declare }; __lc_flags=${__lc_flags%% *}
     case $__lc_flags in *r*) return 1 ;; esac
 
