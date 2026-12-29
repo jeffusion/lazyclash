@@ -753,7 +753,7 @@ func (m *Manager) preservePendingActivation() error {
 		if err := readJSON(filepath.Join(m.StateDir, "pending", entry.Name()), &pending); err != nil {
 			return fmt.Errorf("cannot verify another terminal's pending activation; preserving initialization files: %w", err)
 		}
-		if pendingNeedsIntegration(pending, now, m.isOwnerAlive(pending.Owner)) {
+		if pendingNeedsIntegration(pending, now, m.ownerState(pending.Owner) != ownerGone) {
 			return ErrUninstallPending
 		}
 	}

@@ -156,6 +156,34 @@ def temporary_bash(binary, helper):
             shell.close()
 
 
+def redirected_session(first, second, root, script, binary, action):
+    """A is still alive while B attaches, changes its own intent and publishes."""
+    (root/"input").write_text("one\n")
+    if first.name == "fish":
+        loop = ("while read -l item; touch ~/started; "
+                "while not test -f ~/done; sleep 0.05; end; end < ~/input")
+    else:
+        loop = ("while IFS= read -r item; do touch ~/started; "
+                "while ! test -f ~/done; do sleep 0.05; done; done < ~/input")
+    marker = first.start_command(loop)
+    try:
+        deadline = time.monotonic() + 10
+        while not (root/"started").exists():
+            if time.monotonic() > deadline:
+                raise AssertionError("A did not enter the redirected loop")
+            time.sleep(.05)
+        second.command("source "+shlex.quote(str(script)))
+        second.command(shlex.quote(str(binary))+" off")
+        action(second, "port", 17893)
+    finally:
+        (root/"done").touch()
+    first.wait_command(loop, marker)
+    first.command('test "$http_proxy" = http://127.0.0.1:17893')
+    status = first.command(shlex.quote(str(binary))+" __shell status --json")
+    assert '"state":"on"' in status and '"loaded":true' in status, status
+    action(first, "port")
+
+
 def run_suite(args, parser):
     binary, helper = args.binary.resolve(), args.helper.resolve()
     results = []
@@ -236,7 +264,7 @@ def run_suite(args, parser):
                 # A second independent terminal shares installation and cache,
                 # but must neither inherit nor claim terminal A's enabled intent.
                 second = Shell(name, env)
-                second.command("source "+q(str(script)))
+                redirected_session(first, second, root, script, binary, action)
                 if name == "fish":
                     second.command("not set -q http_proxy")
                 else:
@@ -263,7 +291,11 @@ def run_suite(args, parser):
                 first.command(assert_cmd('"$no_proxy" = \'old, localhost\'')+join+assert_cmd('"$NO_PROXY" = external.test'))
                 # A's off never alters B.
                 second.command(assert_cmd('"$http_proxy" = http://127.0.0.1:17892'))
-                action(second, "disable", 17892)
+                status = second.command(q(str(binary))+" __shell status --json")
+                session = re.search(r'"session_id":"([a-f0-9]+)"', status)
+                assert session, status
+                (root/"cache"/"lazyclash"/"shell"/"sessions"/session[1]/"endpoint").unlink()
+                second.command(q(str(binary))+" off")
                 if name == "fish": second.command("not set -q http_proxy")
                 else: second.command('[ "${http_proxy+x}" != x ]')
                 if args.go_run:
@@ -273,7 +305,8 @@ def run_suite(args, parser):
                         first.read_for(.1)
                     assert not entry.exists(), entry
                 results.append({"shell": name, "first_source_immediate": True, "addresses_cleared": True, "bypass_preserved": True,
-                                "isolated_terminals": True, "port_update": True, "repeat_source": True})
+                                "isolated_terminals": True, "port_update": True, "repeat_source": True,
+                                "redirected_stdin": True, "missing_endpoint_off": True})
             finally:
                 if args.output:
                     args.output.mkdir(parents=True, exist_ok=True)

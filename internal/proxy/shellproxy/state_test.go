@@ -33,7 +33,7 @@ func stateManager(t *testing.T, owner Identity) *Manager {
 		}
 		return owner, nil
 	}
-	m.alive = func(Identity) bool { return true }
+	m.liveness = func(Identity) ownerState { return ownerLive }
 	return m
 }
 
@@ -372,6 +372,34 @@ func TestAuthenticatedSessionFollowsCredentialChangesOnSamePort(t *testing.T) {
 	}
 }
 
+func TestMissingEndpointAllowsDisableOnlyWithVerifiedRequest(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	testutil.NoError(t, m.Set(true, Endpoint{Host: "127.0.0.1", Port: 7890}))
+	a, err := m.Attach("bash", owner.PID, "")
+	testutil.NoError(t, err)
+	loadedState(t, m, a.SessionID, 7890)
+	testutil.NoError(t, os.Remove(a.EndpointFile))
+	s, err := m.Current()
+	if err != nil || !s.Desired || !s.Loaded || s.State != "error" || !errors.Is(s.Diagnostic, os.ErrNotExist) {
+		t.Fatalf("missing endpoint: %+v %v", s, err)
+	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
+	r, err := m.readRequest(a.SessionID)
+	if err != nil || r.Enabled || r.Revision != s.Revision+1 {
+		t.Fatalf("disable request: %+v %v", r, err)
+	}
+	testutil.NoError(t, os.Remove(a.EndpointFile))
+	testutil.NoError(t, os.Remove(filepath.Join(a.SessionDir, "request")))
+	if _, err := m.Current(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing request not detected: %v", err)
+	}
+	if err := m.Set(false, Endpoint{Host: "127.0.0.1"}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing request silently replaced: %v", err)
+	}
+}
+
 func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)
@@ -520,7 +548,17 @@ func TestGCRetainsLiveSessionsAndExpiresDeadOrOldPending(t *testing.T) {
 	if _, err = os.Stat(a.SessionDir); err != nil {
 		t.Fatal("live session expired by age", err)
 	}
-	m.alive = func(Identity) bool { return false }
+	m.liveness = func(Identity) ownerState { return ownerUnknown }
+	p.UpdatedAt = time.Now()
+	testutil.NoError(t, jsonFile(m.pendingPath(owner), p))
+	m.gcLocked()
+	if _, err = os.Stat(a.SessionDir); err != nil {
+		t.Fatal("unverifiable session removed", err)
+	}
+	if _, err = m.readPending(owner); err != nil {
+		t.Fatal("unverifiable pending removed", err)
+	}
+	m.liveness = func(Identity) ownerState { return ownerGone }
 	m.gcLocked()
 	if _, err = os.Stat(a.SessionDir); !os.IsNotExist(err) {
 		t.Fatalf("dead session kept: %v", err)
@@ -611,18 +649,18 @@ func TestGCRemovesInterruptedSessionTemporariesAndPreservesUnknownFiles(t *testi
 			t.Fatal(err)
 		}
 	}
-	m.alive = func(Identity) bool { return false }
+	m.liveness = func(Identity) ownerState { return ownerGone }
 	m.gcLocked()
 	if _, err = os.Stat(a.SessionDir); !os.IsNotExist(err) {
 		t.Fatalf("interrupted temporaries prevented cleanup: %v", err)
 	}
-	m.alive = func(Identity) bool { return true }
+	m.liveness = func(Identity) ownerState { return ownerLive }
 	a, err = m.Attach("bash", owner.PID, "")
 	testutil.NoError(t, err)
 	if err = atomicFile(filepath.Join(a.SessionDir, "user-note"), []byte("keep")); err != nil {
 		t.Fatal(err)
 	}
-	m.alive = func(Identity) bool { return false }
+	m.liveness = func(Identity) ownerState { return ownerGone }
 	m.gcLocked()
 	for _, name := range []string{"user-note", "owner.json", "request"} {
 		if _, err = os.Stat(filepath.Join(a.SessionDir, name)); err != nil {

@@ -12,7 +12,7 @@ type Manager struct {
 	StateDir     string
 	caller       func() (Identity, error)
 	attachCaller func(string, int) (Identity, error)
-	alive        func(Identity) bool
+	liveness     func(Identity) ownerState
 }
 
 type Endpoint struct {
@@ -51,6 +51,14 @@ type Attachment struct {
 	SessionDir   string
 	EndpointFile string
 }
+
+type ownerState uint8
+
+const (
+	ownerUnknown ownerState = iota
+	ownerLive
+	ownerGone
+)
 
 type Identity struct {
 	UID          int    `json:"uid"`

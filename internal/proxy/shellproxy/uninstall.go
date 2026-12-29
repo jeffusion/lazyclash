@@ -129,7 +129,7 @@ func (m *Manager) uninstallReady(id string) (bool, error) {
 	if ticket.SessionID != id || ticket.Revision == 0 {
 		return false, fmt.Errorf("invalid uninstall ticket")
 	}
-	if !m.isOwnerAlive(ticket.Owner) {
+	if m.ownerState(ticket.Owner) == ownerGone {
 		return true, nil
 	}
 	r, err := m.readRequest(id)

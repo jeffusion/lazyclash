@@ -183,7 +183,7 @@ func (m *Manager) prepareSubshell(owner, child Identity, namespace string, revis
 	if err != nil {
 		return err
 	}
-	if !installed || !m.isOwnerAlive(owner) {
+	if !installed || m.ownerState(owner) != ownerLive {
 		return errors.New("shell integration changed")
 	}
 	p.Origin, p.Owner = &owner, child

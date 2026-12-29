@@ -578,7 +578,7 @@ func TestUninstallWaitsForForeignPendingSourceThenRetries(t *testing.T) {
 	owner := Identity{UID: os.Getuid(), PID: 12345, Start: "321", BootID: "test-boot", TTY: 9, Shell: "bash", PIDNamespace: "test-ns"}
 	m.caller = func() (Identity, error) { return owner, nil }
 	m.attachCaller = func(string, int) (Identity, error) { return owner, nil }
-	m.alive = func(Identity) bool { return true }
+	m.liveness = func(Identity) ownerState { return ownerLive }
 	clearSessionMarker(t)
 	testutil.NoError(t, m.Install("bash"))
 	testutil.NoError(t, m.Set(true, Endpoint{Namespace: "test-instance", Host: "127.0.0.1", Port: 7890}))

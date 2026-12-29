@@ -161,6 +161,14 @@ func (m *Manager) Current() (Status, error) {
 		status.Revision = request.Revision
 		status.MixedPort = request.Port
 		endpointData, err := privateRead(filepath.Join(m.sessionDir(record.SessionID), "endpoint"))
+		if errors.Is(err, os.ErrNotExist) {
+			// The owner and request have already been verified. Report the
+			// outage, but let Set replace the missing endpoint under the lock.
+			status.State = "error"
+			status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", err)
+			status.Detail = status.Diagnostic.Error()
+			return status, nil
+		}
 		if err != nil {
 			return status, err
 		}
@@ -557,7 +565,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		if err := readJSON(filepath.Join(m.sessionDir(entry.Name()), "owner.json"), &owner); err != nil {
 			continue
 		}
-		if owner.Namespace != namespace || !m.isOwnerAlive(owner.Owner) {
+		if owner.Namespace != namespace || m.ownerState(owner.Owner) != ownerLive {
 			continue
 		}
 		path := filepath.Join(m.sessionDir(entry.Name()), "endpoint")
@@ -608,7 +616,7 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		if readJSON(path, &p) != nil {
 			continue
 		}
-		if p.Endpoint.Namespace == namespace && m.isOwnerAlive(p.Owner) {
+		if p.Endpoint.Namespace == namespace && m.ownerState(p.Owner) == ownerLive {
 			endpoint := next(p.Endpoint)
 			if err := validEndpoint(endpoint, false); err != nil {
 				return err
@@ -640,7 +648,7 @@ func (m *Manager) gcLocked() {
 		if readJSON(path, &p) != nil {
 			continue
 		}
-		if !m.isOwnerAlive(p.Owner) || time.Since(p.UpdatedAt) > pendingTTL {
+		if m.ownerState(p.Owner) == ownerGone || time.Since(p.UpdatedAt) > pendingTTL {
 			_ = os.Remove(path)
 		}
 	}
@@ -660,7 +668,7 @@ func (m *Manager) gcLocked() {
 		if owner.SessionID != entry.Name() || owner.Owner.PID <= 1 || owner.Owner.Start == "" || owner.Owner.BootID == "" || owner.Owner.TTY == 0 {
 			continue
 		}
-		if !m.isOwnerAlive(owner.Owner) {
+		if m.ownerState(owner.Owner) == ownerGone {
 			_ = removeSessionFiles(dir, false)
 			continue
 		}
@@ -686,11 +694,11 @@ func (m *Manager) sourceOwner(shell string, pid int) (Identity, error) {
 	}
 	return attachIdentity(shell, pid)
 }
-func (m *Manager) isOwnerAlive(owner Identity) bool {
-	if m.alive != nil {
-		return m.alive(owner)
+func (m *Manager) ownerState(owner Identity) ownerState {
+	if m.liveness != nil {
+		return m.liveness(owner)
 	}
-	return ownerAlive(owner)
+	return ownerLiveness(owner)
 }
 
 // ResolveDefault commits a live endpoint only while the original wait still exists.
