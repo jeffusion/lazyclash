@@ -118,7 +118,7 @@ func TestNoLoginManagerNeedsDesktopBusEvidence(t *testing.T) {
 }
 
 func TestUserBusSocketAndTimeout(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateDir(t)
 	socket := filepath.Join(dir, "bus")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {

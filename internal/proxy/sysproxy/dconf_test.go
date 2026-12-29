@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestDconfChangeMatchesGLib(t *testing.T) {
@@ -180,9 +182,18 @@ func TestDconfProtectsUserFile(t *testing.T) {
 	if err := readDconfLayer(path, true, snapshot{}); err != errDatabase {
 		t.Fatalf("read-only user database: %v", err)
 	}
-	if err := os.Chmod(path, 0600); err != nil {
-		t.Fatal(err)
+	// dconf-service creates its private directory as 0700, but the
+	// database itself follows the service's umask, often 0002.
+	testutil.NoError(t, os.Chmod(path, 0664))
+	testutil.NoError(t, os.Chmod(dir, 0700))
+	if err := readDconfLayer(path, true, snapshot{}); err != nil {
+		t.Fatalf("database in a private directory: %v", err)
 	}
+	testutil.NoError(t, os.Chmod(dir, 0755))
+	if err := readDconfLayer(path, true, snapshot{}); err != errDatabase {
+		t.Fatalf("group-writable database in an accessible directory: %v", err)
+	}
+	testutil.NoError(t, os.Chmod(path, 0600))
 	if err := os.Link(path, path+".link"); err != nil {
 		t.Fatal(err)
 	}
@@ -272,4 +283,13 @@ func FuzzProxyVariant(f *testing.F) {
 			_, _ = decodeVariant(data, kind)
 		}
 	})
+}
+
+func TestMergedGSettingsValueFitsReadback(t *testing.T) {
+	_, f := newFake(t)
+	f.live["ignore-hosts"] = field{[]any{strings.Repeat("a", maxGVDBBlock-10)}, true}
+	c := change{f.live, gsettingsTarget(f.live, endpoint{18001, []string{"localhost"}})}
+	if _, err := changeset(&c); err != errDatabase {
+		t.Fatalf("an unreadable merged GVariant was accepted: %v", err)
+	}
 }

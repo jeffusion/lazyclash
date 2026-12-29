@@ -62,7 +62,8 @@ func (a *App) observeSystemProxy(ctx context.Context, port int, custom string) (
 			port = -1
 		}
 	}
-	if err == nil && actual.Owned && !actual.Conflict && port >= 0 && (actual.RefreshPending || actual.Applied && (port == 0 || port != actual.Port || actual.Bypass != strings.Join(bypass, ","))) {
+	changed := actual.Applied && (port != actual.Port || actual.Bypass != strings.Join(bypass, ","))
+	if err == nil && actual.Owned && !actual.Conflict && (actual.Restoring || port >= 0 && (actual.RefreshPending || changed)) {
 		writeErr := sysproxy.Reconcile(ctx, owner, port, bypass)
 		actual, err = sysproxy.Inspect(ctx, owner)
 		err = errors.Join(writeErr, err)
@@ -132,6 +133,9 @@ func (a *App) syncRunningDesktopLocked(ctx context.Context) error {
 	}
 	if !state.Owned || (!state.Applied && !state.RefreshPending) || state.Conflict {
 		return nil
+	}
+	if state.Restoring {
+		return a.reconcileManagedDesktop(ctx, -1)
 	}
 	port, err := a.runningLoopbackPortLocked(ctx, true)
 	if err == nil {

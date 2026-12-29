@@ -15,7 +15,7 @@ import (
 
 const (
 	errSchema  unavailable = "missing or unsupported proxy schema. Check the desktop GSettings schemas"
-	errProfile unavailable = "unsupported settings profile. Use the desktop's standard dconf user database"
+	errProfile unavailable = "cannot confirm the dconf user database. Check DCONF_PROFILE and ensure the desktop and terminal use the same XDG_CONFIG_HOME"
 	errPolicy  unavailable = "an administrator locked desktop proxy settings. Check the dconf policy or use the terminal proxy"
 )
 
@@ -193,15 +193,20 @@ func (s session) readDconf() (snapshot, error) {
 			return nil, err
 		}
 	}
-	dir := filepath.Join(s.config, "dconf")
-	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		if err != nil || !ownedPath(dir, os.ModeDir, os.Getuid()) || unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
-			return nil, errDatabase
-		}
-	} else if unix.Access(s.config, unix.W_OK|unix.X_OK) != nil {
+	// An absent dconf directory will be created under the config directory
+	// by the writer. Check the existing parent that would pass on its ACL.
+	path := filepath.Join(s.config, "dconf/user")
+	dir := filepath.Dir(path)
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		dir = s.config
+	}
+	if !ownedPath(dir, os.ModeDir, os.Getuid()) || unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
 		return nil, errDatabase
 	}
-	if err := readDconfLayer(filepath.Join(dir, "user"), true, values); err != nil {
+	if hasACL(dir, "default") {
+		return nil, errACL
+	}
+	if err := readDconfLayer(path, true, values); err != nil {
 		return nil, err
 	}
 	return values, nil

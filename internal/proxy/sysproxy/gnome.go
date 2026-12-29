@@ -1,6 +1,7 @@
 package sysproxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -14,7 +15,7 @@ import (
 
 const (
 	dconfWriter             = "ca.desrt.dconf"
-	errWriter   unavailable = "the dconf writer is unavailable. Check the desktop dconf service or sign in again"
+	errWriter   unavailable = "cannot verify the dconf writer. Check the desktop service and access to /proc or sign in again"
 	errDDE      unavailable = "cannot confirm Deepin proxy settings. Check the DDE Network1 service"
 )
 
@@ -27,9 +28,6 @@ func gsettingsBackend(s session) desktopSettings {
 		access: func(ctx context.Context, c *change) (snapshot, error) {
 			if s.writerMissing {
 				return nil, errWriter
-			}
-			if s.config != filepath.Join(os.Getenv("HOME"), ".config") {
-				return nil, errProfile
 			}
 			return s.dconf(ctx, c)
 		},
@@ -49,8 +47,13 @@ func (s session) dconf(ctx context.Context, c *change) (snapshot, error) {
 	}
 	defer bus.Close()
 	var blob []byte
+	var writer dbus.BusObject
 	if c != nil {
 		blob, err = changeset(c)
+		if err != nil {
+			return nil, err
+		}
+		writer, err = s.checkedWriter(ctx, bus)
 		if err != nil {
 			return nil, err
 		}
@@ -68,13 +71,13 @@ func (s session) dconf(ctx context.Context, c *change) (snapshot, error) {
 	// Change commits the entire group and notifies existing GSettings
 	// clients. dconf has no compare-and-swap, so compare just before it.
 	if !reflect.DeepEqual(now, c.Before) {
-		return nil, errChanged
+		return now, errChanged
 	}
 	if len(blob) == 0 {
 		return nil, nil
 	}
 	var tag string
-	err = bus.Object(dconfWriter, "/ca/desrt/dconf/Writer/user").CallWithContext(ctx, dconfWriter+".Writer.Change", 0, blob).Store(&tag)
+	err = writer.CallWithContext(ctx, dconfWriter+".Writer.Change", dbus.FlagNoAutoStart, blob).Store(&tag)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -82,6 +85,64 @@ func (s session) dconf(ctx context.Context, c *change) (snapshot, error) {
 		return nil, errors.New("could not apply the GSettings proxy transaction")
 	}
 	return nil, nil
+}
+
+// Writer/user uses the service's own g_get_user_config_dir(). Pin the
+// unique bus owner so a restart cannot redirect a checked write. The writer
+// exposes no path query. Inspect only its own account's initial directory
+// variables, never a shell or another session's process list.
+func (s session) checkedWriter(ctx context.Context, bus *dbus.Conn) (dbus.BusObject, error) {
+	call := func(method string, args ...any) *dbus.Call {
+		return bus.BusObject().CallWithContext(ctx, "org.freedesktop.DBus."+method, 0, args...)
+	}
+	var name string
+	var creds map[string]dbus.Variant
+	if call("StartServiceByName", dconfWriter, uint32(0)).Err != nil ||
+		call("GetNameOwner", dconfWriter).Store(&name) != nil || !strings.HasPrefix(name, ":") ||
+		call("GetConnectionCredentials", name).Store(&creds) != nil {
+		return nil, errWriter
+	}
+	pid, ok := creds["ProcessID"].Value().(uint32)
+	if !ok || pid == 0 || creds["UnixUserID"].Value() != uint32(os.Getuid()) {
+		return nil, errWriter
+	}
+	proc := filepath.Join("/proc", strconv.FormatUint(uint64(pid), 10))
+	path := filepath.Join(proc, "environ")
+	if !ownedPath(path, 0, os.Getuid()) {
+		return nil, errWriter
+	}
+	env, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errWriter
+	}
+	var home, config string
+	for item := range bytes.SplitSeq(env, []byte{0}) {
+		if v, ok := bytes.CutPrefix(item, []byte("XDG_CONFIG_HOME=")); ok {
+			config = string(v)
+		}
+		if v, ok := bytes.CutPrefix(item, []byte("HOME=")); ok {
+			home = string(v)
+		}
+	}
+	clear(env)
+	if config == "" {
+		config = filepath.Join(home, ".config")
+	}
+	if strings.TrimSuffix(config, "/") != s.config {
+		return nil, errProfile
+	}
+	// A service can also have a different mount namespace.
+	for _, part := range []string{"", "dconf", "dconf/user"} {
+		local, localErr := os.Stat(filepath.Join(s.config, part))
+		remote, remoteErr := os.Stat(filepath.Join(proc, "root", s.config, part))
+		if part != "" && errors.Is(localErr, os.ErrNotExist) && errors.Is(remoteErr, os.ErrNotExist) {
+			break
+		}
+		if localErr != nil || remoteErr != nil || !os.SameFile(local, remote) {
+			return nil, errProfile
+		}
+	}
+	return bus.Object(name, "/ca/desrt/dconf/Writer/user"), nil
 }
 
 // Older DDE installations can have the same schemas but a different

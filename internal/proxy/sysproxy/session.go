@@ -3,6 +3,7 @@ package sysproxy
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net"
 	"net/url"
 	"os"
@@ -32,7 +33,8 @@ const (
 	errDisplay   unavailable = "no local Wayland or X11 display is reachable. Open a terminal on the desktop"
 	errBus       unavailable = "cannot connect to the desktop session bus. Check the user D-Bus service or sign in again"
 	errDesktop   unavailable = "unrecognized desktop proxy backend. Use a supported desktop or the terminal proxy"
-	errConfig    unavailable = "unsafe or inaccessible desktop configuration directory. Check ownership, HOME and XDG_CONFIG_HOME"
+	errACL       unavailable = "cannot safely preserve desktop access rules. Check file and directory ACLs or use the terminal proxy"
+	errConfig    unavailable = "unsafe desktop configuration directory. Check HOME, XDG_CONFIG_HOME and whether only this account can write to it"
 )
 
 var desktopNames = map[string]string{
@@ -41,8 +43,8 @@ var desktopNames = map[string]string{
 }
 
 type session struct {
-	family, config, bus string
-	writerMissing       bool
+	family, config, bus, loginID string
+	writerMissing                bool
 }
 
 func (s session) journalDir() string { return filepath.Join(s.config, "lazyclash", "sysproxy") }
@@ -81,7 +83,7 @@ func detect(ctx context.Context) (session, error) {
 	if err != nil {
 		return session{}, err
 	}
-	s := session{bus: sessionSocket(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), dir, uid)}
+	s := session{loginID: l.id, bus: sessionSocket(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), dir, uid)}
 	if s.bus == "" {
 		return session{}, errBus
 	}
@@ -109,11 +111,11 @@ func detect(ctx context.Context) (session, error) {
 		return s, errConfig
 	}
 	s.config = os.Getenv("XDG_CONFIG_HOME")
-	if !filepath.IsAbs(s.config) {
+	if s.config == "" {
 		s.config = filepath.Join(account.HomeDir, ".config")
 	}
 	s.config = strings.TrimSuffix(s.config, "/")
-	if filepath.Clean(s.config) != s.config || !ownedPath(s.config, os.ModeDir, uid) {
+	if !filepath.IsAbs(s.config) || filepath.Clean(s.config) != s.config || !ownedPath(s.config, os.ModeDir, uid) {
 		return s, errConfig
 	}
 	// store.Lock can create missing directories. Reject redirects and
@@ -148,7 +150,7 @@ func ownedPath(path string, kind os.FileMode, uid int) bool {
 }
 
 func owned(info os.FileInfo, kind os.FileMode, uid int) bool {
-	if info.Mode().Type() != kind || kind == os.ModeDir && info.Mode().Perm()&0002 != 0 {
+	if info.Mode().Type() != kind || kind == os.ModeDir && info.Mode().Perm()&0022 != 0 {
 		return false
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
@@ -159,8 +161,27 @@ func owned(info os.FileInfo, kind os.FileMode, uid int) bool {
 // silently override a read-only file or separate a user's hard links.
 func writableConfig(path string, info os.FileInfo) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && info.Mode().IsRegular() && int(stat.Uid) == os.Getuid() &&
-		stat.Nlink == 1 && info.Mode().Perm()&0200 != 0 && unix.Access(path, unix.W_OK) == nil
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Getuid() || stat.Nlink != 1 ||
+		info.Mode().Perm()&0200 == 0 || unix.Access(path, unix.W_OK) != nil {
+		return false
+	}
+	if info.Mode().Perm()&0022 == 0 {
+		return true
+	}
+	// With umask 0002 dconf-service writes a 0664 database inside its
+	// private 0700 directory. No other account can reach the sole link.
+	dir, err := os.Lstat(filepath.Dir(path))
+	return err == nil && owned(dir, os.ModeDir, os.Getuid()) && dir.Mode().Perm() == 0700
+}
+
+// Replacing an ACL-bearing file using only its mode can grant access to
+// the entire group. A new file may also inherit the directory's default ACL.
+func hasACL(path, kind string) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	_, err := unix.Getxattr(path, "system.posix_acl_"+kind, nil)
+	return !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.ENOTSUP)
 }
 
 // Allow dbus-launch's local filesystem socket as well as the standard user

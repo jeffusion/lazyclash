@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -18,6 +19,8 @@ import (
 )
 
 const maxKConfigSize = 1 << 20
+
+var errKCommit = errors.New("kioslaverc may have changed. Check the Plasma proxy settings before retrying")
 
 // Paths are ordered from lowest priority to the writable user file.
 type kconfigPaths []string
@@ -65,6 +68,9 @@ func readLayer(path string, local bool) (layer, error) {
 	if err != nil || !info.Mode().IsRegular() || local && !writableConfig(path, info) {
 		return l, errKConfig
 	}
+	if local && hasACL(path, "access") {
+		return l, errACL
+	}
 	l.info = info
 	l.data, err = store.ReadObserved(path, info, maxKConfigSize)
 	if err != nil {
@@ -84,6 +90,9 @@ func (paths kconfigPaths) read() (plasmaFile, error) {
 	dir := filepath.Dir(paths[len(paths)-1])
 	if !ownedPath(dir, os.ModeDir, os.Getuid()) || unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
 		return f, errKConfig
+	}
+	if hasACL(dir, "default") {
+		return f, errACL
 	}
 	f.settings = snapshot{}
 	for _, key := range plasmaKeys {
@@ -144,7 +153,7 @@ func (paths kconfigPaths) access(ctx context.Context, c *change) (snapshot, erro
 		return f.settings, f.unchanged()
 	}
 	if !reflect.DeepEqual(f.settings, c.Before) {
-		return nil, errChanged
+		return f.settings, errChanged
 	}
 	return nil, f.publish(ctx, c.After)
 }
@@ -171,7 +180,15 @@ func (f plasmaFile) publish(ctx context.Context, after snapshot) error {
 		}
 		tmp = file.Name()
 		defer os.Remove(tmp)
-		if _, err = file.Write(data); err == nil {
+		// Preserve the original readers. A replacement normally inherits
+		// the process or directory group, which can be different.
+		if l.info != nil && mode&0070 != 0 {
+			err = file.Chown(-1, int(l.info.Sys().(*syscall.Stat_t).Gid))
+		}
+		if err == nil {
+			_, err = file.Write(data)
+		}
+		if err == nil {
 			err = file.Chmod(mode)
 		}
 		// libproxy 0.4 compares whole-second mtimes. Distinguish rapid
@@ -198,11 +215,22 @@ func (f plasmaFile) publish(ctx context.Context, after snapshot) error {
 		err = os.Remove(l.path)
 	case l.info == nil:
 		err = os.Link(tmp, l.path)
+		if err == nil {
+			// Remove the staging link before syncing. A durable extra link
+			// would prevent the recovery reader from accepting the new file.
+			if err := os.Remove(tmp); err != nil {
+				return errKCommit
+			}
+		}
 	default:
 		err = os.Rename(tmp, l.path)
 	}
-	if err != nil || store.SyncDir(dir) != nil {
+	if err != nil {
 		return errKConfig
+	}
+	// Once published, a failed directory sync must keep the staged journal.
+	if err := store.SyncDir(dir); err != nil {
+		return errKCommit
 	}
 	return nil
 }

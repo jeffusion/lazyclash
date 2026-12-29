@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -15,7 +14,7 @@ import (
 
 const (
 	plasmaLayout             = "_file_layout"
-	errKConfig   unavailable = "cannot safely update kioslaverc. Check ownership, permissions and XDG_CONFIG_DIRS"
+	errKConfig   unavailable = "cannot safely update kioslaverc. Check ownership, write permissions and XDG_CONFIG_DIRS"
 	errKiosk     unavailable = "Plasma proxy settings are locked. Check the kioslaverc policy or use the terminal proxy"
 	errKFormat   unavailable = "cannot safely interpret kioslaverc. Check for duplicate or specially encoded proxy settings"
 	errLocked    unavailable = "kioslaverc is busy. Close the Plasma proxy settings panel and retry"
@@ -101,11 +100,7 @@ func plasmaTarget(original snapshot, ep endpoint) snapshot {
 			hosts = strings.Split(base, ",")
 		}
 	}
-	for _, host := range ep.Bypass {
-		if !slices.Contains(hosts, host) {
-			hosts = append(hosts, host)
-		}
-	}
+	hosts = mergeHosts(hosts, ep.Bypass)
 	address := proxy.Host + " " + strconv.Itoa(port)
 	http, socks := field{"http://" + address, true}, field{"socks://" + address, true}
 	return snapshot{plasmaLayout: {"group", false}, "ProxyType": {"1", true}, "httpProxy": http, "httpsProxy": http, "ftpProxy": http,

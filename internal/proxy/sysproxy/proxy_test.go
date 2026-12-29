@@ -1,16 +1,49 @@
 package sysproxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
+
+// t.TempDir follows the test runner's umask. Desktop fixtures must
+// start with a private directory even on systems with umask 0002.
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	testutil.NoError(t, os.Chmod(dir, 0700))
+	return dir
+}
+
+func checkConfigACLs(t *testing.T, file string, read func() error) {
+	t.Helper()
+	tool, err := exec.LookPath("setfacl")
+	if err != nil {
+		t.Skip("optional POSIX ACL tools not installed")
+	}
+	dir := filepath.Dir(file)
+	testutil.NoError(t, read())
+	for _, tc := range []struct{ path, acl string }{
+		{file, "u:65532:r--"}, {dir, "d:u:65532:r--"},
+	} {
+		if err := exec.CommandContext(t.Context(), tool, "-m", tc.acl, tc.path).Run(); err != nil {
+			t.Skip("POSIX ACLs not available on this filesystem")
+		}
+		if err := read(); err != errACL {
+			t.Fatal("accepted a configuration that would change access on replacement")
+		}
+		testutil.NoError(t, exec.CommandContext(t.Context(), tool, "-b", tc.path).Run())
+	}
+}
 
 type fakeDesktop struct {
 	live        snapshot
@@ -43,7 +76,7 @@ func (f *fakeDesktop) backend(ctx context.Context, req *change) (snapshot, error
 		f.beforeWrite()
 	}
 	if !reflect.DeepEqual(f.live, req.Before) {
-		return nil, errChanged
+		return maps.Clone(f.live), errChanged
 	}
 	f.live = maps.Clone(req.After)
 	if f.afterWrite != nil {
@@ -106,6 +139,7 @@ func TestReconcileCannotAcquireOrReplaceAnExternalProxy(t *testing.T) {
 		t.Fatalf("foreign acquisition: %v", err)
 	}
 	testutil.NoError(t, update("two", 0, true))
+	testutil.NoError(t, update("one", -1, true))
 	s, err := m.inspect(ctx, "one")
 	if err != nil || !s.Applied || s.Port != 17890 {
 		t.Fatalf("changed another owner's proxy: %+v, %v", s, err)
@@ -300,6 +334,9 @@ func TestProxyReadbackFailureDoesNotReportSuccess(t *testing.T) {
 	if err := m.update(t.Context(), "owner", 18001, nil, false); err == nil {
 		t.Fatal("write accepted without observing the requested group of settings")
 	}
+	// Undo the external edit before a separate inspection. The failed
+	// readback already observed it and must have retired the target.
+	f.live["https.port"] = field{float64(18001), true}
 	if s, err := m.inspect(t.Context(), "owner"); err != nil || s.Applied || !s.Conflict {
 		t.Fatalf("partial readback: %+v, %v", s, err)
 	}
@@ -423,5 +460,155 @@ func TestDesktopJournalFollowsSettingsDatabase(t *testing.T) {
 	}
 	if err := shared.update(ctx, "one", 0, nil, false); err != nil || !reflect.DeepEqual(f.live, original) {
 		t.Fatalf("release from second desktop: %v", err)
+	}
+}
+
+func TestObservedExternalEditEndsWriteAuthority(t *testing.T) {
+	for _, observe := range []string{"inspect", "reconcile", "before_write", "readback"} {
+		t.Run(observe, func(t *testing.T) {
+			m, f := newFake(t)
+			ctx := t.Context()
+			testutil.NoError(t, m.update(ctx, "owner", 18001, nil, false))
+			old := maps.Clone(f.live)
+			edit := func() { f.live["mode"] = field{"auto", true} }
+			switch observe {
+			case "inspect":
+				edit()
+				s, err := m.inspect(ctx, "owner")
+				if err != nil || !s.Conflict || !s.Owned {
+					t.Fatalf("external PAC not reported: %+v %v", s, err)
+				}
+			case "reconcile":
+				edit()
+				testutil.NoError(t, m.update(ctx, "owner", 18002, nil, true))
+			case "before_write", "readback":
+				if observe == "before_write" {
+					f.beforeWrite = edit
+				} else {
+					f.afterWrite = edit
+				}
+				if err := m.update(ctx, "owner", 18002, nil, true); err == nil {
+					t.Fatal("write raced with an external edit")
+				}
+				f.beforeWrite, f.afterWrite = nil, nil
+			}
+			// A control panel can restore the very same values later. That
+			// is still an external configuration, even across restarts.
+			f.live = maps.Clone(old)
+			testutil.NoError(t, m.update(ctx, "owner", 18002, nil, true))
+			testutil.NoError(t, m.update(ctx, "owner", 0, nil, false))
+			if !reflect.DeepEqual(f.live, old) {
+				t.Fatal("an observed external edit did not end ownership")
+			}
+		})
+	}
+}
+
+func TestNotificationFailureCannotReclaimPreviousEndpoint(t *testing.T) {
+	for _, port := range []int{0, 18002} {
+		m, f := newFake(t)
+		ctx := t.Context()
+		m.refresh = func(context.Context) error { return nil }
+		testutil.NoError(t, m.update(ctx, "owner", 18001, nil, false))
+		old := maps.Clone(f.live)
+		notifyErr := errors.New("notification failed")
+		m.refresh = func(context.Context) error { return notifyErr }
+		if err := m.update(ctx, "owner", port, nil, false); !errors.Is(err, notifyErr) {
+			t.Fatal(err)
+		}
+		f.live = maps.Clone(old)
+		m.refresh = func(context.Context) error { return nil }
+		testutil.NoError(t, m.update(ctx, "owner", 18003, nil, true))
+		testutil.NoError(t, m.update(ctx, "owner", 0, nil, false))
+		if !reflect.DeepEqual(f.live, old) {
+			t.Errorf("reclaimed previous endpoint after confirmed change to %d", port)
+		}
+	}
+}
+
+func TestInterruptedReleaseCannotBecomeAnEnable(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		m, f := newFake(t)
+		ctx := t.Context()
+		original := maps.Clone(f.live)
+		testutil.NoError(t, m.update(ctx, "owner", 18001, nil, false))
+		m.access = func(ctx context.Context, req *change) (snapshot, error) {
+			if req == nil {
+				return f.backend(ctx, nil)
+			}
+			if committed {
+				_, _ = f.backend(ctx, req)
+			}
+			return nil, context.Canceled
+		}
+		if err := m.update(ctx, "owner", 0, nil, false); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		m.access = f.backend
+		if status, err := m.inspect(ctx, "owner"); err != nil || status.Restoring == committed {
+			t.Fatalf("interrupted release not identified: %+v %v", status, err)
+		}
+		testutil.NoError(t, m.update(ctx, "owner", -1, nil, true))
+		status, err := m.inspect(ctx, "owner")
+		if err != nil || status.Owned || !reflect.DeepEqual(f.live, original) {
+			t.Errorf("interrupted release (committed=%t): %+v, %v", committed, status, err)
+		}
+	}
+}
+
+func TestRejectedWriteDoesNotReserveAnEndpoint(t *testing.T) {
+	for _, old := range []int{0, 18001} {
+		m, f := newFake(t)
+		ctx := t.Context()
+		target := m.target(f.live, endpoint{Port: 18002})
+		if old != 0 {
+			testutil.NoError(t, m.update(ctx, "owner", old, nil, false))
+		}
+		f.beforeWrite = func() { f.live = maps.Clone(target) }
+		if err := m.update(ctx, "owner", 18002, nil, false); !errors.Is(err, errChanged) {
+			t.Fatal(err)
+		}
+		f.beforeWrite = nil
+		s, err := m.inspect(ctx, "owner")
+		if err != nil || !s.Conflict || s.Applied || s.Owned != (old != 0) {
+			t.Errorf("rejected target became ours: %+v %v", s, err)
+		}
+		testutil.NoError(t, m.update(ctx, "owner", 0, nil, false))
+		if !reflect.DeepEqual(f.live, target) {
+			t.Errorf("release overwrote the external target after rejecting write from %d", old)
+		}
+	}
+}
+
+func TestIncompleteOverrideCannotResetAUserValue(t *testing.T) {
+	m, f := newFake(t)
+	testutil.NoError(t, m.update(t.Context(), "owner", 18001, nil, false))
+	path := m.path()
+	raw, err := os.ReadFile(path)
+	testutil.NoError(t, err)
+	// The rest of the record still decodes, but the true flag is lost.
+	broken := bytes.Replace(raw, []byte(`"old.invalid","user":true`), []byte(`"old.invalid"`), 1)
+	if bytes.Equal(raw, broken) {
+		t.Fatal("missing fixture field")
+	}
+	testutil.NoError(t, os.WriteFile(path, broken, 0600))
+	before := maps.Clone(f.live)
+	if err := m.update(t.Context(), "owner", 0, nil, false); err == nil || !reflect.DeepEqual(before, f.live) {
+		t.Fatal("a missing override flag reset a user setting")
+	}
+}
+
+func TestDesktopBypassPreservesExistingDuplicatesAndBoundsAdditions(t *testing.T) {
+	base := []string{"one", "one", "two"}
+	got := mergeHosts(base, []string{"two", "three", "three"})
+	if !reflect.DeepEqual(got, []string{"one", "one", "two", "three"}) || len(base) != 3 {
+		t.Fatalf("bypass merge = %v", got)
+	}
+	list := []string{"localhost", "127.0.0.1", "::1"}
+	for i := range 2048 {
+		list = append(list, fmt.Sprintf("h%06d", i))
+	}
+	if !(endpoint{18001, list}).valid() || (endpoint{18001, append(list, "extra")}).valid() {
+		t.Fatal("system bypass budget must count only custom entries")
 	}
 }

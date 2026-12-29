@@ -10,6 +10,10 @@ import (
 
 const proxyGroup = "[Proxy Settings]"
 
+// Match QByteArrayView::trimmed, not the Unicode whitespace set. A
+// non-breaking space, for example, is a real byte in a KConfig key.
+func trimKConfig(text string) string { return strings.Trim(text, " \t\r\n\v\f") }
+
 // Preserve unrelated bytes instead of round-tripping an entire KConfig
 // file through an INI codec. Only plain, unambiguous keys can be managed.
 type kconfig struct {
@@ -34,7 +38,7 @@ func parseKConfig(data []byte) (kconfig, error) {
 		}
 		i := len(doc.lines)
 		doc.lines = append(doc.lines, line)
-		text := strings.TrimSpace(line)
+		text := trimKConfig(line)
 		switch {
 		case text == "" || strings.HasPrefix(text, "#"):
 			continue
@@ -42,7 +46,7 @@ func parseKConfig(data []byte) (kconfig, error) {
 			if text == "[$i]" || text == proxyGroup+"[$i]" {
 				return kconfig{}, errKiosk
 			}
-			if !strings.HasSuffix(text, "]") || strings.Contains(text, `\`) || strings.HasPrefix(text, "[$") ||
+			if !strings.HasSuffix(text, "]") || strings.Contains(text, `\`) || strings.HasPrefix(text, "[$") || strings.HasPrefix(text, "[]") ||
 				strings.HasPrefix(text, proxyGroup+"[$") {
 				return kconfig{}, errKFormat
 			}
@@ -56,9 +60,9 @@ func parseKConfig(data []byte) (kconfig, error) {
 			continue
 		}
 		name, value, ok := strings.Cut(text, "=")
-		name = strings.TrimSpace(name)
+		name = trimKConfig(name)
 		key, _, flags := strings.Cut(name, "[")
-		key = strings.TrimSpace(key)
+		key = trimKConfig(key)
 		if inside && strings.Contains(name, `\`) {
 			return kconfig{}, errKFormat
 		}
@@ -73,7 +77,7 @@ func parseKConfig(data []byte) (kconfig, error) {
 		if _, duplicate := doc.keys[key]; !inside || !ok || duplicate || flags || strings.ContainsAny(value, "\\\r") {
 			return kconfig{}, errKFormat
 		}
-		doc.keys[key], doc.values[key] = i, strings.TrimSpace(value)
+		doc.keys[key], doc.values[key] = i, trimKConfig(value)
 	}
 	return doc, nil
 }
@@ -101,7 +105,7 @@ func (d kconfig) render(after snapshot) []byte {
 	for _, key := range plasmaKeys {
 		entry := after[key]
 		i, present := d.keys[key]
-		if entry.User == present && (!present || entry.Value == d.values[key]) {
+		if !entry.User && !present {
 			continue
 		}
 		var line string
@@ -138,7 +142,7 @@ func (d kconfig) render(after snapshot) []byte {
 		// Remove the group we added only if there is nothing left in it.
 		empty := true
 		for _, line := range lines[d.group+1:] {
-			if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			if strings.HasPrefix(trimKConfig(line), "[") {
 				break
 			}
 			if line != "" {

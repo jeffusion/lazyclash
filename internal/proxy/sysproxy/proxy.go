@@ -2,6 +2,7 @@
 package sysproxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ type Status struct {
 	Applied                             bool   `json:"applied"`
 	Conflict                            bool   `json:"conflict"`
 	Port                                int    `json:"port,omitempty"`
+	Restoring                           bool   `json:"-"`
 	RefreshPending                      bool   `json:"refresh_pending,omitempty"`
 	Detail                              string `json:"detail,omitempty"`
 }
@@ -38,24 +40,46 @@ func (e endpoint) valid() bool {
 	if e.Port < 1 || e.Port > 65535 {
 		return false
 	}
-	for _, host := range e.Bypass {
-		normalized, err := proxy.NormalizeBypass(proxy.SystemBypass, host)
-		if err != nil || normalized != host || host == "" || strings.Contains(host, ",") {
-			return false
+	if len(e.Bypass) == 0 {
+		return true
+	}
+	list := strings.Join(e.Bypass, ",")
+	// The application prepends loopback exemptions to the configured
+	// list. Only the latter consumes the user's 16 KiB preference budget.
+	custom := strings.TrimPrefix(list, proxy.Bypass+",")
+	normalized, err := proxy.NormalizeBypass(proxy.SystemBypass, custom)
+	return err == nil && custom != "" && custom == normalized && proxy.BypassCount(list) == len(e.Bypass)
+}
+
+// Keep desktop entries verbatim, including duplicates. Index only the
+// bounded additions, then append missing ones in their configured order.
+func mergeHosts[T comparable](base, additions []T) []T {
+	remaining := make(map[T]bool, len(additions))
+	for _, v := range additions {
+		remaining[v] = true
+	}
+	for _, v := range base {
+		delete(remaining, v)
+	}
+	hosts := make([]T, len(base), len(base)+len(remaining))
+	copy(hosts, base)
+	for _, v := range additions {
+		if remaining[v] {
+			hosts = append(hosts, v)
+			delete(remaining, v)
 		}
 	}
-	return true
+	return hosts
 }
 
 type journal struct {
 	Owner    string   `json:"owner"`
 	Original snapshot `json:"original"`
-	Target   endpoint `json:"target"`
-	// Either complete transaction can be live after interruption.
-	Previous *endpoint `json:"previous,omitempty"`
-	// A KIO notification can fail independently of the configuration write.
-	RefreshPending bool `json:"refresh_pending,omitempty"`
-	Restoring      bool `json:"restoring,omitempty"`
+	// A nil target means release. Only an interrupted update or release
+	// can still own Previous. Once both are nil no endpoint can be reclaimed.
+	Target         *endpoint `json:"target"`
+	Previous       *endpoint `json:"previous,omitempty"`
+	RefreshPending bool      `json:"refresh_pending,omitempty"`
 }
 
 var (
@@ -71,8 +95,7 @@ type field struct {
 type snapshot map[string]field
 
 type change struct {
-	Before snapshot `json:"before"`
-	After  snapshot `json:"after"`
+	Before, After snapshot
 }
 
 // A settings database may be shared by different desktop environments.
@@ -138,39 +161,50 @@ func Inspect(ctx context.Context, owner string) (Status, error) {
 }
 
 func (m manager) inspect(ctx context.Context, owner string) (Status, error) {
-	unlock, err := store.ReadLock(ctx, m.dir)
-	if err != nil {
-		return Status{}, err
-	}
-	record, raw, recordErr := m.load()
-	if record != nil && record.Owner == owner && record.Previous != nil {
-		// Observing the new port can complete an interrupted transaction.
-		// Take the writer lock before reading desktop state and reload the
-		// journal in case another operation finished while switching locks.
-		unlock()
-		unlock, err = store.Lock(ctx, m.dir)
+	// Observing an edit can retire ownership. Serialize that decision with
+	// writers, but never create a directory or lock for an unowned desktop.
+	var record *journal
+	var raw []byte
+	var recordErr error
+	if _, err := os.Lstat(m.path()); !errors.Is(err, os.ErrNotExist) {
+		unlock, err := store.Lock(ctx, m.dir)
 		if err != nil {
 			return Status{}, err
 		}
+		defer unlock()
 		record, raw, recordErr = m.load()
 	}
-	defer unlock()
 	live, err := m.access(ctx, nil)
 	if errors.Is(err, errUnavailable) && (record == nil || record.Owner != owner) {
 		return Status{Desktop: m.desktop, Detail: err.Error()}, nil
 	}
 	if err != nil {
-		return Status{}, err
+		return Status{Desktop: m.desktop}, err
 	}
 	if recordErr != nil {
 		return Status{Available: true, Desktop: m.desktop}, recordErr
 	}
-	status, _, err := m.observeLocked(record, raw, live, owner)
-	return status, err
+	s, _, err := m.observeLocked(record, raw, live, owner)
+	if s.Conflict {
+		s.Detail = "desktop proxy settings are managed elsewhere or have changed"
+	}
+	s.LiveBypass, s.HiddenBypass, s.ReversedBypass = readBypass(live)
+	inherited, reversed := s.LiveBypass, s.ReversedBypass
+	if s.Owned {
+		var hidden bool
+		inherited, hidden, reversed = readBypass(record.Original)
+		s.HiddenBypass = s.HiddenBypass || hidden
+	}
+	if !reversed {
+		s.InheritedBypass = inherited
+	}
+	return s, err
 }
 
+func (m manager) path() string { return filepath.Join(m.dir, m.database+".json") }
+
 func (m manager) load() (*journal, []byte, error) {
-	path := filepath.Join(m.dir, m.database+".json")
+	path := m.path()
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -183,12 +217,15 @@ func (m manager) load() (*journal, []byte, error) {
 		return nil, nil, err
 	}
 	var j journal
-	if json.Unmarshal(raw, &j) != nil || j.Owner == "" || !j.Target.valid() ||
-		j.Previous != nil && !j.Previous.valid() || j.Restoring && !j.RefreshPending ||
-		j.RefreshPending && m.refresh == nil || !m.canTakeOver(j.Original) {
-		return nil, nil, errors.New("invalid desktop proxy ownership record")
+	// Only accept the exact private representation we write. A dropped
+	// "user" flag, for example, would reset a key instead of restoring it.
+	if json.Unmarshal(raw, &j) == nil && j.Owner != "" && (j.Target == nil || j.Target.valid()) &&
+		(j.Previous == nil || j.Previous.valid()) && (!j.RefreshPending || m.refresh != nil) && m.canTakeOver(j.Original) {
+		if encoded, err := json.Marshal(&j); err == nil && bytes.Equal(encoded, raw) {
+			return &j, raw, nil
+		}
 	}
-	return &j, raw, nil
+	return nil, nil, errors.New("invalid desktop proxy ownership record. Check the proxy in desktop settings before removing the damaged record")
 }
 
 // After resetting a key its inherited default may have changed since takeover.
@@ -207,45 +244,44 @@ func sameOverrides(a, b snapshot) bool {
 
 func (m manager) observeLocked(j *journal, raw []byte, live snapshot, owner string) (Status, []byte, error) {
 	s := Status{Available: true, Desktop: m.desktop}
-	base := live
-	if j != nil && j.Owner == owner {
-		base = j.Original
+	if j == nil || j.Owner != owner {
+		s.Conflict = j != nil || !m.canTakeOver(live)
+		return s, raw, nil
 	}
-	s.LiveBypass, s.HiddenBypass, s.ReversedBypass = readBypass(live)
-	inherited, hidden, reversed := readBypass(base)
-	if !reversed {
-		s.InheritedBypass = inherited
-	}
-	s.HiddenBypass = s.HiddenBypass || hidden
-	switch {
-	case j == nil:
-		s.Conflict = !m.canTakeOver(live)
-	case j.Owner != owner:
-		s.Conflict = true
-	default:
-		s.Owned = true
-		for _, active := range []*endpoint{&j.Target, j.Previous} {
-			if active == nil || !reflect.DeepEqual(live, m.target(j.Original, *active)) {
-				continue
-			}
-			s.Bypass = strings.Join(active.Bypass, ",")
-			s.Applied, s.Port, s.RefreshPending = true, active.Port, j.RefreshPending
-			if j.Previous != nil {
-				// After observing a complete transaction the other version
-				// must be treated as an external edit, even at the same port.
-				j.Target, j.Previous = *active, nil
-				updated, err := saveJournal(filepath.Join(m.dir, m.database+".json"), j, raw)
-				return s, updated, err
-			}
+
+	s.Owned = true
+	for _, active := range []*endpoint{j.Target, j.Previous} {
+		if active == nil || !reflect.DeepEqual(live, m.target(j.Original, *active)) {
+			continue
+		}
+		s.Bypass = strings.Join(active.Bypass, ",")
+		s.Applied, s.Port, s.RefreshPending = true, active.Port, j.RefreshPending
+		s.Restoring = j.Target == nil
+		if j.Previous == nil || s.Restoring {
 			return s, raw, nil
 		}
-		s.Conflict = !sameOverrides(j.Original, live) || !m.canTakeOver(live)
-		s.RefreshPending = j.Restoring && !s.Conflict
+		j.Target, j.Previous = active, nil
+		raw, err := saveJournal(m.path(), j, raw)
+		return s, raw, err
 	}
-	if s.Conflict {
-		s.Detail = "desktop proxy settings are managed elsewhere or have changed"
+
+	original := sameOverrides(j.Original, live)
+	s.Conflict = !original || !m.canTakeOver(live)
+	if original && j.Target == nil && j.Previous != nil && !j.RefreshPending {
+		// The release committed before interruption. No notification left.
+		s.Owned = false
+		return s, nil, store.Remove(m.path(), raw)
 	}
-	return s, raw, nil
+	s.RefreshPending = original && j.Target == nil && j.RefreshPending
+	s.Restoring = s.RefreshPending
+	if j.Target == nil && j.Previous == nil && j.RefreshPending == s.RefreshPending {
+		return s, raw, nil
+	}
+	// Retire both candidates permanently. A later external edit might
+	// recreate the same values, but cannot re-authorize automatic writes.
+	j.Target, j.Previous, j.RefreshPending = nil, nil, s.RefreshPending
+	raw, err := saveJournal(m.path(), j, raw)
+	return s, raw, err
 }
 
 // Reversed KDE exceptions name destinations to proxy. They are shown as such
@@ -278,7 +314,8 @@ func Set(ctx context.Context, owner string, port int, bypass []string) error {
 }
 
 // Reconcile updates only an unchanged, currently applied proxy owned by this
-// instance. The ownership check and update are serialized with explicit Set.
+// instance. A port of -1 means the listener is unconfirmed. In that case
+// only finish an already requested release, rechecked under the same lock.
 func Reconcile(ctx context.Context, owner string, port int, bypass []string) error {
 	m, err := current(ctx)
 	if errors.Is(err, errUnavailable) {
@@ -292,10 +329,10 @@ func Reconcile(ctx context.Context, owner string, port int, bypass []string) err
 
 func (m manager) update(ctx context.Context, owner string, port int, bypass []string, automatic bool) error {
 	next := endpoint{port, bypass}
-	if owner == "" || port != 0 && !next.valid() {
+	if owner == "" || port != 0 && !(automatic && port == -1) && !next.valid() {
 		return errors.New("invalid desktop proxy owner, port or bypass list")
 	}
-	path := filepath.Join(m.dir, m.database+".json")
+	path := m.path()
 	if automatic || port == 0 {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			return nil
@@ -312,8 +349,17 @@ func (m manager) update(ctx context.Context, owner string, port int, bypass []st
 	if err != nil {
 		return err
 	}
-	if automatic && (record == nil || record.Owner != owner) {
-		return nil
+	if automatic || port == 0 {
+		if record == nil || record.Owner != owner {
+			return nil
+		}
+		if record.Target == nil && record.Previous == nil && !record.RefreshPending {
+			// A detached record has no permission to touch the desktop.
+			if automatic {
+				return nil
+			}
+			return store.Remove(path, raw)
+		}
 	}
 	live, err := m.access(ctx, nil)
 	if err != nil {
@@ -323,70 +369,58 @@ func (m manager) update(ctx context.Context, owner string, port int, bypass []st
 	if err != nil {
 		return err
 	}
-	if automatic && record.Restoring {
-		// Finish a previously requested release even if the core restarted.
+	if automatic && status.Restoring {
+		// Finish the release even if the core has restarted.
 		port = 0
 	}
-	if automatic && !status.Applied && !(record.Restoring && !status.Conflict) {
+	if automatic && (port < 0 || !status.Applied && !status.RefreshPending) {
 		return nil
 	}
-	if port == 0 {
-		if !status.Owned {
-			return nil
-		}
-		if status.Applied {
-			if m.refresh != nil && !record.Restoring {
-				record.Restoring, record.RefreshPending = true, true
-				raw, err = saveJournal(path, record, raw)
-				if err != nil {
-					return err
-				}
-			}
-			if err := m.replace(ctx, live, record.Original); err != nil {
-				return err
-			}
-		}
-		if record.RefreshPending && !status.Conflict && m.refresh != nil {
-			if err := m.refresh(ctx); err != nil {
-				return err
-			}
-		}
-		// An external change relinquishes the entire group. Restoring even
-		// individually unchanged fields could break the new configuration.
-		return store.Remove(path, raw)
+	if port == 0 && !status.Owned {
+		return nil
 	}
-	if status.Conflict {
+	if port != 0 && status.Conflict {
 		return errChanged
 	}
-	if !status.Applied {
-		// An unapplied transaction may predate a change in inherited defaults.
-		record = &journal{Owner: owner, Original: live}
-	}
-	if !status.Applied || record.Target.Port != port || !slices.Equal(record.Target.Bypass, bypass) || record.Restoring {
-		record.Previous = nil
+
+	var after snapshot
+	if port == 0 {
 		if status.Applied {
-			previous := record.Target
-			record.Previous = &previous
+			after = record.Original
 		}
-		record.Target = next
-		record.RefreshPending, record.Restoring = m.refresh != nil, false
-		raw, err = saveJournal(path, record, raw)
+	} else if !status.Applied || status.Restoring || record.Target.Port != port || !slices.Equal(record.Target.Bypass, bypass) {
+		if !status.Applied {
+			record = &journal{Owner: owner, Original: live}
+		}
+		after = m.target(record.Original, next)
+	}
+	if after != nil {
+		if record.Target != nil {
+			record.Previous = record.Target
+		}
+		record.Target = nil
+		if port != 0 {
+			record.Target = &next
+		}
+		record.RefreshPending = m.refresh != nil
+		raw, err = m.apply(ctx, record, raw, change{live, after})
 		if err != nil {
 			return err
 		}
-		if err := m.replace(ctx, live, m.target(record.Original, next)); err != nil {
-			return err
-		}
 	}
+	// Readback has confirmed the new values. Regardless of notification
+	// success, the previous endpoint is no longer ours.
 	if record.RefreshPending {
-		if err := m.refresh(ctx); err != nil {
-			return err
-		}
-	} else if record.Previous == nil {
-		return nil
+		err = m.refresh(ctx)
 	}
-	record.Previous, record.RefreshPending = nil, false
-	_, err = saveJournal(path, record, raw)
+	if port == 0 && err == nil {
+		return store.Remove(path, raw)
+	}
+	if record.Previous != nil || record.RefreshPending && err == nil {
+		record.Previous, record.RefreshPending = nil, err != nil
+		_, saveErr := saveJournal(path, record, raw)
+		return errors.Join(err, saveErr)
+	}
 	return err
 }
 
@@ -395,20 +429,43 @@ func saveJournal(path string, record *journal, previous []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return raw, store.Replace(path, raw, previous, 0600)
+	return raw, store.ReplaceWithLimit(path, raw, previous, 0600, store.MaxReadSize)
 }
 
-func (m manager) replace(ctx context.Context, before, after snapshot) error {
-	// Compare all managed fields again in the writer, immediately before apply.
-	if _, err := m.access(ctx, &change{before, after}); err != nil {
-		return err
+func (m manager) apply(ctx context.Context, j *journal, old []byte, c change) ([]byte, error) {
+	path := m.path()
+	raw, err := saveJournal(path, j, old)
+	if err != nil {
+		return nil, err
+	}
+	if observed, err := m.access(ctx, &c); err != nil {
+		// Only these errors guarantee that publication was rejected. Don't
+		// claim a matching endpoint written by the editor that won the race.
+		// On timeout or ambiguous I/O failure, keep both recovery candidates.
+		if errors.Is(err, errChanged) || errors.Is(err, errUnavailable) {
+			if old == nil {
+				return nil, errors.Join(err, store.Remove(path, raw))
+			}
+			// Both backends return the conflicting snapshot on a failed
+			// comparison of managed fields. A busy file or changed metadata
+			// alone does not show that the old endpoint was edited.
+			if observed != nil && errors.Is(err, errChanged) {
+				_, saveErr := saveJournal(path, &journal{Owner: j.Owner, Original: j.Original}, raw)
+				return nil, errors.Join(err, saveErr)
+			}
+			return nil, errors.Join(err, store.Replace(path, old, raw, 0600))
+		}
+		return nil, err
 	}
 	live, err := m.access(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !sameOverrides(after, live) {
-		return errors.New("desktop did not confirm the requested proxy settings")
+	if !sameOverrides(c.After, live) {
+		// Even a failed confirmation is an observation. Only retain the
+		// previous endpoint if the complete previous change is still live.
+		_, _, observeErr := m.observeLocked(j, raw, live, j.Owner)
+		return nil, errors.Join(errors.New("desktop did not confirm the requested proxy settings"), observeErr)
 	}
-	return nil
+	return raw, nil
 }

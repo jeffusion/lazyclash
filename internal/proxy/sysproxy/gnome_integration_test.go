@@ -4,6 +4,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -22,7 +23,9 @@ import (
 // desktop storage and writer behind the session guard in this one fixture.
 func testGSettings(t *testing.T) desktopSettings {
 	t.Helper()
-	s := session{family: "gnome", config: filepath.Join(os.Getenv("HOME"), ".config"),
+	config, err := os.UserConfigDir()
+	testutil.NoError(t, err)
+	s := session{family: "gnome", config: config,
 		bus: sessionSocket(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), os.Getenv("XDG_RUNTIME_DIR"), os.Getuid())}
 	if s.bus == "" {
 		t.Fatal("requires the test user's session bus")
@@ -49,16 +52,7 @@ func TestGnomeSessionIntegration(t *testing.T) {
 	}
 	m.dir = t.TempDir()
 	if mode == "isolated" && os.Getenv("LAZYCLASH_PRIVATE_DCONF") == "" {
-		home := t.TempDir()
-		testutil.NoError(t, os.Mkdir(filepath.Join(home, ".config"), 0700))
-		cmd := exec.CommandContext(ctx, "/usr/bin/dbus-run-session", "--", os.Args[0],
-			"-test.run", "^TestGnomeSessionIntegration$", "-test.v")
-		cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + home + "/.config",
-			"XDG_CURRENT_DESKTOP=GNOME", "PATH=/usr/bin:/bin", "LAZYCLASH_TEST_DESKTOP_PROXY=isolated",
-			"LAZYCLASH_PRIVATE_DCONF=1", "LAZYCLASH_TEST_DESKTOP_CLIENT=" + testClientPath(t)}
-		out, err := cmd.CombinedOutput()
-		t.Logf("%s", out)
-		testutil.NoError(t, err)
+		runPrivateDconf(t, ctx, ".config")
 		return
 	}
 	if mode == "isolated" {
@@ -258,4 +252,87 @@ func TestDesktopFirefoxIntegration(t *testing.T) {
 		t.Fatal("Firefox integration did not restore the original field values and inherited settings")
 	}
 	checkExternalGSettingsEdit(t, ctx, m, client.first, client.second)
+}
+
+// The disposable desktop itself sets up the initial and external values.
+// This deliberately bypasses ownership while using the same backend checks.
+func (m manager) replace(ctx context.Context, before, after snapshot) error {
+	if _, err := m.access(ctx, &change{before, after}); err != nil {
+		return err
+	}
+	live, err := m.access(ctx, nil)
+	if err == nil && !sameOverrides(after, live) {
+		return errors.New("test fixture was not applied")
+	}
+	return err
+}
+
+// The service is started by a private bus in one home. Reproduce a caller
+// with a different HOME and XDG_CONFIG_HOME on precisely that same bus.
+func TestDconfWriterUsesTheObservedDatabase(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Getenv("LAZYCLASH_TEST_DESKTOP_PROXY") != "isolated" {
+		t.Skip("requires an isolated dconf service")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if os.Getenv("LAZYCLASH_PRIVATE_DCONF") == "" {
+		runPrivateDconf(t, ctx, "custom-config")
+		return
+	}
+	writer := testGSettings(t)
+	original, err := writer.access(ctx, nil)
+	testutil.NoError(t, err)
+	t.Run("mismatched directory", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		testutil.NoError(t, os.Mkdir(os.Getenv("XDG_CONFIG_HOME"), 0700))
+		m := manager{dir: t.TempDir(), desktopSettings: testGSettings(t)}
+		if err := m.update(ctx, "isolated", 18882, nil, false); !errors.Is(err, errProfile) {
+			t.Errorf("mismatched writer result: %v", err)
+		}
+		if _, err := os.Lstat(m.path()); !errors.Is(err, os.ErrNotExist) {
+			t.Error("rejected acquisition left an ownership record")
+		}
+		if _, err := os.Lstat(filepath.Join(home, ".config/dconf/user")); !errors.Is(err, os.ErrNotExist) {
+			t.Error("mismatched operation created the reader database")
+		}
+	})
+	live, err := writer.access(ctx, nil)
+	if err != nil || !reflect.DeepEqual(live, original) {
+		t.Fatalf("a different dconf database was modified: %v", err)
+	}
+	// Non-default XDG_CONFIG_HOME is safe when both ends agree.
+	m := manager{dir: t.TempDir(), desktopSettings: writer}
+	testutil.NoError(t, m.update(ctx, "isolated", 18882, nil, false))
+	after := m.target(original, endpoint{Port: 18882})
+	if got, err := writer.access(ctx, &change{original, after}); !errors.Is(err, errChanged) || !reflect.DeepEqual(got, after) {
+		t.Fatalf("missing conflicting dconf snapshot: %v", err)
+	}
+	testutil.NoError(t, m.update(ctx, "isolated", 0, nil, false))
+	live, err = writer.access(ctx, nil)
+	if err != nil || !reflect.DeepEqual(live, original) {
+		t.Fatalf("custom configuration directory did not round trip: %v", err)
+	}
+	t.Run("ACLs", func(t *testing.T) {
+		checkConfigACLs(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dconf/user"), func() error {
+			_, err := writer.access(ctx, nil)
+			return err
+		})
+	})
+}
+
+func runPrivateDconf(t *testing.T, ctx context.Context, configName string) {
+	t.Helper()
+	home := t.TempDir()
+	config := filepath.Join(home, configName)
+	testutil.NoError(t, os.Mkdir(config, 0700))
+	cmd := exec.CommandContext(ctx, "/usr/bin/dbus-run-session", "--", os.Args[0],
+		"-test.run", "^"+t.Name()+"$", "-test.v")
+	cmd.Env = []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_CONFIG_HOME=" + config,
+		"XDG_CURRENT_DESKTOP=GNOME", "PATH=/usr/bin:/bin", "LAZYCLASH_TEST_DESKTOP_PROXY=isolated",
+		"LAZYCLASH_PRIVATE_DCONF=1", "LAZYCLASH_TEST_DESKTOP_CLIENT=" + os.Getenv("LAZYCLASH_TEST_DESKTOP_CLIENT")}
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	testutil.NoError(t, err)
 }

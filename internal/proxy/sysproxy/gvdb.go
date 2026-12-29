@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const maxGVDBBlock = 4 << 20
+
 const errDatabase unavailable = "cannot safely read desktop settings. Check the dconf database and its permissions"
 
 type gvdb struct {
@@ -40,6 +42,10 @@ func openGVDB(path string, user bool) (*gvdb, error) {
 		f.Close()
 		return nil, errDatabase
 	}
+	if user && hasACL(path, "access") {
+		f.Close()
+		return nil, errACL
+	}
 	if _, err = f.ReadAt(header[:], 0); err != nil || string(header[:16]) != "GVariant\x00\x00\x00\x00\x00\x00\x00\x00" {
 		f.Close()
 		return nil, errDatabase
@@ -53,7 +59,7 @@ func openGVDB(path string, user bool) (*gvdb, error) {
 
 func (db *gvdb) read(ptr []byte) ([]byte, error) {
 	start, end := u32(ptr), u32(ptr[4:])
-	if start < 24 || end < start || end-start > 4<<20 {
+	if start < 24 || end < start || end-start > maxGVDBBlock {
 		return nil, errDatabase
 	}
 	b := make([]byte, end-start)

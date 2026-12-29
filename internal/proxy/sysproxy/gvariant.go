@@ -197,6 +197,11 @@ func changeset(c *change) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
+			// Include the variant separator and signature. Never publish
+			// a merged value that exceeds our own readback limit.
+			if len(value)+1+len(proxyTypes[key]) > maxGVDBBlock {
+				return nil, errDatabase
+			}
 			pair = append(pair, value...)
 			pair = append(pair, 0)
 			pair = append(pair, proxyTypes[key]...)

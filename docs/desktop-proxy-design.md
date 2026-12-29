@@ -27,14 +27,33 @@ lazyclash 的 TUI 可以随时退出，Mihomo 也可以从 SSH 管理。桌面�
 `internal/proxy/sysproxy` 只接收上下文、实例标识、混合端口和已经规范化的绕过项。`Inspect` 读取实际状态，`Set` 表示显式操作，`Reconcile` 只修正本实例仍在接管的设置。`internal/app` 验证当前 Mihomo 的身份、运行状态、监听和认证条件，负责把结果交给 CLI 与 TUI。代理组件无需依赖 Mihomo API、服务管理器、命令行或界面。
 
 1. **保留账号和会话核验，减少对启动方式的假设。** 直接向系统总线上的 logind 查询当前进程。进程已归属的会话必须是本账号活动的本地图形登录。[用户管理器拉起的进程可能不属于登录会话](https://www.freedesktop.org/software/systemd/man/latest/sd_pid_get_session.html)。对这种情况，仅允许普通账号唯一的合格登录。系统没有登录管理器时，要求用户总线上有能确认桌面的 Shell 服务。无法通信、已知远程登录和身份冲突都不会触发这个回退。写入前再次核验会话。
-2. **保留原值和归属，按需核对。** 只接管关闭状态。每个配置库保存一份私有记录，包含受管字段、是否为用户覆盖、实例、端口及绕过项。跨实例使用同一把文件锁。中断后只接受完整的旧目标或新目标，一旦确认其中一个生效，就不再把另一个当作本实例的设置。外部修改任一受管字段时整组停止自动写入，显式解除接管只清除本实例记录。
-3. **把提交交给后端。** GSettings 桌面通过 [dconf Writer](https://github.com/GNOME/dconf/blob/264e6598863fc1d9ad6edb4c58d86f82ea669927/service/ca.desrt.dconf.xml) 一次写入或重置变化的键。Plasma 只替换一个文件，另记 KIO 重载是否需要重试。两者均在写前比较，再重新打开配置读回。桌面与内核分别提交，桌面出错不回滚已经生效的内核操作。
+2. **只为能安全恢复的配置保存归属。** 只接管关闭状态。每个配置库使用一份私有记录和跨实例互斥锁。未接管时检查状态不会创建目录或锁。操作前核验原文件的权限、链接和格式。记录只保存受管字段、用户覆盖标记、实例、端口和绕过项。读取时验证字段与序列化结果，缺失覆盖标记、重复键或未知字段均阻止恢复。
+3. **按桌面提交，按整组读回。** GSettings 桌面通过 [dconf Writer](https://github.com/GNOME/dconf/blob/264e6598863fc1d9ad6edb4c58d86f82ea669927/service/ca.desrt.dconf.xml) 一次写入或重置变化的键。Plasma 只替换一个文件。两者均在写前比较并在写后重新打开配置核验。桌面与内核分别提交，桌面出错不回滚已经生效的内核操作。
 4. **移除运行时脚本与发行版分支。** 使用有序桌面标识、登录信息、实际会话服务和后端能力。无需调用 `loginctl`、`gsettings`、`dconf`、`kreadconfig`、`kwriteconfig` 或 `dbus-send`。不启动临时总线，不查找其他账号的进程环境，不在多个配置库上试写。
+
+### 中断与外部修改
+
+写入前先保存原设置和预期目标。换端口或改绕过项时，临时保留上一个完整目标。还原时清空新目标。中断后的判定与正常读回使用相同的规则。
+
+| 观察到的结果 | 后续操作 |
+| --- | --- |
+| 已明确拒写 | 首次开启清理预备记录。原有接管遇到文件忙等问题时保留原记录。如果写前比较已经看到受管字段被改动，就撤销写权限 |
+| 无法确认提交结果 | 暂时保留候选值。下次读回只认整组匹配的目标，确认新旧之一后立即丢弃另一个 |
+| 正在还原 | 如果仍匹配旧目标就继续还原，即使内核已重启或监听状态未知。已还原时只完成必要的 KIO 通知和记录清理 |
+| 受管字段与所有候选值不符 | 清空两个候选值，之后即使设置又变回相同值，也不会自动恢复接管。手动解除只删本实例记录 |
+
+KIO 通知可单独重试。通知失败不会让已经失效的端口重新获得写权限。没有常驻监视器、逐键回滚或跨内核与桌面的提交协议。如果两次观察之间配置被改动又原样改回，组件无法识别这次中间编辑。同账号内的恶意进程可以直接改写桌面配置及其私有记录，归属检查用于防止误操作、其他实例覆盖和损坏记录被误用。
+
+### 文件权限
+
+dconf 写入服务和 KConfig 都会替换文件。在隔离环境中给原文件设置一条仅允许指定用户读取的 POSIX ACL 后，实测 dconf 替换文件会丢失这条访问规则，原有 ACL 掩码会变成组的读取权限。两个后端统一拒绝替换含扩展访问 ACL 的文件，也检查目录的默认 ACL。对于 `umask 0002` 下的 `0664` 文件，仅在它位于本账号的 `0700` 私有目录内且没有额外硬链接时允许操作。接管记录仍要求 `0600`。
 
 ## 两个后端的维护重点
 
 **GSettings**　通过 [GVDB v0 索引](https://github.com/GNOME/gvdb/blob/93b9891602b0428e1303ba6e94b46de6a11314f8/gvdb/gvdb-format.h)按名称查找已编译的 [schema](https://github.com/GNOME/gsettings-desktop-schemas/blob/4b10327f13edc06b7982f8c865375f6fde013ef0/schemas/org.gnome.system.proxy.gschema.xml.in)、系统默认值、管理员锁和用户值。只读必要键，不转储数据库，也不读取认证用户名和密码。写入时只编码字符串、字符串数组、布尔和端口所需的 GVariant 类型。使用 [dconf 的 `a{smv}` 变更集](https://github.com/GNOME/dconf/blob/264e6598863fc1d9ad6edb4c58d86f82ea669927/common/dconf-changeset.c#L617)交给用户写入服务，由服务发布并通知客户端。dconf 数据库从不由 lazyclash 直接改写。
 
+读状态不启动写入服务。实际写入时，[服务自行解析配置目录](https://github.com/GNOME/dconf/blob/264e6598863fc1d9ad6edb4c58d86f82ea669927/service/dconf-writer.c#L327-L331)。只检查终端环境会漏掉写入另一份数据库的情况。通过 [D-Bus 连接凭据](https://dbus.freedesktop.org/doc/dbus-specification.html#bus-messages-get-connection-credentials)确认写入服务的 UID 和 PID 后，读取该进程的 [`/proc` 初始环境](https://docs.kernel.org/filesystems/proc.html)，仅提取 `HOME` 和 `XDG_CONFIG_HOME`，随后清空读取缓冲。不记录环境内容。再核对服务和调用端看到的配置目录、dconf 目录及现有数据库是否为同一文件系统对象。把提交限定在已检查的唯一总线连接上，避免服务重启后写到另一个进程。无法核实就拒写。
+
 这些格式属于上游实现细节。新格式、新的 [profile 类型](https://github.com/GNOME/dconf/blob/264e6598863fc1d9ad6edb4c58d86f82ea669927/engine/dconf-engine-profile.c)或不一致的写入路径都需要重新验证。回归依据包括由 GLib 独立生成的字节样本、真实编译的策略库、隔离的 dconf 写入服务和桌面中持续运行的客户端。底层没有原子的条件写入，最后比较和提交之间仍可能有并发改动。
 
-**Plasma**　按配置优先级合并 `kioslaverc`，只改 `[Proxy Settings]` 下的七个键。使用兼容 [KConfig](https://github.com/KDE/kconfig/blob/80c6aab416c12a707ed5965bdaa5514c6114dbce/src/core/kconfiginibackendreader_p.h) 的 [Qt 文件锁](https://github.com/qt/qtbase/blob/6.8/src/corelib/io/qlockfile_unix.cpp)，重新核对各层文件后同目录原子发布。无法无损解释的键修饰、重复字段或锁定项都会阻止接管。配置提交后发送 [KIO 重载信号](https://github.com/KDE/kio-extras/blob/b9b00e8d0d528c0034c70a99826cd7a7eeea3bd6/kcms/proxy/ksaveioconfig.cpp)。不遵守 Qt 锁的写入者仍可能与最后一次发布竞争。[Qt、KIO 和 libproxy](https://github.com/KDE/kio-extras/blob/b9b00e8d0d528c0034c70a99826cd7a7eeea3bd6/kcms/proxy/README.md)的读取与缓存行为各异，配置读回与客户端流量需要分开验收。
+**Plasma**　按配置优先级合并 `kioslaverc`，只改 `[Proxy Settings]` 下的七个键。使用兼容 [KConfig](https://github.com/KDE/kconfig/blob/80c6aab416c12a707ed5965bdaa5514c6114dbce/src/core/kconfiginibackendreader_p.h) 的 [Qt 文件锁](https://github.com/qt/qtbase/blob/6.8/src/corelib/io/qlockfile_unix.cpp)，重新核对各层文件后同目录原子发布。按 [KConfig 的解析规则](https://github.com/KDE/kconfig/blob/80c6aab416c12a707ed5965bdaa5514c6114dbce/src/core/kconfigini.cpp#L104-L154)处理空白和整文件锁。无法无损解释的键修饰、重复字段或锁定项都会阻止接管。原文件的权限和具有读取权限的组在替换时保留。配置提交后发送 [KIO 重载信号](https://github.com/KDE/kio-extras/blob/b9b00e8d0d528c0034c70a99826cd7a7eeea3bd6/kcms/proxy/ksaveioconfig.cpp)。不遵守 Qt 锁的写入者仍可能与最后一次发布竞争。[Qt、KIO 和 libproxy](https://github.com/KDE/kio-extras/blob/b9b00e8d0d528c0034c70a99826cd7a7eeea3bd6/kcms/proxy/README.md)的读取与缓存行为各异，配置读回与客户端流量需要分开验收。

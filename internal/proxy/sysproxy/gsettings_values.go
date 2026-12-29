@@ -1,7 +1,6 @@
 package sysproxy
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/nelvko/lazyclash/internal/proxy"
@@ -43,12 +42,11 @@ func gsettingsCanTakeOver(s snapshot) bool {
 
 func gsettingsTarget(original snapshot, targetEndpoint endpoint) snapshot {
 	port := targetEndpoint.Port
-	hosts := slices.Clone(original["ignore-hosts"].Value.([]any))
-	for _, host := range targetEndpoint.Bypass {
-		if !slices.Contains(hosts, any(host)) {
-			hosts = append(hosts, host)
-		}
+	additions := make([]any, len(targetEndpoint.Bypass))
+	for i, host := range targetEndpoint.Bypass {
+		additions[i] = host
 	}
+	hosts := mergeHosts(original["ignore-hosts"].Value.([]any), additions)
 	target := snapshot{"mode": {"manual", true}, "ignore-hosts": {hosts, true},
 		"use-same-proxy": {false, true}, "http.use-authentication": {false, true}}
 	for _, scheme := range []string{"http", "https", "socks"} {

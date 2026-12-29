@@ -72,7 +72,7 @@ func TestPlasmaConfigDirs(t *testing.T) {
 }
 
 func TestPlasmaKConfigTransaction(t *testing.T) {
-	home, defaults := t.TempDir(), t.TempDir()
+	home, defaults := privateDir(t), t.TempDir()
 	local := filepath.Join(home, "kioslaverc")
 	system := filepath.Join(defaults, "kioslaverc")
 	paths := kconfigPaths{system, local}
@@ -112,7 +112,7 @@ func TestPlasmaKConfigTransaction(t *testing.T) {
 	}
 	appliedFile, err := os.Stat(local)
 	testutil.NoError(t, err)
-	if _, err := paths.access(t.Context(), &change{old, target}); !errors.Is(err, errChanged) {
+	if got, err := paths.access(t.Context(), &change{old, target}); !errors.Is(err, errChanged) || !reflect.DeepEqual(got, target) {
 		t.Fatalf("accepted obsolete snapshot: %v", err)
 	}
 	if _, err := paths.access(t.Context(), &change{target, old}); err != nil {
@@ -147,7 +147,7 @@ func TestPlasmaKConfigTransaction(t *testing.T) {
 func TestPlasmaConcurrentEditor(t *testing.T) {
 	for _, which := range []string{"inherited", "replace", "identical replacement", "unlink"} {
 		t.Run(which, func(t *testing.T) {
-			local := filepath.Join(t.TempDir(), "kioslaverc")
+			local := filepath.Join(privateDir(t), "kioslaverc")
 			system := filepath.Join(t.TempDir(), "kioslaverc")
 			paths := kconfigPaths{system, local}
 			if which != "unlink" {
@@ -212,7 +212,7 @@ func TestPlasmaRejectsAmbiguousOrUnsafeFiles(t *testing.T) {
 			t.Errorf("accepted ambiguous KConfig %q: %v", data, err)
 		}
 	}
-	dir := t.TempDir()
+	dir := privateDir(t)
 	path := filepath.Join(dir, "kioslaverc")
 	other := filepath.Join(dir, "elsewhere")
 	testutil.NoError(t, os.WriteFile(other, []byte("external"), 0600))
@@ -295,7 +295,7 @@ func TestPlasmaFileRestoration(t *testing.T) {
 		{name: "unterminated group", exists: true, initial: "[Proxy Settings]", want: "[Proxy Settings]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := privateDir(t)
 			file := filepath.Join(home, "kioslaverc")
 			paths := kconfigPaths{file}
 			if tc.exists {
@@ -324,4 +324,45 @@ func TestPlasmaFileRestoration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestKConfigAgreesWithQtOnKeyBoundaries(t *testing.T) {
+	// KConfig's QByteArrayView trims ASCII spacing only. These are two
+	// distinct keys and neither spelling may hide the active proxy.
+	data := []byte("[Proxy Settings]\n\u00a0ProxyType=0\n ProxyType =1\n")
+	doc, err := parseKConfig(data)
+	if err != nil || doc.values["ProxyType"] != "1" {
+		t.Fatalf("wrong ProxyType: %v, %v", doc.values, err)
+	}
+	if _, err := parseKConfig([]byte("[][$i]\n[Proxy Settings]\nProxyType=0\n")); !errors.Is(err, errUnavailable) {
+		t.Fatal("empty group hid a file-wide KConfig lock")
+	}
+}
+
+func TestPlasmaRejectsSharedWriteAccess(t *testing.T) {
+	for _, where := range []string{"config", "file"} {
+		dir := privateDir(t)
+		path := filepath.Join(dir, "kioslaverc")
+		testutil.NoError(t, os.WriteFile(path, []byte("[Proxy Settings]\nProxyType=0\n"), 0600))
+		if where == "config" {
+			testutil.NoError(t, os.Chmod(dir, 0770))
+		} else {
+			testutil.NoError(t, os.Chmod(dir, 0755))
+			testutil.NoError(t, os.Chmod(path, 0666))
+		}
+		if _, err := (kconfigPaths{path}).read(); err != errKConfig {
+			t.Errorf("accepted shared write access to %s: %v", where, err)
+		}
+	}
+}
+
+func TestPlasmaDoesNotFlattenACLs(t *testing.T) {
+	dir := privateDir(t)
+	file := filepath.Join(dir, "kioslaverc")
+	testutil.NoError(t, os.WriteFile(file, []byte("[Proxy Settings]\nProxyType=0\n"), 0600))
+	paths := kconfigPaths{file}
+	checkConfigACLs(t, file, func() error {
+		_, err := paths.read()
+		return err
+	})
 }
