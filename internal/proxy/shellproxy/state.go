@@ -594,6 +594,9 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 	if err != nil {
 		return err
 	}
+	// A broken record must not prevent other terminals from receiving an
+	// update or a release. Report failures after visiting the whole scope.
+	var failures []error
 	for _, entry := range entries {
 		if !entry.IsDir() || !validID(entry.Name()) {
 			continue
@@ -605,44 +608,14 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		if owner.SessionID != entry.Name() || owner.Namespace != namespace || m.ownerState(owner.Owner) != ownerLive {
 			continue
 		}
-		path := filepath.Join(m.sessionDir(entry.Name()), "endpoint")
-		raw, readErr := privateRead(path)
-		previous, _, parseErr := parseEndpoint(raw)
-		previous.Namespace = namespace
-		endpoint := next(previous)
-		// A full publication can rebuild a missing or damaged endpoint. A
-		// bypass-only save needs its original port and authentication settings.
-		if endpoint.Host == "" {
-			return errors.Join(readErr, parseErr)
-		}
-		if err := validEndpoint(endpoint, false); err != nil {
-			return err
-		}
-		if endpoint.Port == 0 {
-			req, err := m.readRequest(entry.Name())
-			if err != nil {
-				return err
-			}
-			// A new shell waiting for its first live endpoint keeps its intent.
-			if req.enabled() && req.Port != 0 {
-				req.Action, req.Port = requestRelease, 0
-				req.Revision = nextRevision(req.Revision)
-				if err := atomicFile(filepath.Join(m.sessionDir(entry.Name()), "request"), requestBytes(req)); err != nil {
-					return err
-				}
-			}
-		}
-		if previous == endpoint {
-			continue
-		}
-		if err := atomicFile(path, endpointRecord(endpoint)); err != nil {
-			return err
+		if err := m.publishSession(entry.Name(), namespace, next); err != nil {
+			failures = append(failures, err)
 		}
 	}
-	// Pending requests must also use the most recent successfully committed port.
+
 	pendingEntries, err := os.ReadDir(filepath.Join(m.StateDir, "pending"))
 	if err != nil {
-		return err
+		return errors.Join(append(failures, err)...)
 	}
 	for _, entry := range pendingEntries {
 		if entry.IsDir() {
@@ -650,28 +623,68 @@ func (m *Manager) publish(ctx context.Context, namespace string, next func(Endpo
 		}
 		path := filepath.Join(m.StateDir, "pending", entry.Name())
 		var p pendingRecord
-		if readJSON(path, &p) != nil {
+		if readJSON(path, &p) != nil || p.Revision > maxRequestRevision || p.Endpoint.Namespace != namespace ||
+			path != m.pendingPath(p.Owner) || m.ownerState(p.Owner) != ownerLive {
 			continue
 		}
-		if p.Revision <= maxRequestRevision && p.Endpoint.Namespace == namespace && m.ownerState(p.Owner) == ownerLive {
-			endpoint := next(p.Endpoint)
-			if err := validEndpoint(endpoint, false); err != nil {
-				return err
-			}
-			if p.Endpoint == endpoint {
-				continue
-			}
-			p.Endpoint = endpoint
-			if endpoint.Port == 0 {
-				p.Enabled = false
-			}
-			p.Revision = nextRevision(p.Revision)
-			if err := jsonFile(path, p); err != nil {
+		endpoint := next(p.Endpoint)
+		if err := validEndpoint(endpoint, false); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if p.Endpoint == endpoint {
+			continue
+		}
+		p.Endpoint = endpoint
+		if endpoint.Port == 0 {
+			p.Enabled = false
+		}
+		p.Revision = nextRevision(p.Revision)
+		if err := jsonFile(path, p); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (m *Manager) publishSession(id, namespace string, next func(Endpoint) Endpoint) error {
+	path := filepath.Join(m.sessionDir(id), "endpoint")
+	raw, err := privateRead(path)
+	var previous Endpoint
+	if err == nil {
+		previous, _, err = parseEndpoint(raw)
+	}
+	if err != nil {
+		previous = Endpoint{}
+	}
+	previous.Namespace = namespace
+	endpoint := next(previous)
+	// A full publication can rebuild a missing or damaged endpoint. A
+	// bypass-only save needs its original port and authentication settings.
+	if endpoint.Host == "" {
+		return err
+	}
+	if err := validEndpoint(endpoint, false); err != nil {
+		return err
+	}
+	if endpoint.Port == 0 {
+		req, err := m.readRequest(id)
+		if err != nil {
+			return err
+		}
+		// A new shell waiting for its first live endpoint keeps its intent.
+		if req.enabled() && req.Port != 0 {
+			req.Action, req.Port = requestRelease, 0
+			req.Revision = nextRevision(req.Revision)
+			if err := atomicFile(filepath.Join(m.sessionDir(id), "request"), requestBytes(req)); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	if previous == endpoint {
+		return nil
+	}
+	return atomicFile(path, endpointRecord(endpoint))
 }
 
 func (m *Manager) gcLocked() {

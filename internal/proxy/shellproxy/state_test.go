@@ -444,6 +444,52 @@ func TestMissingEndpointAllowsDisableOnlyWithVerifiedRequest(t *testing.T) {
 	}
 }
 
+func TestPublicationFailureIsLocalToOneSession(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890, Namespace: "test"}
+	attach := func(who Identity) Attachment {
+		t.Helper()
+		n := *m
+		n.caller = func() (Identity, error) { return who, nil }
+		n.attachCaller = func(string, int) (Identity, error) { return who, nil }
+		testutil.NoError(t, n.Set(true, ep))
+		a, err := n.Attach(who.Shell, who.PID, "")
+		testutil.NoError(t, err)
+		return a
+	}
+	broken, healthy := attach(owner), attach(testOwner(200))
+	if broken.SessionID > healthy.SessionID {
+		broken, healthy = healthy, broken // ReadDir visits the damaged record first.
+	}
+	testutil.NoError(t, os.Remove(broken.EndpointFile))
+	if err := m.PublishBypass(ep.Namespace, "office.test"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing endpoint not reported: %v", err)
+	}
+	raw, err := privateRead(healthy.EndpointFile)
+	testutil.NoError(t, err)
+	got, _, err := parseEndpoint(raw)
+	if err != nil || got.Bypass != "office.test" || got.Port != ep.Port {
+		t.Errorf("healthy session missed bypass change: %+v %v", got, err)
+	}
+	badRequest := filepath.Join(broken.SessionDir, "request")
+	testutil.NoError(t, atomicFile(badRequest, []byte("damaged\n")))
+	ep.Port = 0
+	if err := m.PublishEndpoint(t.Context(), ep); err == nil {
+		t.Fatal("damaged request not reported")
+	}
+	if raw, err := privateRead(badRequest); err != nil || string(raw) != "damaged\n" {
+		t.Fatal("damaged request replaced", err)
+	}
+	if req, err := m.readRequest(healthy.SessionID); err != nil || req.Action != requestRelease {
+		t.Errorf("healthy session missed release: %+v %v", req, err)
+	}
+	if p, err := m.readPending(owner); err != nil || p.Enabled || p.Endpoint.Port != 0 {
+		t.Errorf("pending activation missed release: %+v %v", p, err)
+	}
+}
+
 func TestEndpointPublicationSkipsMismatchedSessionID(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)
