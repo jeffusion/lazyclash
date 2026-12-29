@@ -50,17 +50,34 @@ func (c Client) FetchRules(ctx context.Context) (RuleResponse, error) {
 	return RuleResponse{raw}, err
 }
 
+type wireRule struct {
+	Index   *int       `json:"index"`
+	Type    *string    `json:"type"`
+	Payload *string    `json:"payload"`
+	Proxy   *string    `json:"proxy"`
+	Size    *int       `json:"size"`
+	Extra   *RuleExtra `json:"extra,omitempty"`
+}
+
+type ruleList []wireRule
+
+// A repeated field replaces the previous list. Reusing the slice would
+// let entries inherit missing fields and metadata from an older array.
+func (list *ruleList) UnmarshalJSON(raw []byte) error {
+	// Bound speculative allocation for responses with large payloads.
+	const estimatedRowBytes, maxPrealloc = 96, 32768
+	entries := make([]wireRule, 0, min(len(raw)/estimatedRowBytes, maxPrealloc))
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return err
+	}
+	*list = entries
+	return nil
+}
+
 func (r RuleResponse) Decode() ([]Rule, error) {
 	invalid := diag.New("diagnostic.api.rulesResponse", "invalid Mihomo rules response")
 	var response struct {
-		Rules []struct {
-			Index   *int       `json:"index"`
-			Type    *string    `json:"type"`
-			Payload *string    `json:"payload"`
-			Proxy   *string    `json:"proxy"`
-			Size    *int       `json:"size"`
-			Extra   *RuleExtra `json:"extra,omitempty"`
-		} `json:"rules"`
+		Rules ruleList `json:"rules"`
 	}
 	// An empty array decodes to a non-nil slice. Missing and null are invalid.
 	if json.Unmarshal(r.raw, &response) != nil || response.Rules == nil {

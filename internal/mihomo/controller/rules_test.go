@@ -136,3 +136,17 @@ func TestRulesHonorCancellationBeforeAndDuringResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestRulesRepeatedFieldReplacesWholeList(t *testing.T) {
+	const prefix = `{"rules":[{"index":0,"type":"Domain","payload":"old.invalid","proxy":"PROXY","size":1,"extra":{"disabled":true}}],"rules":`
+	decode := func(last string) ([]Rule, error) {
+		return (RuleResponse{raw: []byte(prefix + last + "}")}).Decode()
+	}
+	if _, err := decode(`[{"index":1}]`); err == nil {
+		t.Fatal("accepted an incomplete rule in the last list")
+	}
+	rules, err := decode("[" + ruleJSON + "]")
+	if err != nil || len(rules) != 1 || rules[0].Extra != nil {
+		t.Fatalf("repeated field inherited old metadata: %+v, err=%v", rules, err)
+	}
+}
