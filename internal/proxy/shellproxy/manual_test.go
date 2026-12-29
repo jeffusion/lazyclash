@@ -95,6 +95,18 @@ func TestEnvironmentCommandPlainFormats(t *testing.T) {
 	}
 }
 
+func TestManualPasteDoesNotCopyAReadOnlyAddressToOtherVariables(t *testing.T) {
+	for _, name := range []string{"http_proxy", "https_proxy", "all_proxy"} {
+		t.Run(name, func(t *testing.T) {
+			script := "readonly " + name + "=previous\n" + EnvironmentCommand("bash", 17891, false)
+			env := runEnvironmentScript(t, "bash", script+"\nexport result=$?", "HTTP_PROXY=original")
+			if env["result"] == "0" || env["HTTP_PROXY"] != "original" || env["HTTPS_PROXY"] != "" || env["ALL_PROXY"] != "" {
+				t.Fatal("a failed assignment was masked or subsequent exports used stale addresses")
+			}
+		})
+	}
+}
+
 func TestBashAuthenticatedCommandRefusesUnassignedInteger(t *testing.T) {
 	script := "declare -i ALL_PROXY\n" + EnvironmentCommand("bash", 17891, true)
 	env := runEnvironmentScript(t, "bash", script, "http_proxy=original")

@@ -47,6 +47,16 @@ func TestManualAuthenticatedCommandPTY(t *testing.T) {
 				checkInvalid = `if $env.HTTP_PROXY != 'corporate' or ($env.all_proxy? != null) { exit 11 }`
 			}
 			var program strings.Builder
+			// A hidden read must not inherit the destination's assignment
+			// attributes. In particular, arithmetic errors can quote the input.
+			switch shell {
+			case "bash", "zsh":
+				program.WriteString("typeset -i secret=7\n")
+			case "dash":
+				program.WriteString("readonly secret=original\n")
+			case "fish":
+				program.WriteString("function __lc_manual_apply; end\n")
+			}
 			for range invalid {
 				program.WriteString(apply + "\n" + checkInvalid + "\n")
 			}
@@ -54,7 +64,8 @@ func TestManualAuthenticatedCommandPTY(t *testing.T) {
 			switch shell {
 			case "fish":
 				args = append(args, "--no-config")
-				program.WriteString(apply + "\n" +
+				program.WriteString("set -g fish_trace 1\n" + apply + "\nset -eg fish_trace\n" +
+					"functions -q __lc_manual_apply; or exit 15\n" +
 					"test \"$HTTP_PROXY\" = 'http://" + authority + "17891'; and test \"$ALL_PROXY\" = 'socks5h://" + authority + "17891'; or exit 12\n" +
 					again + "\n" + "test \"$HTTP_PROXY\" = 'http://" + authority + "17892'; or exit 13\n")
 			case "nu":
@@ -67,6 +78,7 @@ func TestManualAuthenticatedCommandPTY(t *testing.T) {
 			default:
 				program.WriteString("set -ax\n" + apply + "\nset +ax\n" +
 					"test \"$HTTP_PROXY\" = 'http://" + authority + "17891' && test \"$ALL_PROXY\" = 'socks5h://" + authority + "17891' || exit 12\n" +
+					"readonly name=original decl=original saved_tty=original\n" +
 					"NO_PROXY=edited; unset https_proxy\n" + again + "\n" +
 					"test \"$HTTP_PROXY\" = 'http://" + authority + "17892' || exit 13\n")
 				if shell == "dash" {

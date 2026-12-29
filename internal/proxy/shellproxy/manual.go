@@ -82,11 +82,12 @@ func EnvironmentCommand(format string, port int, authenticated bool) string {
 	address := proxy.Host + ":" + strconv.Itoa(port)
 	switch format {
 	case "bash", "zsh", "dash":
-		return fmt.Sprintf(`export http_proxy="http://%[1]s"
-export https_proxy="$http_proxy"
-export all_proxy="socks5h://%[1]s"
-export HTTP_PROXY="$http_proxy"
-export HTTPS_PROXY="$https_proxy"
+		// Do not propagate an old address if a preceding export failed.
+		return fmt.Sprintf(`export http_proxy="http://%[1]s" &&
+export https_proxy="$http_proxy" &&
+export all_proxy="socks5h://%[1]s" &&
+export HTTP_PROXY="$http_proxy" &&
+export HTTPS_PROXY="$https_proxy" &&
 export ALL_PROXY="$all_proxy"`, address)
 	case "fish":
 		return fmt.Sprintf(`set -gx http_proxy "http://%[1]s"
@@ -127,23 +128,18 @@ func authenticatedCommand(format string, port int) string {
 	const userChar = "([A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})"
 	const passChar = "([A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})"
 	const pattern = "^http://" + userChar + "+:" + passChar + "+@127[.]0[.]0[.]1:@PORT@$"
-	quoted := integrationQuote(pattern, format)
-	reader := strings.TrimSpace(authenticatedInput)
-	var script string
-	switch format {
-	case "bash", "zsh", "dash":
-		script = posixAuthenticated
-		reader = "        " + strings.ReplaceAll(reader, "\n", "\n        ")
-	case "fish":
-		// Fish can display a read -s prompt before disabling terminal echo.
-		script = fishAuthenticated
-		reader = integrationQuote(reader, format)
-	case "nu":
-		script = nuAuthenticated
-		quoted = "r#'" + pattern + "'#"
-	default:
-		return ""
+	script := posixAuthenticated
+	if format == "nu" {
+		script = strings.ReplaceAll(nuAuthenticated, "@AUTH_PATTERN@", "r#'"+pattern+"'#")
+	} else {
+		if format == "fish" {
+			script = fishAuthenticated
+		}
+		// A separate sh isolates the hidden read from typed or read-only
+		// shell variables. Fish's own read -s can show the prompt before
+		// switching off echo. Only the pattern is passed as an argument.
+		reader := "command sh -c " + integrationQuote(strings.TrimSpace(authenticatedInput), format) + " sh " + integrationQuote(pattern, format)
+		script = strings.ReplaceAll(script, "@AUTH_READ@", reader)
 	}
-	command := strings.NewReplacer("@AUTH_PATTERN@", quoted, "@AUTH_READ@", reader).Replace(script)
-	return strings.TrimSpace(strings.ReplaceAll(command, "@PORT@", strconv.Itoa(port)))
+	return strings.TrimSpace(strings.ReplaceAll(script, "@PORT@", strconv.Itoa(port)))
 }
