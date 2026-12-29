@@ -6,24 +6,27 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/nelvko/lazyclash/internal/proxy"
+	"github.com/nelvko/lazyclash/internal/store"
 )
 
 const (
-	plasmaLayout             = "_file_layout"
-	errKConfig   unavailable = "cannot safely update kioslaverc. Check ownership, write permissions and XDG_CONFIG_DIRS"
-	errKiosk     unavailable = "Plasma proxy settings are locked. Check the kioslaverc policy or use the terminal proxy"
-	errKFormat   unavailable = "cannot safely interpret kioslaverc. Check for duplicate or specially encoded proxy settings"
-	errLocked    unavailable = "kioslaverc is busy. Close the Plasma proxy settings panel and retry"
+	plasmaDatabase             = "kioslaverc"
+	plasmaLayout               = "_file_layout"
+	errKConfig     unavailable = "cannot safely update kioslaverc. Check ownership, write permissions and XDG_CONFIG_DIRS"
+	errKiosk       unavailable = "Plasma proxy settings are locked. Check the kioslaverc policy or use the terminal proxy"
+	errKFormat     unavailable = "cannot safely interpret kioslaverc. Check for duplicate or specially encoded proxy settings"
+	errLocked      unavailable = "kioslaverc is busy. Close the Plasma proxy settings panel and retry"
 )
 
 var plasmaKeys = []string{"ProxyType", "httpProxy", "httpsProxy", "ftpProxy", "socksProxy", "NoProxyFor", "ReversedException"}
 
 func plasmaSettings(s session) desktopSettings {
-	return desktopSettings{database: "kioslaverc", canTakeOver: plasmaCanTakeOver, target: plasmaTarget,
+	return desktopSettings{database: plasmaDatabase, canTakeOver: plasmaCanTakeOver, target: plasmaTarget,
 		access: func(ctx context.Context, c *change) (snapshot, error) {
 			paths, err := plasmaPaths(s.config, os.Getenv("XDG_CONFIG_DIRS"))
 			if err != nil {
@@ -45,6 +48,60 @@ func plasmaSettings(s session) desktopSettings {
 			return nil
 		},
 	}
+}
+
+// InitializePlasma pins an inherited, inactive proxy to the user's explicit
+// choice of "off". It must only be called after a separate user confirmation.
+// This is a standalone edit, never a side effect of Set or Reconcile.
+func InitializePlasma(ctx context.Context) error {
+	m, err := current(ctx)
+	if err != nil {
+		return err
+	}
+	return m.initializePlasma(ctx)
+}
+
+func (m manager) initializePlasma(ctx context.Context) error {
+	if m.database != plasmaDatabase {
+		return errDesktop
+	}
+	unlock, err := store.Lock(ctx, m.dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	record, _, err := m.load()
+	if err != nil {
+		return err
+	}
+	if record != nil {
+		return errChanged
+	}
+	before, err := m.access(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if !m.canTakeOver(before) {
+		return errChanged
+	}
+	if before["ProxyType"].User {
+		return nil
+	}
+	// The file itself is the durable choice. A crash leaves either the old
+	// file or the new baseline, with no receipt that could authorize a write.
+	edit := snapshot{plasmaLayout: {"group", false}, "ProxyType": {"0", true}}
+	if _, err := m.access(ctx, &change{before, edit}); err != nil {
+		return err
+	}
+	live, err := m.access(ctx, nil)
+	if err != nil {
+		return err
+	}
+	before[plasmaLayout], before["ProxyType"] = edit[plasmaLayout], edit["ProxyType"]
+	if !reflect.DeepEqual(live, before) {
+		return errChanged
+	}
+	return m.refresh(ctx)
 }
 
 func plasmaCanTakeOver(s snapshot) bool {

@@ -214,11 +214,12 @@ func (f plasmaFile) publish(ctx context.Context, after snapshot) error {
 	case remove:
 		err = os.Remove(l.path)
 	case l.info == nil:
-		err = os.Link(tmp, l.path)
-		if err == nil {
-			// Remove the staging link before syncing. A durable extra link
-			// would prevent the recovery reader from accepting the new file.
-			if err := os.Remove(tmp); err != nil {
+		err = renameNewConfig(tmp, l.path)
+		if err == unix.ENOSYS || err == unix.EINVAL || err == unix.ENOTSUP {
+			// Older filesystems have no RENAME_NOREPLACE. Keep exclusive
+			// creation and unlink the staging name before the directory sync.
+			err = os.Link(tmp, l.path)
+			if err == nil && os.Remove(tmp) != nil {
 				return errKCommit
 			}
 		}

@@ -71,6 +71,11 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	if !filepath.IsAbs(helper) {
 		t.Fatal("set LAZYCLASH_TEST_DESKTOP_CLIENT to the absolute path of a native test client")
 	}
+	if os.Getenv("LAZYCLASH_TEST_INITIALIZE_PLASMA") == "1" {
+		// Only on a disposable account. This changes the user's off mode
+		// permanently, before the client instantiates libproxy.
+		testutil.NoError(t, (&App{}).InitializePlasmaProxy(ctx))
+	}
 	client := exec.CommandContext(ctx, helper)
 	input, err := client.StdinPipe()
 	testutil.NoError(t, err)
@@ -114,7 +119,8 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	first := true
 	runLiveDesktopSystemProxy(t, binary, func(a *App, port int) {
 		t.Helper()
-		limit := time.Now().Add(6 * time.Second)
+		start := time.Now()
+		limit := start.Add(6 * time.Second)
 		// KIO spawns its first worker on demand. Only the initial direct
 		// baseline includes cold startup. All settings changes keep 6 s.
 		if first && port == 0 {
@@ -158,8 +164,11 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 				t.Fatal("client did not receive the fresh origin response")
 			}
 			if observed == strconv.Itoa(port) {
-				t.Logf("guest origin %s, /connections observed mixed inbound %s (0 = direct), retries=%d", origin.Addr(), observed, attempt)
+				t.Logf("guest origin %s, /connections observed mixed inbound %s (0 = direct), retries=%d, elapsed=%v", origin.Addr(), observed, attempt, time.Since(start).Round(time.Millisecond))
 				return
+			}
+			if attempt == 0 {
+				t.Logf("first request used inbound %s, want %d", observed, port)
 			}
 			if time.Now().After(limit) {
 				t.Fatalf("held request on mixed inbound %s, want %d", observed, port)

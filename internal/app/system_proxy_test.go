@@ -85,7 +85,8 @@ func TestSystemProxyStatusRequiresDesktopAndCoreReadback(t *testing.T) {
 		t.Fatal(s)
 	}
 	live.Conflict = false
-	if s := systemProxyStatus(live, 18900, nil); s.State != "off" || s.CanDisable || !s.CanEnable {
+	live.PlasmaInherits = true
+	if s := systemProxyStatus(live, 18900, nil); s.State != "off" || s.CanDisable || !s.CanEnable || !s.PlasmaInherits {
 		t.Fatal(s)
 	}
 	if s := systemProxyStatus(live, 18900, errors.New("read failed")); s.State != "error" || s.Detail == "" {
@@ -178,6 +179,9 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 	if err != nil || !live.Applied || live.Port != port {
 		t.Fatalf("port commit: %+v %v", live, err)
 	}
+	if traffic != nil {
+		traffic(a, port) // Probe the port change before applying a subscription.
+	}
 	config := filepath.Join(t.TempDir(), "profile.yaml")
 	testutil.NoError(t, os.WriteFile(config, []byte("rules: ['MATCH,DIRECT']\n"), 0600))
 	testutil.NoError(t, addTestSubscription(ctx, a, "desktop-e2e", config))
@@ -187,6 +191,10 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 		traffic(a, port)
 		testutil.NoError(t, a.SetSystemProxy(ctx, false))
 		traffic(a, 0) // The same controller is running while the client connects directly.
+		testutil.NoError(t, a.SetSystemProxy(ctx, true))
+		traffic(a, port)
+		testutil.NoError(t, a.SetSystemProxy(ctx, false))
+		traffic(a, 0)
 		testutil.NoError(t, a.SetSystemProxy(ctx, true))
 	}
 	testutil.NoError(t, a.Control(ctx, "stop"))

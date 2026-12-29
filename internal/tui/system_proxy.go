@@ -19,8 +19,19 @@ func (m *Model) systemProxyDocument(d *modal.Document) []modal.Action {
 		d.Line(m.tr("dashboard.status.unavailable"))
 		return buttons
 	}
-	desktop := o.networkView().HasDesktop()
-	if desktop {
+	view := o.networkView()
+	if m.network.Step == "review" {
+		buttons = []modal.Action{{ID: "ports.back", Label: m.tr("ports.back")}}
+		if !view.CanInitializePlasma() {
+			d.Line(m.tr("system.unconfirmed"))
+			return buttons
+		}
+		d.Line(m.tr("system.plasmaConfirm"))
+		d.Blank()
+		d.Hint(m.tr("system.plasmaRestart"))
+		return append(buttons, modal.Action{ID: "ports.apply", Label: m.tr("system.plasmaApply")})
+	}
+	if view.HasDesktop() {
 		m.systemProxyReadback(d)
 	} else {
 		if name := o.Snapshot.SystemProxy.Desktop; name != "" {
@@ -35,7 +46,10 @@ func (m *Model) systemProxyDocument(d *modal.Document) []modal.Action {
 	}
 	d.Blank()
 	d.Hint(m.tr("system.scope"))
-	if action := o.networkView().DesktopAction(); action != "" {
+	if view.CanInitializePlasma() {
+		buttons = append(buttons, modal.Action{ID: "system.plasmaInit", Label: m.tr("system.plasmaInit")})
+	}
+	if action := view.DesktopAction(); action != "" {
 		buttons = append(buttons, modal.Action{ID: action, Label: m.tr(action)})
 	}
 	return buttons
@@ -63,9 +77,21 @@ func (m *Model) systemProxyReadback(d *modal.Document) {
 	} else if s.State == "off" && !s.CanEnable {
 		d.Line(m.tr("system.listenerRequired"))
 	}
-	if s.Desktop == "KDE Plasma" {
+	if s.PlasmaInherits {
 		d.Line(m.tr("system.plasmaReload"))
 	}
+}
+
+func (m *Model) initializePlasmaProxy() tea.Cmd {
+	backend, ok := m.backend.(interface {
+		InitializePlasmaProxy(context.Context) error
+	})
+	if !ok || !m.navigationOptions().networkView().CanInitializePlasma() {
+		return nil
+	}
+	m.closeNetwork()
+	return m.begin(m.tr("system.updating"), m.tr("system.plasmaInitialized"), backend.InitializePlasmaProxy,
+		notificationOperation{Key: "system-proxy:initialize", Context: m.tr("dashboard.field.systemProxy")})
 }
 
 func (m *Model) systemProxyAction(enabled bool) tea.Cmd {

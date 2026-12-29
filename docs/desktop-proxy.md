@@ -39,11 +39,19 @@ HTTP、HTTPS 和 SOCKS 共用混合端口。GSettings 留空 FTP 专用地址，
 | Plasma 配置无法安全更新 | 关闭正编辑代理的设置面板再试。检查 `kioslaverc` 归属、写权限、重复键、特殊转义和管理员锁。不要删除其他程序的锁或修改管理员策略 |
 | 只有个别应用仍走旧路径 | 确认应用选择了跟随系统代理，再尝试新建连接或重新打开该应用。检查独立代理设置和环境变量。应用自身还需要支持桌面代理，例如缺少代理解析模块的 GIO 或未启用 libproxy 的 Qt Network 可能一直直连 |
 
-两个后端均拒绝替换只读、软链接、有多个硬链接或其他账号也能写入的用户配置文件。dconf 服务有时在私有的 `0700` 目录内生成 `0664` 的数据库。此时其他账号无法通过目录访问文件，可以正常使用。文件带有扩展访问 ACL 或所在目录带有默认 ACL 时停止写入，以免替换文件后改变可访问它的账号范围。正常关闭时恢复用户原有覆盖，原本继承默认值的键恢复为继承。Plasma 还会保留无关配置和注释。
+两个后端均拒绝替换只读、软链接、有多个硬链接或其他账号也能写入的用户配置文件。dconf 服务有时在私有的 `0700` 目录内生成 `0664` 的数据库。此时其他账号无法通过目录访问文件，可以正常使用。文件带有扩展访问 ACL 或所在目录带有默认 ACL 时停止写入，以免替换文件后改变可访问它的账号范围。正常关闭时恢复用户原有覆盖，原本继承默认值的键恢复为继承。Plasma 还会保留无关配置和注释。代理组中由程序改写的键会恢复原值和继承关系，等号两侧的额外空格可能被规范化。
 
 本实例观察到外部改动任一受管字段后，整组停止自动写入。如果外部程序在两次检查之间把值改动后又改回，组件无法识别中间的编辑。最后一次比较与提交之间也可能有其他写入，请避免同时用多个程序编辑桌面代理。
 
 本版不读取或迁移旧接管记录。升级前请先用旧版本关闭已接管的桌面代理。若升级后仍有旧代理，可在桌面控制中心核对、关闭后再启用。
+
+### KDE Plasma 的可选初始化
+
+如果应用在首次开启后仍然直连，或关闭后仍在使用旧代理，可在「设置 → 代理设置 → 系统代理」选择「初始化关闭状态…」。先阅读影响，再选择「确认初始化」。默认焦点是「返回」。初始化不会启动 Mihomo 或开启代理，适合在首次打开这些应用前完成。已错过首次切换的应用可能需要重新打开一次。
+
+只有当前代理确实关闭、用户的 `kioslaverc` 缺少 `ProxyType`、配置可安全修改且没有接管记录时才会提供此操作。确认后只在 `[Proxy Settings]` 中写入 `ProxyType=0`。原文件不存在时创建权限为 `0600` 的用户文件，原有文件的其他字段、注释和权限保持不变。
+
+**这是持久的个人设置。** 以后关闭代理会恢复为明确关闭，系统默认代理模式的后续变化不再生效。要重新继承，先关闭已接管的代理，再核对并移除自己初始化的这一项。普通开关不会初始化。跳过初始化时仍恢复原有的继承关系，原本不存在且没有其他改动的文件会在关闭后移除。
 
 ## 内核生命周期
 
@@ -60,14 +68,14 @@ HTTP、HTTPS 和 SOCKS 共用混合端口。GSettings 留空 FTP 专用地址，
 
 ## 桌面与客户端支持
 
-本次在 Debian 13 和 Ubuntu 24.04 的 x86_64 隔离环境中用独立账号运行真实桌面。Wayland 使用虚拟显示设备，X11 使用 Xorg 或 Xvfb。真实 Mihomo 测试通过 systemd 用户服务运行。每个客户端在同一进程内发起新请求。下表的 Plasma 测试在用户配置中预先设定了 `ProxyType=0` 和域名例外，另用全新账号测试了首次建文件的场景。
+本次在 Debian 13 和 Ubuntu 24.04 的 x86_64 隔离环境中用独立账号运行真实桌面。Wayland 使用虚拟显示设备，X11 使用 Xorg 或 Xvfb。真实 Mihomo 测试通过 systemd 用户服务运行。每个客户端在同一进程内发起新请求。下表的 Plasma 测试以明确关闭为基线。另用全新账号分别测试首次建文件、继承和已有关闭值。
 
 | 桌面 | 本次核验 |
 | --- | --- |
 | Plasma 6.3.6 Wayland | Qt 6.8.2 与 KF6 KIO 6.13 均完成直连、代理 A、代理 B、恢复直连和既有例外测试。Qt 和 KIO 也分别完成真实 Mihomo 流量核验，KIO 会短暂使用旧连接路径 |
 | GNOME Shell 48.7 Wayland | GIO 2.84.4 完成两次端口、绕过项修改、用户值与继承值恢复、外部编辑保留和真实 Mihomo 流量核验 |
-| GNOME Shell 48.7 X11 | Xorg 和 GNOME Shell 稳定运行后，同一 GIO 进程完成两次切换和恢复直连，绕过项与外部编辑均保留。独立读回确认已恢复关闭状态和原有端口 |
-| Plasma 6.3.6 X11 | Qt 和 KIO 均完成两次端口与例外测试。KIO 另通过真实 Mihomo 流量核验 |
+| GNOME Shell 48.7 X11 | Xorg 和 GNOME Shell 稳定运行后，同一 GIO 进程完成两次切换和恢复直连，绕过项与外部编辑均保留。独立读回确认已恢复关闭状态和原有端口。Xvfb 下另通过真实 Mihomo 的换端口、关闭和复开测试 |
+| Plasma 6.3.6 X11 | Qt 和 KIO 均完成两次端口与例外测试。Xvfb 下先初始化，再分别启动 Qt 和 KIO，两者均通过真实 Mihomo 的换端口、关闭和复开测试 |
 | Plasma 5.27.11 X11 | 无 logind 的桌面中，KF5 KIO 5.115 通过两次端口和例外测试，用户文件逐字节还原。Qt 5.15.13 文件锁与 Go 双向互认。该 Qt Network 构建禁用了 libproxy，独立的 Qt 客户端始终直连。改用 `kwriteconfig5` 写入后再启动客户端，结果相同 |
 | MATE 1.26.1 X11 | 正常登录中完成识别、写入和还原，默认 GIO 2.84.4 仍直连。另在无 logind 的 MATE 会话中，Firefox ESR 153.5.1 同一标签页跟随两次端口切换并恢复直连，绕过项与外部修改均保留 |
 | Xfce 4.20.2 X11 | 即使存在可写的 GNOME schema 也不接管。独立写入该配置后，默认 GIO 客户端继续直连 |
@@ -91,10 +99,22 @@ KIO 在 QEMU 软件模拟的 Plasma Wayland 中有一次换端口超出 6 秒。
 | Pantheon，Fedora 43 arm64，Wayland | 在 Gala 8.4、Wingpanel 8.0 和 foot 中，默认 GIO 与 Firefox ESR 153 均跟随端口并恢复直连。已有绕过项和外部编辑保留。libproxy 0.5.12 的 FTP 解析始终为直连。此项覆盖 Pantheon 合成器及面板，未测试完整 elementary OS 发行版会话。[Pantheon 控制中心](https://github.com/elementary/switchboard-plug-network/blob/db01b23b98ee61a34861370e6c33f79f469d0bad/src/Widgets/Proxy/ProxyConfigurationPage.vala) |
 | Deepin DDE 6.2.1，Arch Linux x86_64，X11 | LightDM、DDE Shell、KWin 和官方 Network1 插件中，Firefox 161 跟随端口并恢复直连。通过 DDE 接口在外部改写 HTTPS 并启用认证后，DDE 与 GNOME 视图均保留修改。Arch 原包缺少此插件时，只有可写 schema，无法启用。正向测试使用从上游源码构建的插件，未测试 Deepin 官方发行镜像。[DDE 网络服务](https://github.com/linuxdeepin/dde-network-core/blob/37be1be475c96a2178f8a4200343526565a80529/network-service-plugin/src/session/networkproxy.cpp) |
 
-Plasma 客户端需要区分两种起始状态。新请求仍走旧路径时，先重新打开应用。lazyclash 关闭代理时保留原有的配置与继承关系。测试机使用 libproxy 0.5.9，上游的 [KDE 配置读取实现](https://github.com/libproxy/libproxy/blob/0ac628598eb742f697b692014ae204eca0f75512/src/backend/plugins/config-kde/config-kde.c#L82-L163)在成功打开文件后才安装监视器，读到 `ProxyType` 才会更新对应的缓存值。
+### Plasma 首次开启与关闭的差异
 
-- **应用启动时没有 `kioslaverc`**。本次在 Plasma 6 Wayland 新账号上，先打开 Qt 或 KIO 客户端，再首次启用代理，两者在测试时限内都仍然直连。先开启代理再启动客户端，两者都能从代理 A 切到 B，关闭后恢复直连。四次退出测试后均确认临时创建的配置文件已删除。另有 Chromium 在文件删除后保留旧路径的历史记录。
-- **文件已存在，`ProxyType` 来自继承**。本次 Qt 和 KIO 均能从 A 切到 B。关闭后文件已逐字节还原，测试进程仍将新请求发往 B。
+在 Debian 13 trixie 的 Plasma 6.3.6 Wayland 会话中，分别使用 Qt 6.8.2 和 KF6 KIO 6.13、libproxy 0.5.9、Mihomo 1.19.34。每组都先发直连请求，再依次开启端口 A、改为 B、关闭、复开 B、再次关闭。整个过程保持各自的客户端进程，使用新 URL 与真实入站连接验证流量。下表记录新请求重试后的结果。
+
+| 应用启动前的用户配置 | 初始化选择 | Qt 与 KIO 实际路径 | 关闭后独立核对 |
+| --- | --- | --- | --- |
+| 首次登录时没有文件 | 跳过 | 开启、换端口、复开后均仍直连 | 没有残留文件 |
+| 没有文件 | 启动应用并发出直连请求后才初始化 | 开启、换端口、复开后均仍直连 | 仅有代理组与 `ProxyType=0` |
+| 没有文件 | 先初始化，再启动应用 | 直连 → A → B → 直连 → B → 直连 | 保留权限为 `0600` 的文件，仅有代理组与 `ProxyType=0` |
+| 已有文件，模式继承 | 跳过 | 能跟随 A、B，两次关闭后仍走 B | 还原原文件，未留下 `ProxyType` |
+| 已有文件，模式继承 | 先初始化，再启动应用 | 直连 → A → B → 直连 → B → 直连 | 仅增加 `ProxyType=0`，原例外、注释、其他组与 `0640` 权限保留 |
+| 已有 `ProxyType=0` | 无需初始化 | 直连 → A → B → 直连 → B → 直连 | 逐字节还原原文件，权限保留 |
+
+上述各组关闭后均无接管记录，已有的绕过域名在每一步都保持直连。应用启动前就有明确关闭值的三组中，Qt 的首个请求就走到新路径。KIO 开启或关闭后的首个请求可能仍走原路径，换端口后的首个请求可能失败，随后一次重试生效。配置读回无法保证应用已切换。
+
+[libproxy 0.5.9 的 KDE 插件](https://github.com/libproxy/libproxy/blob/0.5.9/src/backend/plugins/config-kde/config-kde.c#L93-L159)在成功打开文件后才安装监视器，重读时只有看到 `ProxyType` 才更新缓存中的模式。先开启代理再启动应用也能让它看到文件。此前实测 Qt 和 KIO 此时能跟随 A、B 并在文件删除后恢复直连，Chromium 有保留旧路径的记录。不同客户端和版本可能有差异。
 
 ### 核对流量路径
 
@@ -146,6 +166,7 @@ LAZYCLASH_TEST_DESKTOP_TRAFFIC=1 LAZYCLASH_TEST_DESKTOP_CLIENT="$out/gio_client"
   go test ./internal/app -run '^TestLiveDesktopProxyTraffic$' -count=1 -v -timeout 45m
 ```
 
+- 要验收可选初始化，仅在可丢弃的 Plasma 账号下为 `TestLiveDesktopProxyTraffic` 增设 `LAZYCLASH_TEST_INITIALIZE_PLASMA=1`，客户端选 `qt_client` 或 `kio_client`。测试会在启动客户端前持久写入关闭值。分别从无文件、只有例外且缺少 `ProxyType`、已有 `ProxyType=0` 开始，再用不设该变量的账号作对照。两次关闭后独立核对文件、权限、例外、继承和记录。未初始化时，持续沿用旧值的客户端会触发流量断言失败。
 - 验证既有的 Plasma 绕过项时，让 `lc-desktop-bypass.test` 只解析到客机的非回环 IPv4 地址，先在桌面例外中加入该域名，再设置 `LAZYCLASH_TEST_PLASMA_BYPASS=lc-desktop-bypass.test`。首次建文件的场景可用 `LAZYCLASH_TEST_CLIENT_START_ENABLED=1` 验证已开启后启动的应用。
 - 设置 `LAZYCLASH_TEST_DESKTOP_SESSION=kde` 或 `gnome` 后运行 `TestLiveDesktopSession`。在同账号 SSH 和 sudo Shell 下分别设置为 `none` 验证拒绝。Xfce 或 LXQt 可另设 `LAZYCLASH_TEST_UNSUPPORTED_DESKTOP=1` 配合 GIO 客户端运行 `TestUnsupportedDesktopGSettingsIntegration`。
 - Deepin 可用 `LAZYCLASH_TEST_DESKTOP_PROXY=deepin-session` 运行 `TestDeepinSessionIntegration`，缺少服务时用 `deepin-no-service` 验证不开放开关。测试会用到 `dconf`、`gsettings` 和 `gdbus`。

@@ -83,6 +83,7 @@ func (m *Model) controlCompletion(result resultMsg) (string, bool) {
 	case strings.HasPrefix(key, "system-proxy:"):
 		p := s.SystemProxy
 		if !s.Capabilities.SystemProxy.Supported || key == "system-proxy:enable" && p.State != "on" ||
+			key == "system-proxy:initialize" && (p.Desktop != "KDE Plasma" || p.State != "off" || p.PlasmaInherits) ||
 			key == "system-proxy:disable" && (p.CanDisable || p.State != "off" && p.State != "conflict") {
 			return m.tr("system.unconfirmed"), true
 		}

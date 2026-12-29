@@ -174,7 +174,7 @@ func (m *Model) beginAction(label string, work func(context.Context) resultMsg, 
 	read := m.dashboardSnapshot()
 	previousProfile := m.snapshot.Applied
 	timeout := stateRefreshTimeout
-	if operations[0].nodeReadback != nil {
+	if operations[0].nodeReadback != nil || strings.HasPrefix(operations[0].Key, "system-proxy:") {
 		timeout = m.verifiedRefreshTimeout()
 	}
 	m.message = label

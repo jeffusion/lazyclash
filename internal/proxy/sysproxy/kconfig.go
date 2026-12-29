@@ -43,7 +43,7 @@ func parseKConfig(data []byte) (kconfig, error) {
 		case text == "" || strings.HasPrefix(text, "#"):
 			continue
 		case strings.HasPrefix(text, "["):
-			if text == "[$i]" || text == proxyGroup+"[$i]" {
+			if text == "[$i]" || text == "[][$i]" || text == proxyGroup+"[$i]" {
 				return kconfig{}, errKiosk
 			}
 			if !strings.HasSuffix(text, "]") || strings.Contains(text, `\`) || strings.HasPrefix(text, "[$") || strings.HasPrefix(text, "[]") ||
@@ -103,9 +103,10 @@ func (d kconfig) render(after snapshot) []byte {
 	lines := slices.Clone(d.lines)
 	var add []string
 	for _, key := range plasmaKeys {
-		entry := after[key]
+		// A one-key initialization must not reformat any existing entry.
+		entry, managed := after[key]
 		i, present := d.keys[key]
-		if !entry.User && !present {
+		if !managed || !entry.User && !present {
 			continue
 		}
 		var line string

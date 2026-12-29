@@ -17,6 +17,7 @@ import (
 )
 
 // Status describes desktop settings, independently of the core's availability.
+// PlasmaInherits describes the off mode before takeover or after restoration.
 type Status struct {
 	Bypass, InheritedBypass, LiveBypass string `json:"-"`
 	HiddenBypass, ReversedBypass        bool   `json:"-"`
@@ -27,6 +28,7 @@ type Status struct {
 	Conflict                            bool   `json:"conflict"`
 	Port                                int    `json:"port,omitempty"`
 	Restoring                           bool   `json:"-"`
+	PlasmaInherits                      bool   `json:"-"`
 	RefreshPending                      bool   `json:"refresh_pending,omitempty"`
 	Detail                              string `json:"detail,omitempty"`
 }
@@ -189,12 +191,15 @@ func (m manager) inspect(ctx context.Context, owner string) (Status, error) {
 		s.Detail = "desktop proxy settings are managed elsewhere or have changed"
 	}
 	s.LiveBypass, s.HiddenBypass, s.ReversedBypass = readBypass(live)
+	baseline := live
 	inherited, reversed := s.LiveBypass, s.ReversedBypass
 	if s.Owned {
+		baseline = record.Original
 		var hidden bool
-		inherited, hidden, reversed = readBypass(record.Original)
+		inherited, hidden, reversed = readBypass(baseline)
 		s.HiddenBypass = s.HiddenBypass || hidden
 	}
+	s.PlasmaInherits = m.database == plasmaDatabase && !s.Conflict && !baseline["ProxyType"].User
 	if !reversed {
 		s.InheritedBypass = inherited
 	}

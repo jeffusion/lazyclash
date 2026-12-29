@@ -43,7 +43,7 @@ func (m Editor) Help(canConfigureTUN bool) string {
 	switch p.Focus {
 	case "terminal.updateIntegration":
 		return m.Locale.T("navigation.hints.control", m.Locale.T("dashboard.network.updateIntegration"))
-	case "system.enable", "system.disable", "system.release", "system.cleanup":
+	case "system.plasmaInit", "system.enable", "system.disable", "system.release", "system.cleanup":
 		label = m.Locale.T(p.Focus)
 	case "terminal.ports":
 		label = m.Locale.T("access.proxyTitle")
@@ -62,7 +62,7 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		}
 	case "ports.back":
 		label = m.Locale.T("ports.back")
-		if p.Step == "review" {
+		if p.Step == "review" && p.Kind != "system" {
 			label = m.Locale.T("ports.back_edit")
 		}
 	case "ports.cancel", "ports.done":
@@ -93,6 +93,9 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		label = m.Locale.T("tun.revoke")
 	case "ports.apply":
 		label = m.Locale.T(p.ApplyLabelKey())
+		if p.Kind == "system" {
+			label = m.Locale.T("system.plasmaApply")
+		}
 	case "ports.retry":
 		label = m.Locale.T("ports.retry")
 	default:

@@ -103,7 +103,9 @@ func (p *Model) footer(doc modal.Document, buttons []modal.Action) layout.Block 
 	var actions []widget.ButtonSpec
 	for _, button := range buttons {
 		blocked := doc.Busy && button.ID != "ports.cancel" || p.Cancelling && button.ID == "ports.cancel" || doc.Disabled != nil && doc.Disabled(button.ID)
-		primary := button.ID == "bypass.refresh" || button.ID == "ports.start" || p.Kind == "system" && button.ID != "ports.cancel" || button.ID == "ports.save" || button.ID == "ports.apply" || button.ID == "ports.retry" || button.ID == "ports.done" && p.Applied
+		primary := button.ID == "bypass.refresh" || button.ID == "ports.start" ||
+			strings.HasPrefix(button.ID, "system.") && button.ID != "system.plasmaInit" ||
+			button.ID == "ports.save" || button.ID == "ports.retry" || button.ID == "ports.done" && p.Applied
 		kind := widget.ButtonSecondary
 		if button.ID == "ports.apply" {
 			kind = widget.ButtonDangerConfirm

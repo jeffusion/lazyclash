@@ -109,6 +109,12 @@ func (o State) DesktopAction() string {
 	return action
 }
 
+func (o State) CanInitializePlasma() bool {
+	s := o.Snapshot.SystemProxy
+	return o.HasDesktop() && !o.StateUnavailable && !o.Busy && !o.desktopPending() &&
+		s.State == "off" && s.PlasmaInherits
+}
+
 func (o State) HasAutomaticTerminal() bool {
 	state := o.Snapshot.TerminalProxy.State
 	return state != "" && state != "unsupported"

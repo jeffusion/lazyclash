@@ -280,6 +280,191 @@ func TestQtLockInteroperability(t *testing.T) {
 	}
 }
 
+func plasmaManager(t *testing.T, paths kconfigPaths) manager {
+	t.Helper()
+	m := manager{dir: privateDir(t), desktopSettings: plasmaSettings(session{})}
+	m.access = paths.access
+	m.refresh = func(context.Context) error { return nil }
+	return m
+}
+
+func TestPlasmaInitializationIsAnIndependentChoice(t *testing.T) {
+	const group = "[Proxy Settings]\n"
+	const off = "ProxyType=0\n"
+	const other = "# comment\n[Other]\nValue=keep\n"
+	const hosts = "# preserve\nNoProxyFor=office.invalid\n"
+	for _, tc := range []struct {
+		name, before, want string
+	}{
+		{"missing file", "", group + off},
+		{"non-proxy file", other, other + group + off},
+		{"inherited", other + group + hosts, other + group + off + hosts},
+		{"existing off", group + hosts + off, group + hosts + off},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(privateDir(t), "kioslaverc")
+			mode := os.FileMode(0600)
+			if tc.before != "" {
+				mode = 0640
+				testutil.NoError(t, os.WriteFile(file, []byte(tc.before), 0600))
+				testutil.NoError(t, os.Chmod(file, mode))
+			}
+			m := plasmaManager(t, kconfigPaths{file})
+			notified := 0
+			m.refresh = func(context.Context) error { notified++; return nil }
+			ctx := t.Context()
+			check := func(inherits bool) {
+				t.Helper()
+				status, err := m.inspect(ctx, "owner")
+				if err != nil || !status.Available || status.Conflict || status.Owned || status.PlasmaInherits != inherits {
+					t.Fatalf("unexpected baseline: %+v %v", status, err)
+				}
+				if _, err := os.Lstat(m.path()); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("an inactive desktop retained an ownership record")
+				}
+			}
+			check(tc.before != tc.want)
+			testutil.NoError(t, m.initializePlasma(ctx))
+			for i := 0; i <= 2; i++ {
+				check(false)
+				got, err := os.ReadFile(file)
+				testutil.NoError(t, err)
+				info, err := os.Lstat(file)
+				testutil.NoError(t, err)
+				if string(got) != tc.want || info.Mode().Perm() != mode {
+					t.Fatalf("cycle %d: %q, permissions %v", i, got, info.Mode())
+				}
+				if i == 2 {
+					break
+				}
+				if i == 0 {
+					testutil.NoError(t, m.initializePlasma(ctx))
+					info2, err := os.Lstat(file)
+					testutil.NoError(t, err)
+					if !os.SameFile(info, info2) || notified > 1 || (notified == 1) != (tc.before != tc.want) {
+						t.Fatal("initialization rewrote or re-announced an existing off mode")
+					}
+				}
+				testutil.NoError(t, m.update(ctx, "owner", 18001, []string{"localhost"}, false))
+				testutil.NoError(t, m.update(ctx, "owner", 18002, []string{"localhost"}, true))
+				testutil.NoError(t, m.update(ctx, "owner", 0, nil, false))
+			}
+		})
+	}
+}
+
+func TestPlasmaInitializationRespectsSettingsAndOwnership(t *testing.T) {
+	ctx := t.Context()
+	nonKDE, _ := newFake(t)
+	if err := nonKDE.initializePlasma(ctx); err != errDesktop {
+		t.Fatal("initialization was not restricted to Plasma")
+	}
+	const group = "[Proxy Settings]\n"
+	const original = group + "  NoProxyFor = office.invalid \r\n# untouched"
+	for _, tc := range []struct {
+		name, global, local string
+	}{
+		{"manual", "", group + "ProxyType=1\n"},
+		{"PAC", group + "ProxyType=2\n", original},
+		{"WPAD", group + "ProxyType=3\n", original},
+		{"system", "", group + "ProxyType=4\n"},
+		{"locked", group + "ProxyType[$i]=0\n", original},
+		{"policy", "[Proxy Settings][$i]\n", original},
+		{"unreadable", "", group + "ProxyType=0\nProxyType=0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(privateDir(t), "kioslaverc")
+			defaults := filepath.Join(privateDir(t), "kioslaverc")
+			m := plasmaManager(t, kconfigPaths{defaults, file})
+			testutil.NoError(t, os.WriteFile(defaults, []byte(tc.global), 0600))
+			testutil.NoError(t, os.WriteFile(file, []byte(tc.local), 0600))
+			state, err := m.inspect(ctx, "owner")
+			if err != nil || state.PlasmaInherits || m.initializePlasma(ctx) == nil {
+				t.Fatalf("accepted a protected configuration: %+v %v", state, err)
+			}
+			got, err := os.ReadFile(file)
+			if err != nil || string(got) != tc.local {
+				t.Fatal("initialized a protected desktop")
+			}
+		})
+	}
+	file := filepath.Join(privateDir(t), "kioslaverc")
+	testutil.NoError(t, os.WriteFile(file, []byte(original), 0600))
+	m := plasmaManager(t, kconfigPaths{file})
+	testutil.NoError(t, m.update(ctx, "other", 18001, nil, false))
+	testutil.NoError(t, os.WriteFile(file, []byte(original), 0600))
+	if err := m.initializePlasma(ctx); !errors.Is(err, errChanged) {
+		t.Fatal("another owner's receipt did not prevent initialization")
+	}
+	testutil.NoError(t, m.update(ctx, "other", 0, nil, false))
+	unlock, err := lockKConfig(file + ".lock")
+	testutil.NoError(t, err)
+	if err := m.initializePlasma(ctx); err != errLocked {
+		t.Fatal("initialization ignored the native lock")
+	}
+	unlock()
+	testutil.NoError(t, os.Chmod(file, 0400))
+	if err := m.initializePlasma(ctx); err != errKConfig {
+		t.Fatal("read-only mode did not prevent initialization")
+	}
+	testutil.NoError(t, os.Chmod(file, 0600))
+	failure := errors.New("notification failed after commit")
+	m.refresh = func(context.Context) error { return failure }
+	if err := m.initializePlasma(ctx); err != failure {
+		t.Fatal("lost notification failure")
+	}
+	// Retrying after publication must not restore the inherited value, stage a
+	// takeover or notify twice. Even non-canonical spacing stays byte-exact.
+	testutil.NoError(t, m.initializePlasma(ctx))
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != group+"ProxyType=0\n  NoProxyFor = office.invalid \r\n# untouched" {
+		t.Fatalf("unrelated bytes changed: %q", got)
+	}
+	if _, err := os.Lstat(m.path()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a failed notification authorized future writes")
+	}
+}
+
+func TestPlasmaInitializationCannotOverwriteConcurrentEdit(t *testing.T) {
+	const external = "[Proxy Settings]\nProxyType=2\n"
+	for _, when := range []string{"before", "after", "cancel"} {
+		t.Run(when, func(t *testing.T) {
+			file := filepath.Join(privateDir(t), "kioslaverc")
+			m := plasmaManager(t, kconfigPaths{file})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			access := m.access
+			m.access = func(ctx context.Context, c *change) (snapshot, error) {
+				if c != nil && when == "cancel" {
+					cancel()
+				}
+				if c != nil && when == "before" {
+					testutil.NoError(t, os.WriteFile(file, []byte(external), 0600))
+				}
+				s, err := access(ctx, c)
+				if c != nil && when == "after" {
+					testutil.NoError(t, err)
+					testutil.NoError(t, os.WriteFile(file, []byte(external), 0600))
+				}
+				return s, err
+			}
+			m.refresh = func(context.Context) error { t.Fatal("notified despite unconfirmed edit"); return nil }
+			err := m.initializePlasma(ctx)
+			got, readErr := os.ReadFile(file)
+			if when == "cancel" {
+				if !errors.Is(err, context.Canceled) || !errors.Is(readErr, os.ErrNotExist) {
+					t.Fatalf("canceled initialization published a file: %v %v", err, readErr)
+				}
+			} else if !errors.Is(err, errChanged) || string(got) != external {
+				t.Fatalf("did not protect concurrent edit: %q %v", got, err)
+			}
+			if _, err := os.Lstat(m.path()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("an incomplete initialization left a receipt")
+			}
+		})
+	}
+}
+
 func TestPlasmaFileRestoration(t *testing.T) {
 	for _, tc := range []struct {
 		name, initial, appendText, want string
@@ -301,10 +486,7 @@ func TestPlasmaFileRestoration(t *testing.T) {
 			if tc.exists {
 				testutil.NoError(t, os.WriteFile(file, []byte(tc.initial), 0600))
 			}
-			m := manager{dir: t.TempDir(), desktopSettings: desktopSettings{database: "kioslaverc", canTakeOver: plasmaCanTakeOver,
-				target: plasmaTarget, access: func(ctx context.Context, c *change) (snapshot, error) {
-					return paths.access(ctx, c)
-				}}}
+			m := plasmaManager(t, paths)
 			testutil.NoError(t, m.update(t.Context(), "fixture", 18327, []string{"localhost"}, false))
 			raw, err := os.ReadFile(file)
 			testutil.NoError(t, err)
@@ -334,7 +516,7 @@ func TestKConfigAgreesWithQtOnKeyBoundaries(t *testing.T) {
 	if err != nil || doc.values["ProxyType"] != "1" {
 		t.Fatalf("wrong ProxyType: %v, %v", doc.values, err)
 	}
-	if _, err := parseKConfig([]byte("[][$i]\n[Proxy Settings]\nProxyType=0\n")); !errors.Is(err, errUnavailable) {
+	if _, err := parseKConfig([]byte("[][$i]\n[Proxy Settings]\nProxyType=0\n")); err != errKiosk {
 		t.Fatal("empty group hid a file-wide KConfig lock")
 	}
 }

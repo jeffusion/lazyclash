@@ -96,16 +96,18 @@ func TestNodeActionQuitWaitsForWriteCleanupOnly(t *testing.T) {
 	}
 }
 
-func TestNodeRefreshAllowsForLocalVerification(t *testing.T) {
+func TestActionRefreshAllowsForLocalVerification(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
 		verification, delay, want time.Duration
-		node                      bool
+		operation                 string
 	}{
-		{"fast disk", 20 * time.Millisecond, 30 * time.Second, stateRefreshTimeout, true},
-		{"two source checks and a queued poll", 4 * time.Second, 14 * time.Second, 14 * time.Second, true},
-		{"still bounded", 20 * time.Second, 40 * time.Second, 4 * stateRefreshTimeout, true},
-		{"other action", 4 * time.Second, 14 * time.Second, stateRefreshTimeout, false},
+		{"fast disk", 20 * time.Millisecond, 30 * time.Second, stateRefreshTimeout, "node"},
+		{"two source checks and a queued poll", 4 * time.Second, 14 * time.Second, 14 * time.Second, "node"},
+		{"still bounded", 20 * time.Second, 40 * time.Second, 4 * stateRefreshTimeout, "node"},
+		{"initialize Plasma", 4 * time.Second, 14 * time.Second, 14 * time.Second, "system-proxy:initialize"},
+		{"desktop toggle", 4 * time.Second, 14 * time.Second, 14 * time.Second, "system-proxy:enable"},
+		{"other action", 4 * time.Second, 14 * time.Second, stateRefreshTimeout, "action"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -114,10 +116,10 @@ func TestNodeRefreshAllowsForLocalVerification(t *testing.T) {
 				backend := &pendingNodeRead{fakeBackend: &fakeBackend{snapshot: m.snapshot}, delay: tc.delay}
 				m.backend = backend
 				var cmd tea.Cmd
-				if tc.node {
+				if tc.operation == "node" {
 					cmd = m.submitProxyMember(m.snapshot.Groups[0], "节点 008")
 				} else {
-					cmd = m.begin("save", "saved", func(context.Context) error { return nil })
+					cmd = m.begin("save", "saved", func(context.Context) error { return nil }, notificationOperation{Key: tc.operation})
 				}
 				start := time.Now()
 				result := actionCmd(t, cmd)().(resultMsg)

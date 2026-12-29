@@ -18,8 +18,9 @@ import (
 
 type systemProxyBackend struct {
 	*fakeBackend
-	requests []bool
-	external bool
+	requests    []bool
+	external    bool
+	initialized int
 }
 
 func TestUnsupportedSystemProxyShowsLocalizedReason(t *testing.T) {
@@ -54,6 +55,64 @@ func (b *systemProxyBackend) SetSystemProxy(_ context.Context, enabled bool) err
 	return nil
 }
 
+func (b *systemProxyBackend) InitializePlasmaProxy(context.Context) error {
+	b.initialized++
+	b.snapshot.SystemProxy.PlasmaInherits = false
+	return nil
+}
+
+func TestPlasmaInitializationRequiresSeparateConfirmation(t *testing.T) {
+	for _, lang := range []string{i18n.English, i18n.Chinese} {
+		b := &systemProxyBackend{fakeBackend: hostTUNBackend()}
+		b.snapshot.Capabilities.SystemProxy.Supported = true
+		b.snapshot.SystemProxy = app.SystemProxyStatus{Desktop: "KDE Plasma", State: "off", PlasmaInherits: true}
+		m := ready(b.fakeBackend)
+		m.locale = i18n.New(lang)
+		m.width, m.height, m.backend, m.page, m.focus = 80, 24, b, "settings", "network.systemDetails"
+		m, _ = update(m, special(tea.KeyEnter))
+		m.layout()
+		doc := modal.Document{Width: 220, Locale: m.locale}
+		m.systemProxyDocument(&doc)
+		if !slices.Equal(m.network.Controls, []string{"ports.cancel", "system.plasmaInit"}) ||
+			!strings.Contains(ansi.Strip(strings.Join(doc.Lines, "\n")), m.tr("system.plasmaReload")) {
+			t.Fatal("inactive core should still allow initializing an inherited off mode")
+		}
+		m, _ = clickTarget(t, m, "system.plasmaInit")
+		m.layout()
+		if b.initialized != 0 || m.network.Focus != "ports.back" || !strings.Contains(ansi.Strip(m.screen), "ProxyType=0") ||
+			!slices.Equal(m.network.Controls, []string{"ports.back", "ports.apply"}) {
+			t.Fatal("the initialization confirmation must explain the change and default to Back")
+		}
+		m, _ = update(m, special(tea.KeyEnter))
+		if m.network.Step != "edit" || m.network.Focus != "ports.cancel" || b.initialized != 0 || m.activateNetwork("ports.apply") != nil {
+			t.Fatal("default action wrote to Plasma")
+		}
+		m.snapshot.SystemProxy.CanEnable = true
+		m.layout()
+		if !slices.Equal(m.network.Controls, []string{"ports.cancel", "system.plasmaInit", "system.enable"}) {
+			t.Fatal("initialization replaced the ordinary enable action")
+		}
+		m, _ = update(m, special(tea.KeyTab), special(tea.KeyEnter))
+		m.snapshot.SystemProxy.State = "conflict"
+		if m.activateNetwork("ports.apply") != nil || b.initialized != 0 || m.busy {
+			t.Fatal("accepted a stale confirmation")
+		}
+		m.snapshot.SystemProxy.State = "off"
+		m.layout()
+		m, cmd := clickTarget(t, m, "ports.apply")
+		m, _ = update(m, actionCmd(t, cmd)())
+		if m.network.Open || m.failure != "" || b.initialized != 1 || len(b.requests) != 0 || m.snapshot.SystemProxy.PlasmaInherits {
+			t.Fatalf("explicit initialization changed the switch or was not confirmed: %s", m.failure)
+		}
+		m, _ = update(m, special(tea.KeyEnter))
+		m.layout()
+		if !m.network.Open || hasAction(m.targets, "system.plasmaInit") {
+			t.Fatal("off mode initialization offered twice")
+		}
+		m.stopRuntime()
+	}
+}
+
 func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 	b := &systemProxyBackend{fakeBackend: hostTUNBackend()}
 	b.snapshot.Capabilities.SystemProxy.Supported = true
@@ -73,8 +132,8 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 	}
 	m.layout()
 	if screen := ansi.Strip(m.screen); !strings.Contains(screen, "KDE Plasma") ||
-		!strings.Contains(screen, strings.Fields(m.tr("system.plasmaReload"))[0]) {
-		t.Fatal("the Plasma details did not explain application reloads")
+		strings.Contains(screen, m.tr("system.plasmaInit")) {
+		t.Fatal("an explicit off mode offered initialization")
 	}
 	m, _ = update(m, special(tea.KeyEscape), special(tea.KeyEscape))
 	if m.page != "overview" || m.focus != "network.configure" {
@@ -82,6 +141,7 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 	}
 	for _, want := range []bool{true, false} {
 		m.focus = "system.toggle"
+		m.snapshot.SystemProxy.PlasmaInherits = true
 		cmd := m.activate(m.focus)
 		if !m.navigationOptions().networkView().DesktopStatus().Toggle.Pending || m.activate(m.focus) != nil {
 			t.Fatal("the in-flight desktop operation accepted repeated input")
@@ -107,7 +167,7 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 			t.Fatalf("incorrect network controls after toggling system proxy to %t", want)
 		}
 	}
-	if !slices.Equal(b.requests, []bool{true, false}) {
+	if b.initialized != 0 || !slices.Equal(b.requests, []bool{true, false}) {
 		t.Fatalf("incorrect desktop requests: %v", b.requests)
 	}
 	b.external = true

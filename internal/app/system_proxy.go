@@ -14,13 +14,20 @@ import (
 // SystemProxyStatus describes the calling desktop and the observed local listener.
 // CanDisable also allows relinquishing ownership after an external edit.
 type SystemProxyStatus struct {
-	Bypass     BypassPreview `json:"-"`
-	Desktop    string
-	State      string
-	Detail     string
-	Port       int
-	CanEnable  bool
-	CanDisable bool
+	Bypass         BypassPreview `json:"-"`
+	Desktop        string
+	State          string
+	Detail         string
+	Port           int
+	CanEnable      bool
+	CanDisable     bool
+	PlasmaInherits bool
+}
+
+// InitializePlasmaProxy records an explicit off mode without enabling a proxy.
+// This persistent account setting does not require a running core.
+func (a *App) InitializePlasmaProxy(ctx context.Context) error {
+	return sysproxy.InitializePlasma(ctx)
 }
 
 func (a *App) SetSystemProxy(ctx context.Context, enabled bool) error {
@@ -88,7 +95,10 @@ func unavailableDesktop(actual sysproxy.Status, err error) (Capability, SystemPr
 }
 
 func systemProxyStatus(actual sysproxy.Status, port int, err error) SystemProxyStatus {
-	status := SystemProxyStatus{Desktop: actual.Desktop, Port: actual.Port, Detail: actual.Detail, CanDisable: actual.Owned}
+	status := SystemProxyStatus{
+		Desktop: actual.Desktop, Port: actual.Port, Detail: actual.Detail,
+		CanDisable: actual.Owned, PlasmaInherits: actual.PlasmaInherits,
+	}
 	switch {
 	case err != nil:
 		status.State, status.Detail = "error", err.Error()
