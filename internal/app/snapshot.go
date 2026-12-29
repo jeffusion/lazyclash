@@ -179,7 +179,7 @@ func (a *App) snapshot(ctx context.Context, previous *ConfigSource) (Snapshot, e
 				observed = read.config
 				if read.deferPortDisable && observed.MixedPort != nil && *observed.MixedPort == 0 {
 					// Unknown to endpoint publication only. Zero would revoke
-					// shell requests and restore an owned desktop proxy.
+					// shell requests and turn off the desktop proxy we set.
 					observed.MixedPort = nil
 				}
 			case out.Installed && out.ServiceError != "":

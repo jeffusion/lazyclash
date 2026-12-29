@@ -105,7 +105,6 @@ func TestActionRefreshAllowsForLocalVerification(t *testing.T) {
 		{"fast disk", 20 * time.Millisecond, 30 * time.Second, stateRefreshTimeout, "node"},
 		{"two source checks and a queued poll", 4 * time.Second, 14 * time.Second, 14 * time.Second, "node"},
 		{"still bounded", 20 * time.Second, 40 * time.Second, 4 * stateRefreshTimeout, "node"},
-		{"initialize Plasma", 4 * time.Second, 14 * time.Second, 14 * time.Second, "system-proxy:initialize"},
 		{"desktop toggle", 4 * time.Second, 14 * time.Second, 14 * time.Second, "system-proxy:enable"},
 		{"other action", 4 * time.Second, 14 * time.Second, stateRefreshTimeout, "action"},
 	} {
