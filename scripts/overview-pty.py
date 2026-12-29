@@ -1650,8 +1650,14 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
     terminal.wait_absent(help_text[:16])
     terminal.key(b"\x1b[Z")
     command = clipboard_command(terminal, words)
-    assert len(command.splitlines()) == 6 and command.startswith(b'export http_proxy="http://127.0.0.1:17897"')
-    assert b'export ALL_PROXY="$all_proxy"' in command and b"NO_PROXY" not in command.upper()
+    assert command.splitlines() == [
+        b'export http_proxy="http://127.0.0.1:17897"',
+        b'export https_proxy="http://127.0.0.1:17897"',
+        b'export all_proxy="socks5h://127.0.0.1:17897"',
+        b'export HTTP_PROXY="http://127.0.0.1:17897"',
+        b'export HTTPS_PROXY="http://127.0.0.1:17897"',
+        b'export ALL_PROXY="socks5h://127.0.0.1:17897"',
+    ]
     terminal.wait_absent(words["notification.copyRequested"])
     offset = len(terminal.raw)
     terminal.key(b"\x1b[Z\r")

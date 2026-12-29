@@ -89,13 +89,13 @@ func EnvironmentCommand(format string, port int, authenticated bool) string {
 	address := proxy.Host + ":" + strconv.Itoa(port)
 	switch format {
 	case "bash", "zsh", "dash":
-		// Do not propagate an old address if a preceding export failed.
-		return fmt.Sprintf(`export http_proxy="http://%[1]s" &&
-export https_proxy="$http_proxy" &&
-export all_proxy="socks5h://%[1]s" &&
-export HTTP_PROXY="$http_proxy" &&
-export HTTPS_PROXY="$https_proxy" &&
-export ALL_PROXY="$all_proxy"`, address)
+		// Each line can be pasted on its own, even if another variable is read-only.
+		return fmt.Sprintf(`export http_proxy="http://%[1]s"
+export https_proxy="http://%[1]s"
+export all_proxy="socks5h://%[1]s"
+export HTTP_PROXY="http://%[1]s"
+export HTTPS_PROXY="http://%[1]s"
+export ALL_PROXY="socks5h://%[1]s"`, address)
 	case "fish":
 		return fmt.Sprintf(`set -gx http_proxy "http://%[1]s"
 set -gx https_proxy "$http_proxy"

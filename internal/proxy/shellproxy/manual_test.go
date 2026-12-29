@@ -76,9 +76,9 @@ func TestEnvironmentCommandPlainFormats(t *testing.T) {
 		head, ref string
 		lines     int
 	}{
-		"bash":       {"export http_proxy=", `export ALL_PROXY="$all_proxy"`, 6},
-		"zsh":        {"export http_proxy=", `export ALL_PROXY="$all_proxy"`, 6},
-		"dash":       {"export http_proxy=", `export ALL_PROXY="$all_proxy"`, 6},
+		"bash":       {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
+		"zsh":        {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
+		"dash":       {"export http_proxy=", `export ALL_PROXY="socks5h://127.0.0.1:7891"`, 6},
 		"fish":       {"set -gx http_proxy ", `set -gx ALL_PROXY "$all_proxy"`, 6},
 		"nu":         {"load-env {", `ALL_PROXY: "socks5h://127.0.0.1:7891"`, 8},
 		"powershell": {"$env:http_proxy = ", "$env:ALL_PROXY = $env:all_proxy", 6},
@@ -92,16 +92,20 @@ func TestEnvironmentCommandPlainFormats(t *testing.T) {
 		if strings.Contains(strings.ToUpper(got+ManualCloseCommand(shell)), "NO_PROXY") {
 			t.Errorf("%s included bypass variables", shell)
 		}
+		if strings.HasPrefix(got, "export ") && strings.ContainsAny(got, "$&\\") {
+			t.Errorf("%s: expected independent exports with literal addresses: %q", shell, got)
+		}
 	}
 }
 
 func TestManualPasteDoesNotCopyAReadOnlyAddressToOtherVariables(t *testing.T) {
 	for _, name := range []string{"http_proxy", "https_proxy", "all_proxy"} {
 		t.Run(name, func(t *testing.T) {
-			script := "readonly " + name + "=previous\n" + EnvironmentCommand("bash", 17891, false)
-			env := runEnvironmentScript(t, "bash", script+"\nexport result=$?", "HTTP_PROXY=original")
-			if env["result"] == "0" || env["HTTP_PROXY"] != "original" || env["HTTPS_PROXY"] != "" || env["ALL_PROXY"] != "" {
-				t.Fatal("a failed assignment was masked or subsequent exports used stale addresses")
+			script := "readonly " + name + "\n" + EnvironmentCommand("bash", 17891, false)
+			env := runEnvironmentScript(t, "bash", script, name+"=previous")
+			if env[name] != "previous" || env["HTTP_PROXY"] != "http://127.0.0.1:17891" ||
+				env["HTTPS_PROXY"] != "http://127.0.0.1:17891" || env["ALL_PROXY"] != "socks5h://127.0.0.1:17891" {
+				t.Fatal("a read-only variable affected another export")
 			}
 		})
 	}
