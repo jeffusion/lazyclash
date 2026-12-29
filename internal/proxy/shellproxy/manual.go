@@ -65,6 +65,7 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
 		return ""
 	}
 	apply := posixManual
+	nonspace := "[![:space:]]"
 	setup := "    __lc_http=http://127.0.0.1:@PORT@"
 	auth := posixAuthenticatedSetup
 	original := `    remaining="${no_proxy-},${NO_PROXY-}"`
@@ -78,6 +79,8 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
         case $decl in 'declare -- '*|'declare -x '*) ;; *) printf 'Cannot update %s\n' "$name" >&2; return 1 ;; esac
     done`
 	case "zsh":
+		// History expansion runs before the pasted function can set options.
+		nonspace = "[^[:space:]]"
 		attributes = `    emulate -L zsh
     local name
     for name in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
@@ -118,6 +121,7 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
 		"@BYPASS@", proxy.MergeBypass(proxy.Bypass, custom),
 		"@BYPASS_ORIGINAL@", original,
 		"@BYPASS_EXPORT@", export,
+		"@NONSPACE@", nonspace,
 		"@ATTRIBUTES@", attributes,
 	).Replace(apply)
 	return strings.TrimSpace(strings.ReplaceAll(apply, "@PORT@", strconv.Itoa(port)))

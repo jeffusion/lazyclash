@@ -6,6 +6,7 @@ _attach/_finalize/status are handled by the supplied production executable.
 No real user startup files or proxy services are changed.
 """
 import argparse
+import base64
 import errno
 import json
 import os
@@ -188,6 +189,24 @@ def redirected_session(first, second, root, script, binary, action):
     action(first, "port")
 
 
+def paste_environment(shell, binary, action):
+    # History expansion and bracketed paste are specific to an interactive
+    # prompt. A script passed with -c does not exercise these paths.
+    output = action(shell, "clipboard", 17896)
+    encoded = re.search(r"LC_CLIPBOARD ([A-Za-z0-9+/=]+)", output)
+    assert encoded, "missing environment command"
+    command = base64.b64decode(encoded[1], validate=True).decode()
+    if b"\x1b[?2004h" in shell.transcript:
+        command = "\x1b[200~" + command + "\x1b[201~"
+    shell.command(command)
+    shell.command('test "$http_proxy" = http://127.0.0.1:17896')
+    shell.command('test "$ALL_PROXY" = socks5h://127.0.0.1:17896')
+    action(shell, "port", 17897)
+    shell.command('test "$http_proxy" = http://127.0.0.1:17896')
+    status = shell.command(shlex.quote(str(binary))+" __shell status --json")
+    assert '"state":"off"' in status and '"external":true' in status, status
+
+
 def explicit_requests(shell, binary, action):
     fish = shell.name == "fish"
     cli = shlex.quote(str(binary))
@@ -338,6 +357,7 @@ def run_suite(args, parser):
                 else: second.command('[ "${http_proxy+x}" != x ]')
                 action(second, "enable")
                 explicit_requests(second, binary, action)
+                paste_environment(second, binary, action)
                 if args.go_run:
                     first.command("go run . __shell uninstall")
                     deadline = time.monotonic()+5
@@ -347,7 +367,7 @@ def run_suite(args, parser):
                 results.append({"shell": name, "first_source_immediate": True, "addresses_cleared": True, "bypass_preserved": True,
                                 "isolated_terminals": True, "port_update": True, "repeat_source": True,
                                 "redirected_stdin": True, "missing_endpoint_off": True,
-                                "explicit_on_off": True, "inherited_environment": True})
+                                "explicit_on_off": True, "inherited_environment": True, "manual_paste": True})
             finally:
                 if args.output:
                     args.output.mkdir(parents=True, exist_ok=True)

@@ -360,7 +360,7 @@ orb -m "$VM" systemctl --user is-active default.target
 ./scripts/verify-linux.sh "$VM"
 ```
 
-如果 VM 同时具备 Bash、Zsh 和 Fish，脚本会额外构建 Linux 版 lazyclash，并通过 `TestShellIntegrationPTY` 在每种 Shell 的两个独立终端中运行。用例使用临时家目录，检查首次加载、重复开关和加载、双终端临时重定向、会话隔离、端点缺失、端口同步、手改与撤销导出、关闭后清除六个地址和还原未手改的绕过列表。缺少任一 Shell 时，脚本会提示跳过这组用例，继续执行其他检查。
+如果 VM 同时具备 Bash、Zsh 和 Fish，脚本会额外构建 Linux 版 lazyclash，并通过 `TestShellIntegrationPTY` 在每种 Shell 的两个独立终端中运行。用例使用临时家目录，检查首次加载、重复开关和加载、双终端临时重定向、会话隔离、端点缺失、端口同步、手改与撤销导出、关闭后清除六个地址和还原未手改的绕过列表。还会在交互式提示符粘贴环境变量命令，覆盖 Zsh 历史展开，并验证后续端口变更不会接管手动设置。缺少任一 Shell 时，脚本会提示跳过这组用例，继续执行其他检查。
 
 ### systemd 和真实 Mihomo
 

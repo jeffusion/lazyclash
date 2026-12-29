@@ -14,8 +14,8 @@ __lc_manual_apply() {
     bypass=''
     while [ -n "$remaining" ]; do
         item=${remaining%%,*}; remaining=${remaining#*,}
-        item=${item#"${item%%[![:space:]]*}"}
-        item=${item%"${item##*[![:space:]]}"}
+        item=${item#"${item%%@NONSPACE@*}"}
+        item=${item%"${item##*@NONSPACE@}"}
         case $item in '') continue ;; '*') bypass='*'; break ;; esac
         case ,$bypass, in *,"$item",*) ;; *) bypass=${bypass:+"$bypass,"}$item ;; esac
     done

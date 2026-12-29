@@ -5,6 +5,7 @@ package shellproxy
 import (
 	"github.com/nelvko/lazyclash/internal/testutil"
 
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,6 +64,9 @@ func TestShellPTYDriver(t *testing.T) {
 		err = m.PublishBypass(endpoint.Namespace, "corp.test,10.0.0.0/8")
 	case "port":
 		err = m.PublishEndpoint(t.Context(), endpoint)
+	case "clipboard":
+		command := EnvironmentCommand(status.Shell, port, false, "office.test")
+		fmt.Println("LC_CLIPBOARD", base64.StdEncoding.EncodeToString([]byte(command)))
 	default:
 		t.Fatalf("unknown PTY helper action %q", action)
 	}
