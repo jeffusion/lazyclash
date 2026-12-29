@@ -100,14 +100,14 @@ func (m *Model) terminalDocument(d *modal.Document) []modal.Action {
 	if name == "" {
 		name = m.tr("dashboard.status.unknown")
 	}
-	d.CompactValue(m.tr("network.terminalConfig.shell"), name)
+	d.Value(m.tr("network.terminalConfig.shell"), name)
 	state, help := m.terminalState(view)
-	d.CompactValue(m.tr("network.terminalConfig.state"), state)
+	d.Value(m.tr("network.terminalConfig.state"), state)
 	address := m.tr("dashboard.status.unavailable")
 	if env.Port > 0 {
 		address = net.JoinHostPort(proxy.Host, strconv.Itoa(env.Port))
 	}
-	d.CompactValue(m.tr("network.manualConfig.address"), address)
+	d.Value(m.tr("network.manualConfig.address"), address)
 	if help != "" {
 		d.Hint(help)
 	}

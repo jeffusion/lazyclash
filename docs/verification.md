@@ -396,7 +396,9 @@ python3 scripts/core-toggle-e2e.py --binary "$PWD/bin/lazyclash" --mihomo "$MIHO
 
 运行 `python3 scripts/overview-pty.py --scenario terminal-start --profile truecolor`，在 120×32、80×24、40×16 检查启动确认、首次激活的三个选项以及取消后恢复「已关闭」且未写入剪贴板。这个场景使用内存后端。改用 `--scenario terminal-toggle` 可在 160×45、120×32 和 80×24 检查已加载集成时概览只更新开关，省略成功通知。
 
-用 `--scenario terminal-settings --scenario temporary-bash --scenario manual-dash --scenario manual-nu --scenario manual-credentials` 检查终端设置、默认偏好帮助、临时 Bash 选项、手动配置入口和复制凭据时的账号选择与取消。内核重启或热加载后，完整快照核验前应禁用复制环境变量，手动关闭命令仍可用。真实内核用例 `--temporary-bash` 从 Dash 打开临时 Bash，验证启停、HTTP 和 SOCKS 访问、启用验证后的同步、退出后原环境和启动文件保持不变。
+用 `--scenario terminal-settings` 检查终端设置和新终端默认偏好的帮助。120×32 和 80×24 下，Shell、代理状态和代理地址之间各留一行空白。40×16 下三项紧凑排列，复制按钮和默认开关仍可见。
+
+用 `--scenario temporary-bash --scenario manual-dash --scenario manual-nu --scenario manual-credentials` 检查临时 Bash 选项、手动配置入口和复制凭据时的账号选择与取消。内核重启或热加载后，完整快照核验前应禁用复制环境变量，手动关闭命令仍可用。真实内核用例 `--temporary-bash` 从 Dash 打开临时 Bash，验证启停、HTTP 和 SOCKS 访问、启用验证后的同步、退出后原环境和启动文件保持不变。
 
 `--cli` 在交互式 Bash、Zsh 和 Fish 中验证按需启动、重复开关、跨会话隔离、显式关闭清除继承和手改的地址、恢复未手改的绕过列表和 `off --stop`。用本机 HTTP 请求保持一条活跃连接，验证停核会给出断连提醒，空闲和重复停核时静默。它还会检查非交互调用不会启停服务，并通过本地 HTTP 服务检查用户验证和端口设置。这个场景也适用于没有 systemd 的 Alpine 测试机，会使用临时配置目录并检查内置监护进程拒绝开机自启。
 

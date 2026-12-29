@@ -1612,6 +1612,11 @@ def exercise_terminal_settings(preview, terminal, output, words, profile, report
         terminal.wait(words["network.manualConfig.apply"])
         text = terminal_dialog_text(terminal, words, profile)
         assert "Bash" in text and text.count("127.0.0.1:17897") == 1, text
+        labels = (words["network.terminalConfig.shell"], words["network.terminalConfig.state"],
+                  words["network.manualConfig.address"])
+        rows = [y for y, line in enumerate(text.splitlines()) if any(label in line for label in labels)]
+        step = 1 if height == 16 else 2
+        assert len(rows) == 3 and rows[1] - rows[0] == rows[2] - rows[1] == step, text
         assert words["network.terminalConfig.default"] in text and help_text[:16] not in text
         assert words["network.manualConfig.close"] not in text and "socks5h://" not in text
         preview.capture(terminal, output, f"terminal-settings-{width}x{height}", args)
