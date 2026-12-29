@@ -357,6 +357,42 @@ func TestEditorLongLineHighlightIncludesClippedRow(t *testing.T) {
 	}
 }
 
+func TestEditorDeleteKeepsNewlineAfterLastGrapheme(t *testing.T) {
+	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyDelete}, {Code: 'd', Mod: tea.ModCtrl}} {
+		for _, last := range []string{"1", "界", "e\u0301", "👨‍👩‍👧"} {
+			e := NewEditor("a: " + last + "\nb: 2")
+			e.Focus()
+			e.Lines(48, 5)
+			e.SetCursorColumn(3)
+			e.Handle(key, e.Value())
+			if e.Value() != "a: \nb: 2" || e.Line() != 0 || e.Column() != 3 {
+				t.Fatalf("deleting %q with %s produced %q at %d:%d", last, key, e.Value(), e.Line(), e.Column())
+			}
+			e.Handle(key, e.Value())
+			if e.Value() != "a: b: 2" {
+				t.Fatalf("delete at the newline did not join the lines: %q", e.Value())
+			}
+		}
+	}
+}
+
+func TestEditorForwardDeleteSelectionAndEmptyLine(t *testing.T) {
+	e := NewEditor("abc\n\ndef")
+	e.Focus()
+	e.Lines(48, 5)
+	e.Handle(tea.KeyPressMsg{Code: tea.KeyDelete}, e.Value())
+	e.Handle(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift}, e.Value())
+	e.Handle(tea.KeyPressMsg{Code: tea.KeyDelete}, e.Value())
+	if e.Value() != "c\n\ndef" || e.HasSelection() {
+		t.Fatalf("delete in a line or over a selection produced %q", e.Value())
+	}
+	e.Handle(tea.KeyPressMsg{Code: tea.KeyDown}, e.Value())
+	e.Handle(tea.KeyPressMsg{Code: tea.KeyDelete}, e.Value())
+	if e.Value() != "c\ndef" {
+		t.Fatalf("delete on an empty line produced %q", e.Value())
+	}
+}
+
 func TestEditorClearsEmptyAnchorBeforeJoiningLines(t *testing.T) {
 	e := NewEditor("alpha\n")
 	e.Focus()

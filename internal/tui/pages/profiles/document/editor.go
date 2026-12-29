@@ -124,6 +124,21 @@ func (e *Editor) clampScrollEnd() {
 	}
 }
 
+func (e *Editor) onFinalGrapheme() bool {
+	if e.Model.Line()+1 == e.Model.LineCount() {
+		return false
+	}
+	// SetCursorColumn snaps to the start of the cluster, including emoji
+	// and combining marks. Move a copy so the actual caret stays in place.
+	last := *e.Model
+	last.CursorEnd()
+	if last.Column() <= e.Model.Column() {
+		return false
+	}
+	last.SetCursorColumn(last.Column() - 1)
+	return last.Column() == e.Model.Column()
+}
+
 func (e *Editor) Handle(msg tea.Msg, before string) (tea.Cmd, string) {
 	// Terminals that report key releases send one after each press. A
 	// release neither edits the draft nor moves the caret or viewport.
@@ -213,6 +228,11 @@ func (e *Editor) Handle(msg tea.Msg, before string) (tea.Cmd, string) {
 	if pressed && e.Focused() && e.handleLongWord(k) {
 		// The edit is complete. Still let Bubbles refresh the viewport.
 		msg = nil
+	}
+	if pressed && e.Focused() && !hadSelection && key.Matches(k, e.KeyMap.DeleteCharacterForward) && e.onFinalGrapheme() {
+		// Bubbles v2.2.2 also joins the next line after deleting the last
+		// grapheme. Ctrl+K removes just that grapheme and keeps the newline.
+		msg = tea.KeyPressMsg{Code: 'k', Mod: tea.ModCtrl}
 	}
 	*e.Model, cmd = e.Model.Update(msg)
 	if replaceTop >= 0 {
