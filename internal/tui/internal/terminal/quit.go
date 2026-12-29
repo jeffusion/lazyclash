@@ -61,6 +61,11 @@ func drainOnQuit(out io.Writer, pace *OutputPace, filter func(tea.Model, tea.Msg
 			}
 			drain.pressKey(v.IsRepeat)
 			lastPress = now
+			// Full keyboard reports include the Ctrl key on its own.
+			// Count it for shutdown but don't disarm a pending Ctrl+C.
+			if v.Code >= tea.KeyLeftShift && v.Code <= tea.KeyIsoLevel5Shift {
+				return nil
+			}
 		case tea.KeyReleaseMsg:
 			drain.releaseKey()
 		case tea.BlurMsg:

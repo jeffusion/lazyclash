@@ -12,6 +12,18 @@ import (
 	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
 )
 
+func TestAboutPreservesKeyboardReporting(t *testing.T) {
+	m := clientUpdateTestModel(t, 80, 24)
+	keys := m.View().KeyboardEnhancements
+	if !keys.ReportEventTypes || !keys.ReportAllKeysAsEscapeCodes || !keys.ReportAssociatedText {
+		t.Fatalf("need separate presses, releases and typed text: %+v", keys)
+	}
+	m.openAbout()
+	if m.about == nil || m.View().KeyboardEnhancements != keys {
+		t.Fatal("opening About changed keyboard reporting")
+	}
+}
+
 func TestAboutRestoresFocusAndDrawer(t *testing.T) {
 	for _, width := range []int{48, 80, 120, 160} {
 		m := clientUpdateTestModel(t, width, 24)

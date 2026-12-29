@@ -23,6 +23,21 @@ func nextQuitCheck(t *testing.T, msg tea.Msg) tea.Msg {
 
 const stopMouse = ansi.ResetModeMouseButtonEvent + ansi.ResetModeMouseAnyEvent + ansi.ResetModeMouseExtSgr
 
+func TestFullKeyboardReportsIgnoreStandaloneModifiers(t *testing.T) {
+	var out bytes.Buffer
+	filter := drainOnQuit(&out, nil, ImageSizeFilter())
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	for _, code := range []rune{tea.KeyLeftCtrl, tea.KeyRightCtrl, tea.KeyLeftShift, tea.KeyIsoLevel5Shift} {
+		if got := filter(nil, tea.KeyPressMsg{Code: code}); got != nil {
+			t.Fatalf("modifier %v would interrupt the previous shortcut: %v", code, got)
+		}
+		filter(nil, tea.KeyReleaseMsg{Code: code})
+		if got := filter(nil, ctrlC); got != ctrlC {
+			t.Fatalf("lost Ctrl+C after modifier %v: %v", code, got)
+		}
+	}
+}
+
 func TestQuitConsumesTrailingEvents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var out bytes.Buffer

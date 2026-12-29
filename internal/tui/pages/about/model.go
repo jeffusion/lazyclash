@@ -289,7 +289,7 @@ func (m *Model) View() tea.View {
 	view.Images = m.keyImages(m.animation.Images(m.capabilities))
 	view.AltScreen = true
 	view.ReportFocus = true
-	view.KeyboardEnhancements.ReportEventTypes = true
+	view.KeyboardEnhancements = terminal.KeyboardEnhancements()
 	view.MouseMode = tea.MouseModeCellMotion
 	return view
 }

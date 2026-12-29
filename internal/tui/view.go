@@ -458,7 +458,7 @@ func (m Model) View() tea.View {
 	if base == m.screen {
 		view.Images = m.appendGraphics(view.Images, key.light, noticeY)
 	}
-	view.KeyboardEnhancements.ReportEventTypes = true
+	view.KeyboardEnhancements = terminal.KeyboardEnhancements()
 	view.ReportFocus = true // Blurring disarms a pending Ctrl+C confirmation.
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeAllMotion

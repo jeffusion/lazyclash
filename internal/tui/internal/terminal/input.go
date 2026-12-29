@@ -13,6 +13,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Request distinct press and release sequences even for Enter, Tab and
+// Backspace. Kitty can otherwise send the same control byte twice.
+// Include the typed text so shifted and composed characters survive.
+func KeyboardEnhancements() tea.KeyboardEnhancements {
+	return tea.KeyboardEnhancements{
+		ReportEventTypes:           true,
+		ReportAllKeysAsEscapeCodes: true,
+		ReportAssociatedText:       true,
+	}
+}
+
 // The terminal can read ahead of the event loop. Record only counts and
 // timing for resize hit testing and shutdown. Pass all bytes through.
 type inputReader struct {
