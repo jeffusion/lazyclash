@@ -91,7 +91,7 @@ func parseACK(data []byte) (Acknowledgment, error) {
 		return result, fmt.Errorf("invalid acknowledgment endpoint revision")
 	}
 	result.Revision, err = strconv.ParseUint(f[1], 10, 64)
-	if err != nil || result.Revision == 0 {
+	if err != nil || result.Revision == 0 || result.Revision > maxRequestRevision {
 		return result, fmt.Errorf("invalid acknowledgment revision")
 	}
 	result.Enabled, err = parseBit(f[2])
@@ -109,6 +109,14 @@ func parseACK(data []byte) (Acknowledgment, error) {
 	result.Error, err = strconv.Atoi(f[5])
 	if err != nil || result.Error < 0 || result.Error > 255 {
 		return result, fmt.Errorf("invalid acknowledgment error")
+	}
+	// Enabled and Port describe actual ownership, including on failure.
+	// A failed off may retain the old port with no new endpoint revision.
+	if result.Enabled != (result.Port > 0) || result.AuthHash != "" && result.EndpointRevision == 0 {
+		return result, fmt.Errorf("inconsistent acknowledgment endpoint")
+	}
+	if result.Error == 0 && (result.Enabled != (result.EndpointRevision > 0) || result.Detached && result.Enabled) {
+		return result, fmt.Errorf("inconsistent acknowledgment state")
 	}
 	return result, nil
 }

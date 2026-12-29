@@ -56,7 +56,11 @@ func ackState(t *testing.T, m *Manager, id string, request Request, failed bool)
 	if failed {
 		code = 1
 	}
-	data := fmt.Appendf(nil, "2 %d %d %d %d %d - %d\n", request.Revision, bit(request.enabled()), request.Port, bit(request.Action == requestDetach), code, endpointRevision(t, m, id))
+	var endpoint uint64
+	if request.enabled() {
+		endpoint = endpointRevision(t, m, id)
+	}
+	data := fmt.Appendf(nil, "2 %d %d %d %d %d - %d\n", request.Revision, bit(request.enabled()), request.Port, bit(request.Action == requestDetach), code, endpoint)
 	testutil.NoError(t, atomicFile(filepath.Join(m.sessionDir(id), "ack"), data))
 }
 
@@ -194,6 +198,33 @@ func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T
 	t.Setenv("http_proxy", "custom")
 	set(true)
 	check("enabling", false)
+}
+
+func TestOutdatedInstallationKeepsLoadedSessionIdentity(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	r, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	ackState(t, m, a.SessionID, r, false)
+	loadedState(t, m, a.SessionID, ep.Port)
+	receipt, _, err := m.readInstallReceipt(owner.Shell)
+	testutil.NoError(t, err)
+	receipt.Executable = filepath.Join(m.HomeDir, "removed-client")
+	testutil.NoError(t, jsonFile(m.installReceiptPath(owner.Shell), receipt))
+	s, err := m.Current()
+	if err != nil || s.State != "outdated" || !s.Loaded || !s.Managed || !s.Applied || s.External || !s.Desired || s.SessionID != a.SessionID {
+		t.Fatalf("an outdated startup script hid the active session: %+v %v", s, err)
+	}
+	testutil.NoError(t, m.Set(false, Endpoint{Host: ep.Host}))
+	testutil.NoError(t, m.UpdateCurrent())
+	if s, err := m.Current(); err != nil || !s.Loaded || s.Desired || s.State != "disabling" {
+		t.Fatalf("updating the script lost the pending off: %+v %v", s, err)
+	}
 }
 
 func TestInheritedProxyIsVisibleWithoutClaimingIt(t *testing.T) {
@@ -336,6 +367,35 @@ func TestPortPublicationRequiresNewACKAndDetectsExternalEnvironmentChanges(t *te
 	s, err = m.Current()
 	if err != nil || s.State != "error" || s.HookConfirmed || s.Diagnostic == nil || s.Revision == 0 || strings.Contains(s.Detail, "damaged") {
 		t.Fatalf("invalid receipt was treated as a failed hook or exposed its contents: %+v %v", s, err)
+	}
+}
+
+func TestInconsistentReceiptCannotClaimAnInheritedAddress(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	testutil.NoError(t, m.Set(true, Endpoint{Host: "127.0.0.1", Port: 7890}))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+	t.Setenv("HTTP_PROXY", "inherited")
+	for _, ack := range []string{
+		"2 1 1 0 0 0 - 0\n", "2 1 1 7890 1 0 - 1\n", "2 1 0 7890 0 0 - 0\n",
+		"2 1 1 7890 0 0 - 0\n", "2 1 0 0 0 0 - 1\n",
+		"2 10000000000000000000 1 7890 0 0 - 1\n",
+	} {
+		testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte(ack)))
+		s, err := m.Current()
+		if err != nil || s.State != "error" || s.Managed || !s.External || s.HookConfirmed {
+			t.Fatalf("impossible receipt established ownership: %+v %v", s, err)
+		}
+	}
+	// A read-only address can prevent off. Its failure receipt must still
+	// identify the managed session so a subsequent attempt can release it.
+	testutil.NoError(t, m.Set(false, Endpoint{Host: "127.0.0.1"}))
+	testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte("2 2 1 7890 0 1 - 0\n")))
+	if s, err := m.Current(); err != nil || s.State != "error" || !s.Managed || !s.HookConfirmed {
+		t.Fatalf("lost ownership after failed off: %+v %v", s, err)
 	}
 }
 

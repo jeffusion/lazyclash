@@ -157,7 +157,7 @@ func (m *Manager) current() (Status, error) {
 				status.Detail, status.Diagnostic = err.Error(), err
 			}
 		}
-		if installation == "outdated" {
+		if installation == "outdated" && !loaded {
 			return status, nil
 		}
 	}
@@ -166,101 +166,21 @@ func (m *Manager) current() (Status, error) {
 		status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", loadErr)
 		status.Detail = status.Diagnostic.Error()
 		return status, nil
-	} else if loaded {
-		status.Loaded = true
-		status.SessionID = record.SessionID
-		request, err := m.readRequest(record.SessionID)
-		if err != nil {
-			return status, err
-		}
-		status.Desired = request.enabled()
-		status.Revision = request.Revision
-		status.MixedPort = request.Port
-		ack, ackErr := m.readAcknowledgment(record.SessionID)
-		// Ownership survives user edits and a lost endpoint. It is distinct
-		// from both the next request and what the process actually inherited.
-		status.Managed = ackErr == nil && ack.Enabled
-		endpointData, err := privateRead(filepath.Join(m.sessionDir(record.SessionID), "endpoint"))
-		if errors.Is(err, os.ErrNotExist) {
-			// The owner and request have already been verified. Report the
-			// outage, but let Set replace the missing endpoint under the lock.
-			status.State = "error"
-			status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", err)
-			status.Detail = status.Diagnostic.Error()
-			return status, nil
-		}
-		if err != nil {
-			return status, err
-		}
-		endpoint, endpointRevision, err := parseEndpoint(endpointData)
-		if err != nil {
-			return status, err
-		}
-		if request.enabled() && request.Port == 0 {
-			status.State = "waiting"
-			return status, nil
-		}
-		if request.enabled() {
-			if endpoint.Port == 0 {
-				return status, fmt.Errorf("enabled terminal proxy has no mixed port")
+	}
+	if loaded {
+		status.Loaded, status.SessionID = true, record.SessionID
+		session, err := m.loadedStatus(status)
+		// The startup script may need repair even while the running hook
+		// still works. Keep the repair action available for unreadable old
+		// protocols, without losing verified ownership or the current intent.
+		if status.State == "outdated" {
+			session.State, session.RevisionOnly = "outdated", false
+			if err != nil {
+				session.Detail, session.Diagnostic = err.Error(), err
 			}
-			status.MixedPort = endpoint.Port
+			return session, nil
 		}
-		if ackErr != nil && !errors.Is(ackErr, os.ErrNotExist) {
-			status.State = "error"
-			status.Detail, status.Diagnostic = ackErr.Error(), ackErr
-			return status, nil
-		}
-		if ackErr == nil {
-			status.HookConfirmed = true
-			status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(record.SessionID, ack.Port, ack.AuthHash, endpoint.Bypass)
-			// An earlier failure does not describe a new request or endpoint.
-			if ack.Error != 0 && ack.Revision == request.Revision && (!request.enabled() || ack.EndpointRevision == endpointRevision) {
-				status.State = "error"
-				if ack.Error == 2 {
-					status.Diagnostic = diag.New("diagnostic.shell.credentialRead", "The shell could not read the proxy credentials. It will retry at the next prompt.")
-				} else {
-					status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
-				}
-				status.Detail = status.Diagnostic.Error()
-				return status, nil
-			}
-			if request.Action == requestDetach && ack.Detached {
-				status.State = "off"
-				return status, nil
-			}
-			matches := ack.Enabled == request.enabled() && (!request.enabled() || ack.Port == status.MixedPort && ack.AuthHash == endpoint.AuthHash)
-			if ack.Revision == request.Revision && matches {
-				if !request.enabled() {
-					status.State = "off"
-					return status, nil
-				}
-				// Bypass-only publications change the endpoint, not the request.
-				// Wait for the hook before attributing the old list to a user edit.
-				if ack.EndpointRevision != endpointRevision {
-					status.State, status.Applied = "syncing", false
-					return status, nil
-				}
-				if status.Applied {
-					status.State = "on"
-					return status, nil
-				}
-				// A successful receipt does not imply that the caller still
-				// exports the same values.
-				status.State = "customized"
-				return status, nil
-			}
-			// Preserve the pending protocol state until the hook acknowledges
-			// this revision. A matching older receipt can still prove that
-			// returning to the prompt will not switch the proxy.
-			status.RevisionOnly = request.Action != requestOff && request.Action != requestDetach && !ack.Detached && ack.Revision < request.Revision && matches && (!request.enabled() || status.Applied)
-		}
-		if request.enabled() {
-			status.State = "enabling"
-		} else {
-			status.State = "disabling"
-		}
-		return status, nil
+		return session, err
 	}
 	if status.State == "incomplete" || status.State == "conflict" {
 		return status, nil
@@ -281,6 +201,101 @@ func (m *Manager) current() (Status, error) {
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return status, err
+	}
+	return status, nil
+}
+
+func (m *Manager) loadedStatus(status Status) (Status, error) {
+	request, err := m.readRequest(status.SessionID)
+	if err != nil {
+		return status, err
+	}
+	status.Desired = request.enabled()
+	status.Revision = request.Revision
+	status.MixedPort = request.Port
+	ack, ackErr := m.readAcknowledgment(status.SessionID)
+	// Ownership survives user edits and a lost endpoint. It is distinct
+	// from both the next request and what the process actually inherited.
+	status.Managed = ackErr == nil && ack.Enabled
+	endpointData, err := privateRead(filepath.Join(m.sessionDir(status.SessionID), "endpoint"))
+	if errors.Is(err, os.ErrNotExist) {
+		// The owner and request have already been verified. Report the
+		// outage, but let Set replace the missing endpoint under the lock.
+		status.State = "error"
+		status.Diagnostic = diag.New("diagnostic.shell.sessionRead", "Could not verify the current shell session: %w", err)
+		status.Detail = status.Diagnostic.Error()
+		return status, nil
+	}
+	if err != nil {
+		return status, err
+	}
+	endpoint, endpointRevision, err := parseEndpoint(endpointData)
+	if err != nil {
+		return status, err
+	}
+	if request.enabled() && request.Port == 0 {
+		status.State = "waiting"
+		return status, nil
+	}
+	if request.enabled() {
+		if endpoint.Port == 0 {
+			return status, fmt.Errorf("enabled terminal proxy has no mixed port")
+		}
+		status.MixedPort = endpoint.Port
+	}
+	if ackErr != nil && !errors.Is(ackErr, os.ErrNotExist) {
+		status.State = "error"
+		status.Detail, status.Diagnostic = ackErr.Error(), ackErr
+		return status, nil
+	}
+	if ackErr == nil {
+		status.HookConfirmed = true
+		status.Applied = ack.Enabled && ack.Error == 0 && appliedEnvironment(status.SessionID, ack.Port, ack.AuthHash, endpoint.Bypass)
+		// An earlier failure does not describe a new request or endpoint.
+		if ack.Error != 0 && ack.Revision == request.Revision && (!request.enabled() || ack.EndpointRevision == endpointRevision) {
+			status.State = "error"
+			if ack.Error == 2 {
+				status.Diagnostic = diag.New("diagnostic.shell.credentialRead", "The shell could not read the proxy credentials. It will retry at the next prompt.")
+			} else {
+				status.Diagnostic = diag.New("diagnostic.shell.hookFailed", "The shell could not update proxy variables. Check for read-only variables.")
+			}
+			status.Detail = status.Diagnostic.Error()
+			return status, nil
+		}
+		if request.Action == requestDetach && ack.Detached {
+			status.State = "off"
+			return status, nil
+		}
+		matches := ack.Enabled == request.enabled() && (!request.enabled() || ack.Port == status.MixedPort && ack.AuthHash == endpoint.AuthHash)
+		if ack.Revision == request.Revision && matches {
+			if !request.enabled() {
+				status.State = "off"
+				return status, nil
+			}
+			// Bypass-only publications change the endpoint, not the request.
+			// Wait for the hook before attributing the old list to a user edit.
+			if ack.EndpointRevision != endpointRevision {
+				status.State, status.Applied = "syncing", false
+				return status, nil
+			}
+			if status.Applied {
+				status.State = "on"
+				return status, nil
+			}
+			// A successful receipt does not imply that the caller still
+			// exports the same values.
+			status.State = "customized"
+			return status, nil
+		}
+		// Preserve the pending protocol state until the hook acknowledges
+		// this revision. A matching older receipt can still prove that
+		// returning to the prompt will not switch the proxy.
+		status.RevisionOnly = request.Action != requestOff && request.Action != requestDetach && !ack.Detached && ack.Revision < request.Revision && matches && (!request.enabled() || status.Applied)
+	}
+	if request.enabled() {
+		status.State = "enabling"
+	} else {
+		status.State = "disabling"
 	}
 	return status, nil
 }
