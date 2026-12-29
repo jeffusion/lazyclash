@@ -9,3 +9,5 @@ func Listeners(int, map[int]bool) ([]Listener, error) {
 }
 
 func SharesNetworkNamespace(pid int) bool { return false }
+
+func RunsVerifiedExecutable(pid int, path string, verified os.FileInfo) bool { return false }

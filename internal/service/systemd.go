@@ -534,10 +534,18 @@ func (s *Systemd) reloadInstalled(ctx context.Context) error {
 
 const unitOwnershipFields = "FragmentPath,DropInPaths,NeedDaemonReload"
 
-// InspectOwned obtains the process and the loaded unit definition from
-// the same manager reply. Use this for observations, never as a receipt
-// authorizing a later change. A failed check returns no process.
+// InspectOwned also reports the user manager's linger policy.
 func (s *Systemd) InspectOwned(ctx context.Context, bin, config, data string) (Status, error) {
+	return s.inspectOwned(ctx, bin, config, data, true)
+}
+
+// InspectOwnedProcess checks the process and loaded unit in one manager
+// reply. The result describes this instant only, not a later operation.
+func (s *Systemd) InspectOwnedProcess(ctx context.Context, bin, config, data string) (Status, error) {
+	return s.inspectOwned(ctx, bin, config, data, false)
+}
+
+func (s *Systemd) inspectOwned(ctx context.Context, bin, config, data string, linger bool) (Status, error) {
 	_, path, err := s.verifyDefinition(ctx, bin, config, data)
 	if err != nil {
 		return Status{}, err
@@ -549,9 +557,11 @@ func (s *Systemd) InspectOwned(ctx context.Context, bin, config, data string) (S
 	if err := verifyLoadedDefinition(out, path); err != nil {
 		return Status{}, err
 	}
-	status, err = s.withLinger(ctx, status)
-	if err != nil {
-		return Status{}, err
+	if linger {
+		status, err = s.withLinger(ctx, status)
+		if err != nil {
+			return Status{}, err
+		}
 	}
 	// The unit on disk may have changed while either command ran.
 	if _, _, err := s.verifyDefinition(ctx, bin, config, data); err != nil {

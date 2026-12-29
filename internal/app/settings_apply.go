@@ -132,15 +132,12 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	defer tx.discard()
 	// Validation may be slow; inspect again immediately before authorizing
 	// any live change. A different running process needs a new user review.
-	status, err := a.serviceProcess(ctx)
+	status, err := a.verifiedProcess(ctx)
 	if err != nil {
 		return err
 	}
 	if a.settingsIdentity(tx.Old, tx.OldGuard, m.BinarySHA, status) != fresh.guard {
 		return diag.New("diagnostic.settings.checkChanged", "service changed while checking the settings; review them again")
-	}
-	if err := a.verifyService(ctx); err != nil {
-		return err
 	}
 	if !fresh.RestartRequired {
 		// A port can be claimed while the candidate is being validated,
@@ -236,14 +233,22 @@ func (a *App) applyCheckedRuntimeSettingsLocked(ctx context.Context, fresh Runti
 	if err := tx.finish(rollback); err != nil {
 		return err
 	}
-	a.retainGenerations(tx.Old, tx.files)
+	// Retiring old generations can scan profile assets. Keep it under the
+	// instance lock, after publishing the live endpoints, even on errors.
+	defer a.retainGenerations(tx.Old, tx.files)
 	*result = RuntimeSettingsResult{Settings: fresh.Proposed, Controller: controllerAddress, Restarted: fresh.RestartRequired, HotApplied: hot, Changed: true}
 	port := result.Settings.LoopbackMixedPort()
 	var desktopErr error
 	if !fresh.Active || port == 0 {
 		desktopErr = a.reconcileManagedDesktop(ctx, 0)
 	} else {
-		desktopErr = a.syncRunningDesktopLocked(ctx)
+		listener := a.systemListener
+		if tx.ListenerPatch {
+			listener = func(ctx context.Context) (int, error) {
+				return tx.patchedSystemListener(ctx, m, checked.binary, status)
+			}
+		}
+		desktopErr = a.syncRunningDesktopLocked(ctx, listener)
 	}
 	if !fresh.Active {
 		port = 0
@@ -307,7 +312,7 @@ func (a *App) patchSettingsReady(ctx context.Context, from, to manifest, status 
 	if err := a.confirmSettings(ctx, from, to, status); err != nil {
 		return err
 	}
-	if err := a.waitReady(ctx, to); err != nil {
+	if err := a.waitReadyFrom(ctx, to, status); err != nil {
 		return err
 	}
 	return a.checkProfileProcess(ctx, status)

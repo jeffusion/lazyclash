@@ -123,6 +123,7 @@ func readGenerationRecipeSource(dir string, m *manifest, rootOwned bool) error {
 type deployedConfig struct {
 	target, manifestSHA string
 	raw                 []byte
+	binary              os.FileInfo // The file actually hashed under this lock.
 }
 
 // Keep one parsed result per App. The manifest digest covers the saved
@@ -248,11 +249,20 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 	if !info.Mode().IsRegular() {
 		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
 	}
-	hash, err := fileDigestContext(ctx, bin)
+	f, err := os.Open(bin)
 	if err != nil {
 		return m, deployedConfig{}, err
 	}
-	if hash != m.BinarySHA {
+	defer f.Close()
+	deployed.binary, err = f.Stat()
+	if err != nil {
+		return m, deployedConfig{}, err
+	}
+	hash, err := hashContents(contextReader{ctx, f})
+	if err != nil {
+		return m, deployedConfig{}, err
+	}
+	if !os.SameFile(info, deployed.binary) || hash != m.BinarySHA {
 		return m, deployedConfig{}, diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
 	}
 	m.Listeners.CoreOS = installedCoreOS(bin)

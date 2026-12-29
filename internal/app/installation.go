@@ -29,16 +29,12 @@ func randomID() string {
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 func fileDigest(path string) (string, error) {
-	return fileDigestContext(context.Background(), path)
-}
-
-func fileDigestContext(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	return hashContents(contextReader{ctx, f})
+	return hashContents(f)
 }
 
 func hashContents(r io.Reader) (string, error) {

@@ -90,3 +90,19 @@ func TestServiceProcessErrorsPreventStart(t *testing.T) {
 		})
 	}
 }
+
+func TestReadinessReusesOnlyTheFirstVerifiedProcess(t *testing.T) {
+	a, svc := runningApp(t)
+	m, _, err := a.load()
+	testutil.NoError(t, err)
+	m.Port = 7897
+	lost := errors.New("service no longer observable")
+	probe := &startInspector{preferenceService: &preferenceService{fakeService: svc}, failed: lost}
+	a.Service = probe
+	active := service.Status{Active: true, State: "active"}
+	testutil.NoError(t, a.waitReadyFrom(t.Context(), m, active))
+	a.ProbeProxy = func(context.Context, int) error { return errors.New("not listening") }
+	if err := a.waitReadyFrom(t.Context(), m, active); !errors.Is(err, lost) {
+		t.Fatalf("retry did not recheck the service: %v", err)
+	}
+}

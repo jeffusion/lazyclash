@@ -118,20 +118,27 @@ func (a *App) generationSettled(base string, current generationFiles) bool {
 	return err == nil && info.IsDir() && os.SameFile(info, current.info)
 }
 
+// Match the files verified at commit, including their original identities.
+// Only the in-memory candidate from this locked operation is eligible.
+func (a *App) committedOwner(base string, current generationFiles) (service.InstanceRecord, bool) {
+	root := filepath.Join(base, "generations")
+	if current.Stamp == "" || !generationName.MatchString(current.target) ||
+		existingDir(base) != nil || existingDir(root) != nil ||
+		a.systemService() != nil && trustedRootAncestors(root) != nil || !a.generationSettled(base, current) {
+		return service.InstanceRecord{}, false
+	}
+	owner, err := service.ReadInstance(base)
+	return owner, err == nil && owner.Backend == a.backendName() &&
+		generationStamp(filepath.Join(base, current.target), owner.ID, current.target) == current.Stamp
+}
+
 // Called under the instance lock, only after the outermost successful commit.
 // The replaced pointer is the predecessor. Directory order and timestamps
 // never establish which generation succeeded or authorize a deletion.
 func (a *App) retainGenerations(previous string, current generationFiles) {
 	base := filepath.Join(a.Home, "installation")
-	root := filepath.Join(base, "generations")
-	if current.Stamp == "" || !generationName.MatchString(current.target) ||
-		existingDir(base) != nil || existingDir(root) != nil ||
-		a.systemService() != nil && trustedRootAncestors(root) != nil || !a.generationSettled(base, current) {
-		return
-	}
-	owner, err := service.ReadInstance(base)
-	if err != nil || owner.Backend != a.backendName() ||
-		generationStamp(filepath.Join(base, current.target), owner.ID, current.target) != current.Stamp {
+	owner, ok := a.committedOwner(base, current)
+	if !ok {
 		return
 	}
 	history, raw, err := a.readGenerationHistory(base, owner)

@@ -2,11 +2,15 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/prefs"
+	"github.com/nelvko/lazyclash/internal/process"
 	"github.com/nelvko/lazyclash/internal/proxy"
 	"github.com/nelvko/lazyclash/internal/proxy/sysproxy"
+	"github.com/nelvko/lazyclash/internal/service"
 )
 
 // State answers whether the desktop points to this instance. Mode and
@@ -88,7 +92,7 @@ func (a *App) reconcileManagedDesktop(ctx context.Context, port int) error {
 	return nil
 }
 
-func (a *App) syncRunningDesktopLocked(ctx context.Context) error {
+func (a *App) syncRunningDesktopLocked(ctx context.Context, listener func(context.Context) (int, error)) error {
 	// Avoid a second controller query on desktops without a managed proxy.
 	state, err := sysproxy.Reconcile(ctx, a.proxyNamespace(), -1, "")
 	if err != nil {
@@ -97,7 +101,7 @@ func (a *App) syncRunningDesktopLocked(ctx context.Context) error {
 	if !state.Managed {
 		return nil
 	}
-	port, err := a.systemListener(ctx)
+	port, err := listener(ctx)
 	if err != nil {
 		return diag.New("diagnostic.systemProxy.listener", "core change completed; the desktop proxy listener could not be confirmed: %w", err)
 	}
@@ -105,4 +109,39 @@ func (a *App) syncRunningDesktopLocked(ctx context.Context) error {
 		return nil
 	}
 	return a.reconcileManagedDesktop(ctx, port)
+}
+
+// Only a listener PATCH keeps the verified executable and process across
+// the commit. Linux denies writes to a running executable. A replacement
+// or an unverifiable identity requires normal installation verification.
+func (tx *generationChange) patchedSystemListener(ctx context.Context, m manifest, binary os.FileInfo, status service.Status) (int, error) {
+	a := tx.app
+	bin, _, _ := a.paths()
+	if a.systemService() == nil && status.StartTimestampMonotonic != 0 && tx.files.Stamp != "" &&
+		process.RunsVerifiedExecutable(status.PID, bin, binary) {
+		base := filepath.Dir(tx.current)
+		record, ok := a.committedOwner(base, tx.files)
+		if !ok || record.ID != m.ID || existingDir(filepath.Join(base, "runtime")) != nil {
+			return 0, generationChanged()
+		}
+	} else {
+		current, target, err := a.load()
+		if err != nil {
+			return 0, err
+		}
+		if target != tx.New || current.ID != m.ID || current.BinarySHA != m.BinarySHA {
+			return 0, generationChanged()
+		}
+	}
+	if err := a.checkProfileProcess(ctx, status); err != nil {
+		return 0, err
+	}
+	port, err := a.liveLoopbackPort(ctx, m, status, true)
+	if err != nil {
+		return 0, err
+	}
+	if port != m.Port {
+		return 0, diag.New("diagnostic.settings.portUnconfirmed", "Mihomo did not confirm %s = %d", "mixed-port", m.Port)
+	}
+	return port, checkAnonymousListener(ctx, port)
 }

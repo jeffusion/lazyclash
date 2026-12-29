@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -48,6 +49,7 @@ func (a *App) prepareRuntimeSettings(ctx context.Context, original *RuntimeSetti
 type checkedRuntimeSettings struct {
 	before manifest
 	target string
+	binary os.FileInfo
 	users  []string
 	config []byte
 	geo    *geoCandidate
@@ -188,7 +190,7 @@ func (a *App) checkRuntimeSettings(ctx context.Context, m manifest, deployed dep
 		return plan, nil, err
 	}
 	plan.guard = a.settingsIdentity(deployed.target, guard, m.BinarySHA, status)
-	checked := &checkedRuntimeSettings{before: m, target: deployed.target, users: users, config: effective}
+	checked := &checkedRuntimeSettings{before: m, target: deployed.target, binary: deployed.binary, users: users, config: effective}
 	if plan.Changed {
 		if err := a.checkRuntimeListeners(ctx, m, proposed, status); err != nil {
 			return plan, nil, err

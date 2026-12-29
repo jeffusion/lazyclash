@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type Stat struct {
@@ -92,6 +93,22 @@ func SharesNetworkNamespace(pid int) bool {
 
 func RunsExecutable(pid int, executable string) bool {
 	return sameFile(executable, filepath.Join(processDir(pid), "exe"))
+}
+
+// RunsVerifiedExecutable binds a digest made under the caller's lock to
+// both the installed file and the executing image. A changed inode, even
+// with the same size and restored mtime, requires a new digest.
+func RunsVerifiedExecutable(pid int, path string, verified os.FileInfo) bool {
+	if pid <= 0 || verified == nil {
+		return false
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(verified, current) || verified.Size() != current.Size() ||
+		!verified.ModTime().Equal(current.ModTime()) || verified.Sys().(*syscall.Stat_t).Ctim != current.Sys().(*syscall.Stat_t).Ctim {
+		return false
+	}
+	image, err := os.Stat(filepath.Join(processDir(pid), "exe"))
+	return err == nil && os.SameFile(verified, image)
 }
 
 func sameFile(first, second string) bool {

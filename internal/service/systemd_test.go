@@ -106,6 +106,13 @@ func TestInspectOwnedReadsOneManagerReply(t *testing.T) {
 				if got != want || queries != 1 || sessions != wantSessions {
 					t.Fatalf("status=%+v queries=%d sessions=%d", got, queries, sessions)
 				}
+				queries, sessions = 0, 0
+				got, err = s.InspectOwnedProcess(t.Context(), "/bin/core", "/config", "/data")
+				testutil.NoError(t, err)
+				want.LingerKnown, want.Linger = false, false
+				if got != want || queries != 1 || sessions != 0 {
+					t.Fatalf("process=%+v queries=%d sessions=%d", got, queries, sessions)
+				}
 			})
 		}
 	}
