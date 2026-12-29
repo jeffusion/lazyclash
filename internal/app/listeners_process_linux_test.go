@@ -12,22 +12,29 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/mihomo"
+	"github.com/nelvko/lazyclash/internal/process"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 func TestPatchedDesktopRejectsStaleEvidence(t *testing.T) {
+	// The installed image must stay running under its new name. A system
+	// sleep command can be a wrapper that exits or execs another image.
+	if os.Getenv("LAZYCLASH_TEST_LISTENER_CORE") == "1" {
+		time.Sleep(time.Minute)
+		return
+	}
 	ctx := t.Context()
 	a, svc := testApp(t)
-	sleep, err := exec.LookPath("sleep")
+	exe, err := os.Executable()
 	testutil.NoError(t, err)
-	testutil.NoError(t, installTestCore(ctx, a, sleep))
+	testutil.NoError(t, installTestCore(ctx, a, exe))
 	bin, config, _ := a.paths()
-	core := exec.Command(bin, "60")
-	// Multi-call binaries dispatch on argv[0] even after the copy is renamed.
-	core.Args[0] = "sleep"
+	core := exec.Command(bin, "-test.run=^"+t.Name()+"$")
+	core.Env = append(os.Environ(), "LAZYCLASH_TEST_LISTENER_CORE=1")
 	testutil.NoError(t, core.Start())
 	t.Cleanup(func() {
 		_ = core.Process.Kill()
@@ -62,6 +69,9 @@ func TestPatchedDesktopRejectsStaleEvidence(t *testing.T) {
 	testutil.NoError(t, os.Rename(bin+".old", bin))
 	m, installed, err = a.loadCurrent()
 	testutil.NoError(t, err)
+	if tx.files.Stamp == "" || !process.RunsVerifiedExecutable(status.PID, bin, installed.binary) {
+		t.Fatal("restored executable and committed generation must qualify for the listener fast path")
+	}
 	testutil.NoError(t, os.WriteFile(config, []byte("changed"), 0600))
 	check("target changed")
 }
