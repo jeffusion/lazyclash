@@ -528,16 +528,72 @@ func TestTUNGlobalIPv6ChangeRestartsAndRollsBack(t *testing.T) {
 				return nil
 			}
 		}
-		err = a.SetCoreSetting(ctx, "ipv6", "off")
+		if err := a.SetCoreSetting(ctx, "ipv6", "off"); err == nil {
+			t.Fatal("a stale switch bypassed restart confirmation")
+		}
+		edit := CoreSettingsEdit{Generation: original, IPv6: "off"}
+		review, err := a.SaveCoreSettings(ctx, edit, nil)
+		testutil.NoError(t, err)
+		m, target, err := a.load()
+		testutil.NoError(t, err)
+		if review == nil || original != target || m.CoreSettings.IPv6 != "on" || len(s.actions) != 0 || !s.active {
+			t.Fatal("an unconfirmed edit changed the generation or service")
+		}
+		assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
+		_, err = a.SaveCoreSettings(ctx, edit, review)
 		if fail && !errors.Is(err, injected) || !fail && err != nil {
 			t.Fatalf("restart result: %v", err)
 		}
-		m, target, err := a.load()
+		m, target, err = a.load()
 		testutil.NoError(t, err)
 		if !m.TUN || m.tunIPv4Only == fail || (original == target) != fail || !s.active ||
 			len(s.actions) == 0 || s.actions[0] != "restart" {
 			t.Fatalf("inconsistent restart: failure=%t actions=%v", fail, s.actions)
 		}
 		assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
+	}
+}
+
+func TestTUNIPv6ReviewFollowsDeviceAndGeneration(t *testing.T) {
+	a, base := installedApp(t)
+	s := attachTUN(t, a, base)
+	ctx := t.Context()
+	upstream := true
+	a.tunIPv6Available = func(context.Context) bool { return upstream }
+	testutil.NoError(t, a.SetCoreSetting(ctx, "ipv6", "off"))
+	testutil.NoError(t, a.SetTUN(ctx, true))
+	s.active, s.policy = true, true
+	_, original, err := a.load()
+	testutil.NoError(t, err)
+	edit := CoreSettingsEdit{Generation: original, IPv6: "on"}
+	review, err := a.SaveCoreSettings(ctx, edit, nil)
+	testutil.NoError(t, err)
+	if review == nil {
+		t.Fatal("adding IPv6 to the live interface skipped restart confirmation")
+	}
+	for _, invalid := range []CoreSettingsEdit{
+		{Generation: original, IPv6: "on", DNS: &mihomo.DNSOverride{}},
+		{Generation: original, IPv6: "on", KeepAlive: &mihomo.KeepAliveSettings{}},
+		{Generation: original, IPv6: "off"},
+		{Generation: "changed", IPv6: "on"},
+	} {
+		if _, err := a.SaveCoreSettings(ctx, invalid, review); err == nil {
+			t.Fatal("accepted a review for a different edit")
+		}
+	}
+	upstream = false
+	if _, err := a.SaveCoreSettings(ctx, edit, review); err == nil {
+		t.Fatal("accepted a review after the required address family changed")
+	}
+	if _, target, err := a.load(); err != nil || original != target || len(s.actions) != 0 {
+		t.Fatal("an obsolete review changed the service or configuration", err)
+	}
+	// Both the existing and the proposed interface are now IPv4-only.
+	review, err = a.SaveCoreSettings(ctx, edit, nil)
+	testutil.NoError(t, err)
+	m, target, err := a.load()
+	testutil.NoError(t, err)
+	if review != nil || original == target || m.CoreSettings.IPv6 != "on" || !m.tunIPv4Only || len(s.actions) != 0 {
+		t.Fatal("a safe reload was blocked or restarted the core")
 	}
 }

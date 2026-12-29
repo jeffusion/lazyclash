@@ -37,6 +37,11 @@ func TestSettingsPTYFixture(t *testing.T) {
 			Capabilities: app.Capabilities{Backend: service.SystemdBackend, Autostart: app.Capability{Supported: true}, Scope: "user", Runtime: app.Capability{Supported: true}},
 		}},
 	}
+	if os.Getenv("LAZYCLASH_SETTINGS_PTY_TUN") == "1" {
+		b.snapshot.TUN, b.snapshot.TUNActual = true, new(true)
+		b.snapshot.Capabilities.TUNScope = "uid"
+		b.snapshot.Capabilities.TUNAuthorized = true
+	}
 	b.getControlSecret = func(ctx context.Context, _ app.RuntimeSettings) (string, error) {
 		return "example-api-key", ctx.Err()
 	}
@@ -107,6 +112,17 @@ func (b *settingsPTYBackend) SaveCoreSettings(ctx context.Context, edit app.Core
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if edit.IPv6 != "" {
+		if b.snapshot.TUN && confirm == nil {
+			return &app.CoreRestartConfirmation{}, nil
+		}
+		next, err := b.coreSettings.With("ipv6", edit.IPv6)
+		if err == nil {
+			b.coreSettings = next
+			b.coreChanges = append(b.coreChanges, [2]string{"ipv6", edit.IPv6})
+		}
 		return nil, err
 	}
 	if edit.DNS != nil {

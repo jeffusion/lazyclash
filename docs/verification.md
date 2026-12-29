@@ -193,6 +193,8 @@ python3 scripts/input-fields-pty.py --scenario website-address --scenario advanc
 
 `settings-pty.py --ports-only` 检查代理端口的分组和对齐、随机选号、开关悬停、停用后的端口保留、键盘焦点及保存。连续点击随机图标时，输入框、下一行和底部按钮应保持原位。测试仅短暂探测本机端口，使用内存后端。
 
+`settings-pty.py --ipv6-only` 模拟运行中的双栈虚拟网卡。在 160×45、80×24、40×24 检查关闭全局 IPv6 时的断连提示、默认返回编辑和明确确认只保存一次。
+
 `settings-pty.py --icons-only` 检查默认选择自动且无图形回复时显示基础图标、Nerd Fonts 预览取消与保存、预览和页头的两格间距、侧栏图标位置和菜单名居中、说明图标前的一格间距、说明图标两格都只显示提示且不触发整行设置、切回基础样式，以及切换图标时不发起字形查询。
 
 在支持图形的真实终端里，分别用 `LAZYCLASH_ICONS=auto` 和 `LAZYCLASH_ICONS=basic` 启动同一夹具。在 160×45 下核对七个侧栏图标、概览标题、设置页说明和操作按钮。切换中英文，确认图标固定在第 3 列，菜单名各自居中。英文的 `Logs` 和 `Connections` 在切换图标样式时应保持原位。切换明暗主题，悬停并点击图标，检查焦点、禁用色和点击范围。在 80×24 下打开侧栏、输入搜索词并清除，缩放窗口和字号，检查图标是否重绘、菜单收起后是否残留。基础模式应保留其他图形组件。
@@ -205,6 +207,7 @@ python3 scripts/sidebar-status-pty.py --profile truecolor
 python3 scripts/rules-pty.py --profile truecolor
 python3 scripts/settings-pty.py --profile truecolor --tabs-only
 python3 scripts/settings-pty.py --ports-only
+python3 scripts/settings-pty.py --ipv6-only
 python3 scripts/settings-pty.py --icons-only
 # 保留中英文图标截图，检查图标是否显示成空方块
 python3 scripts/settings-pty.py --icons-only --png --keep-artifacts \

@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	IPv6ID        = "settings.ipv6"
 	DNSOverrideID = "settings.dnsOverride"
 	KeepAliveID   = "settings.tcpKeepAlive"
 	CoreEnabledID = "ports.coreEnabled"
@@ -28,7 +29,7 @@ const (
 	IPv6Prefix    = "ports.dnsIPv6."
 )
 
-// CoreDraft tracks DNS and keep-alive edits against one installed generation.
+// CoreDraft tracks a core settings edit against one installed generation.
 type CoreDraft struct {
 	generation   string
 	original     mihomo.GeneralSettings
@@ -82,6 +83,13 @@ func (m Editor) CoreProposal() (app.CoreSettingsEdit, bool) {
 	p := m.Panel
 	c := p.Core
 	edit := app.CoreSettingsEdit{Generation: c.generation}
+	if p.Kind == IPv6ID {
+		edit.IPv6 = "off"
+		if c.Enabled {
+			edit.IPv6 = "on"
+		}
+		return edit, edit.IPv6 != c.original.IPv6
+	}
 	if p.Kind == DNSOverrideID {
 		next := c.savedDNS
 		if c.Enabled {
@@ -135,6 +143,11 @@ func (m Editor) CoreProposal() (app.CoreSettingsEdit, bool) {
 func (m Editor) CoreFields(d *modal.Document) {
 	p := m.Panel
 	c := p.Core
+	if p.Kind == IPv6ID {
+		m.ControlSwitch(d, CoreEnabledID, m.Locale.T(IPv6ID), c.Enabled)
+		d.Line(theme.Render(m.Locale.T("settings.ipv6TUN"), theme.Muted, theme.ModalBackground, false))
+		return
+	}
 	if p.Kind == KeepAliveID {
 		m.ControlSwitch(d, CoreEnabledID, m.Locale.T("keepalive.enable"), c.Enabled)
 		d.Blank()
@@ -208,7 +221,14 @@ func (m Editor) keepAliveInput(d *modal.Document, columns widget.FieldLayout, id
 func (m Editor) CoreReview(d *modal.Document) {
 	edit := m.Panel.Core.Edit
 	state := m.Locale.T("dashboard.control.off")
-	if k := edit.KeepAlive; k != nil {
+	if edit.IPv6 != "" {
+		from, to := m.Locale.T("dashboard.control.on"), state
+		if edit.IPv6 == "on" {
+			from, to = to, from
+		}
+		d.ReviewRow(m.Locale.T(IPv6ID), from+" → "+to)
+		d.Line(m.Locale.T("settings.ipv6TUN"))
+	} else if k := edit.KeepAlive; k != nil {
 		if k.Enabled {
 			state = m.Locale.T("dashboard.control.on")
 		}
@@ -246,7 +266,9 @@ func NewCoreEditor(id string, s app.Snapshot, locale i18n.Localizer) Model {
 	p := New()
 	p.Open, p.Kind, p.Step, p.Focus, p.ReturnFocus, p.Reveal = true, id, "edit", CoreEnabledID, id, true
 	p.Core = &CoreDraft{generation: s.Generation, original: s.CoreSettings}
-	if id == DNSOverrideID {
+	if id == IPv6ID {
+		p.Core.Enabled = s.CoreSettings.IPv6 == "on"
+	} else if id == DNSOverrideID {
 		p.Core.Enabled = s.DNSOverride.Enabled
 		p.Core.savedDNS, p.Core.DNS = s.DNSOverride, s.DNSOverride
 		area := widget.NewTextarea(s.DNSOverride.Nameservers, "", 3)

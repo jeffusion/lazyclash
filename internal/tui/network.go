@@ -380,9 +380,10 @@ func (m *Model) networkMouse(event tea.MouseMsg) tea.Cmd {
 	return m.activateNetwork(id)
 }
 
-func (m *Model) openCoreEditor(id string) {
+func (m *Model) openCoreEditor(id string) bool {
 	if !m.pageSelectionMenuAvailable("settings") || !m.snapshot.Installed || m.snapshotStale {
-		return
+		return false
 	}
 	m.network = network.NewCoreEditor(id, m.snapshot, m.locale)
+	return true
 }

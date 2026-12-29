@@ -1189,6 +1189,35 @@ def open_keepalive(terminal, words):
     terminal.settle()
 
 
+def check_ipv6_restart(preview, terminal, words, profile, output, args):
+    terminal.click_text(words["settings.tab.network"])
+    terminal.wait(words["settings.tcpKeepAlive"])
+    terminal.settle()
+    click(terminal, check_switch(terminal, words, "settings.ipv6", True, profile))
+    terminal.wait(words["ports.apply_restart"])
+    for width, height in ((160, 45), (80, 24), (40, 24)):
+        terminal.resize_until(
+            width, height, lambda: words["ports.apply_restart"] in terminal.screen.text(),
+            "IPv6 restart actions did not fit the resized dialog")
+        body = re.sub(r"[\s│┃]", "", terminal.screen.text())
+        assert words["dashboard.control.on"] + "→" + words["dashboard.control.off"] in body
+        for key in ("ports.restart_warning", "settings.ipv6TUN", "ports.back_edit", "ports.apply_restart"):
+            assert re.sub(r"\s", "", words[key]) in body, (key, terminal.screen.text())
+        preview.capture(terminal, output, f"ipv6-restart-{width}x{height}", args)
+    terminal.key(b"\r")
+    terminal.wait_absent(words["ports.apply_restart"])
+    terminal.wait(words["ports.cancel"])
+    save_core_editor(terminal, words)
+    terminal.wait(words["ports.apply_restart"])
+    terminal.click_text(words["ports.apply_restart"])
+    terminal.wait_absent(words["ports.apply_restart"])
+    terminal.resize_until(
+        160, 45, lambda: words["dashboard.footer.quit"] in "".join(terminal.screen.cells[-1]),
+        "IPv6 switch did not return to the wide Settings card")
+    dismiss_toasts(terminal)
+    check_switch(terminal, words, "settings.ipv6", False, profile)
+
+
 def check_keepalive_restart(preview, terminal, words, output, args):
     terminal.click_text(words["settings.tab.network"])
     terminal.wait(words["settings.tcpKeepAlive"])
@@ -1399,7 +1428,7 @@ def exercise(preview, binary, output, language, profile, args):
     words = labels(language)
     report = output / "calls.json"
     terminal = fixture_terminal(preview, binary, report, language, profile, switches=args.switches_only,
-                                keepalive=args.keepalive_only)
+                                keepalive=args.keepalive_only, tun=args.ipv6_only)
     try:
         terminal.wait("Settings preview")
         terminal.key(b"7")
@@ -1425,6 +1454,13 @@ def exercise(preview, binary, output, language, profile, args):
             check_dns_override(preview, terminal, words, output, args)
             terminal.exit()
             print(f"PASS {language}/{profile}: DNS modal, keyboard, paste, inherit and restore at 160x45 and 40x24", flush=True)
+            return
+        if args.ipv6_only:
+            check_ipv6_restart(preview, terminal, words, profile, output, args)
+            terminal.exit()
+            calls = json.loads(report.read_text())
+            assert calls["core_changes"] == [["ipv6", "off"]], calls
+            print(f"PASS {language}/{profile}: IPv6 restart, default Back and explicit Apply", flush=True)
             return
         if args.keepalive_only:
             check_keepalive_restart(preview, terminal, words, output, args)
@@ -2067,6 +2103,7 @@ def main():
     scenario.add_argument("--icons-only", action="store_true", help="Verify icon preview, switching styles and sidebar spacing")
     scenario.add_argument("--switches-only", action="store_true", help="Verify pending, failed and confirmed slider actions")
     scenario.add_argument("--dns-only", action="store_true", help="Verify and capture the instance DNS override editor")
+    scenario.add_argument("--ipv6-only", action="store_true", help="Verify restart confirmation when changing IPv6 with TUN")
     scenario.add_argument("--keepalive-only", action="store_true", help="Verify the TCP keepalive restart confirmation")
     scenario.add_argument("--download-only", action="store_true", help="Verify and capture download methods, tests and saved selections")
     scenario.add_argument("--tabs-only", action="store_true", help="Verify and capture tab spacing, row spacing, focus and hover")
