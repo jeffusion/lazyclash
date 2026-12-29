@@ -11,6 +11,9 @@ import (
 //go:embed scripts/manual-posix.sh
 var posixManual string
 
+//go:embed scripts/manual-posix-run.sh
+var posixRun string
+
 //go:embed scripts/manual-dash.sh
 var dashManual string
 
@@ -51,7 +54,14 @@ func ManualCloseCommand(shell string) string {
 		return ""
 	}
 	_, close, _ := strings.Cut(script, "\n# CLOSE\n")
+	if shell == "dash" {
+		return posixCommand(close)
+	}
 	return strings.TrimSpace(close)
+}
+
+func posixCommand(body string) string {
+	return strings.TrimSpace(strings.Replace(posixRun, "@UPDATE@", strings.TrimRight(body, "\n"), 1))
 }
 
 // EnvironmentCommand is evaluated in the receiving shell. Never substitute
@@ -119,6 +129,7 @@ func EnvironmentCommand(shell string, port int, authenticated bool, bypass strin
 	rules := proxy.MergeBypass(proxy.Bypass, custom)
 	switch shell {
 	case "bash", "zsh", "dash":
+		apply = posixCommand(apply)
 		// Linux canonical input truncates lines at 4096 bytes (notably
 		// in Dash). A backslash-newline inside the double quotes vanishes
 		// during parsing. Leave room for the assignment and its suffix.

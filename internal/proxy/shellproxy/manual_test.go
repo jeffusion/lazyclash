@@ -75,6 +75,33 @@ func TestEnvironmentCommandsMergeInTargetAndExportBothCases(t *testing.T) {
 	}
 }
 
+func TestBashManualBypassMatchesHookWithNoCaseMatch(t *testing.T) {
+	script := "set -eu\nshopt -s nocasematch\n" + EnvironmentCommand("bash", 17891, false, "example.test") +
+		"\nshopt -q nocasematch"
+	env := runEnvironmentScript(t, "bash", script, "no_proxy=Example.test")
+	want := "Example.test,localhost,127.0.0.1,::1,example.test"
+	if env["no_proxy"] != want || env["NO_PROXY"] != want {
+		t.Fatal("nocasematch changed bypass merging")
+	}
+}
+
+func TestManualReadOnlyPreflightKeepsShellOptionsAndEnvironment(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "dash"} {
+		t.Run(shell, func(t *testing.T) {
+			script := "readonly HTTP_PROXY\nset -ea\n" + EnvironmentCommand(shell, 17891, false, "")
+			if shell == "dash" {
+				script += "\n" + ManualCloseCommand(shell)
+			}
+			script += "\ncheck_export=kept\ncase $- in *e*) ;; *) exit 1 ;; esac"
+			env := runEnvironmentScript(t, shell, script, "HTTP_PROXY=external", "no_proxy=original")
+			if env["check_export"] != "kept" || env["HTTP_PROXY"] != "external" ||
+				env["http_proxy"] != "" || env["no_proxy"] != "original" {
+				t.Fatal("read-only preflight changed options or proxy variables")
+			}
+		})
+	}
+}
+
 func TestLongBypassFitsCanonicalTerminalLines(t *testing.T) {
 	var rules []string
 	for i := range 950 {

@@ -18,8 +18,6 @@
     done
     __lc_manual_pid=$$
 # CLOSE
-{
-__lc_manual_close() {
     (unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY) 2>/dev/null || {
         printf '%s\n' 'Read-only proxy variables. Environment unchanged.' >&2
         return 1
@@ -40,12 +38,3 @@ __lc_manual_close() {
         unset "__lc_present_$name" "__lc_old_$name" "__lc_exported_$name" "__lc_last_$name"
     done
     unset __lc_manual_pid LAZYCLASH_SHELL_BYPASS_BASE
-}
-case $- in
-    *x*a*|*a*x*) set +ax; __lc_manual_close; set -ax ;;
-    *x*) set +x; __lc_manual_close; set -x ;;
-    *a*) set +a; __lc_manual_close; set -a ;;
-    *) __lc_manual_close ;;
-esac
-unset -f __lc_manual_close
-}
