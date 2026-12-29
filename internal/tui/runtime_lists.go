@@ -48,6 +48,8 @@ func (r *runtimeState) listsObsolete(s *app.Snapshot) bool {
 }
 
 func clearRuntimeLists(s *app.Snapshot) {
+	// A list read can detect a new controller before the next heartbeat.
+	clearTerminalListener(s)
 	s.Groups, s.Proxies, s.ProxyMembers = nil, nil, nil
 	s.ProxyMembersDiagnostic = nil
 }
@@ -130,7 +132,7 @@ func (m *Model) markOperationStateUnknown() {
 	m.snapshot.Service.State = "unknown"
 	m.discardRuntimeLists()
 	m.snapshot.APIError, m.snapshot.APIDiagnostic = message, nil
-	clearTUNObservation(&m.snapshot)
+	clearListenerObservations(&m.snapshot)
 	m.snapshot.Mode.Actual = ""
 	m.snapshot.RunningVersion = ""
 }

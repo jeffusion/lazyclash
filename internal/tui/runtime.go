@@ -174,7 +174,7 @@ func (m *Model) acceptRuntimeEnded(msg runtimeEndedMsg) tea.Cmd {
 	m.runtime.history.Observe(m.runtime.snapshot, now)
 	m.overview.PauseTraffic()
 	m.observeConnections(now)
-	clearTUNObservation(&m.snapshot)
+	clearListenerObservations(&m.snapshot)
 	m.runtime.observed[app.RuntimeStatus] = now
 	m.snapshot.APIError, m.snapshot.APIDiagnostic = err.Error(), err
 	m.logs.StartReconnect(err)

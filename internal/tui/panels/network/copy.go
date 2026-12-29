@@ -3,6 +3,8 @@ package network
 import (
 	"strconv"
 	"strings"
+
+	"github.com/nelvko/lazyclash/internal/tui/internal/corestatus"
 )
 
 func (p *Model) CopyCredentialField(action string) string {
@@ -72,8 +74,9 @@ func CopyHint(id string) string {
 
 // Reject late clipboard results when navigation, the owner, or its port changed.
 type CopyTarget struct {
-	Action, Page, Dialog, Generation, Shell string
-	Port                                    int
+	Action, Page, Dialog, Shell string
+	Source                      corestatus.ListSource
+	Port                        int
 }
 
 const CopyAccountPrefix = "ports.copyUser."

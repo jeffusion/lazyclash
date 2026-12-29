@@ -125,7 +125,7 @@ func TestManualProxyCredentialClipboardRequiresExplicitSelection(t *testing.T) {
 }
 
 func TestManualProxyCredentialClipboardDropsStaleAndCancelledReplies(t *testing.T) {
-	for _, reason := range []string{"port", "auth", "mismatch", "generation", "cancel", "stale job", "error"} {
+	for _, reason := range []string{"port", "auth", "mismatch", "generation", "restart", "same port restart", "list changed", "cancel", "stale job", "error"} {
 		t.Run(reason, func(t *testing.T) {
 			m, b := credentialDialog(t, false, "dash", 80, []string{"desktop"})
 			const secret = "private-error-fixture"
@@ -145,6 +145,19 @@ func TestManualProxyCredentialClipboardDropsStaleAndCancelledReplies(t *testing.
 				m.snapshot.RuntimeSettings.ProxyUserCount = 0
 			case "generation":
 				m.snapshot.Generation += "changed"
+			case "same port restart":
+				m.snapshot.Source.Started++
+				m.snapshot.Service.StartTimestampMonotonic++
+			case "list changed":
+				m.listSourceChanged()
+			case "restart":
+				s := m.snapshot.Service
+				s.PID++
+				m.acceptRuntimeEvent(app.RuntimeEvent{Source: app.RuntimeStatus, Instance: 2,
+					Snapshot: app.RuntimeSnapshot{State: "ready", Service: s, Generation: m.snapshot.Generation}})
+				if m.terminalEnvironment().Clipboard("terminal.copyApply") != "" || m.terminalEnvironment().Clipboard("terminal.copyClose") == "" {
+					t.Fatal("a different process must invalidate the address but still allow manual cleanup")
+				}
 			case "cancel":
 				m.networkKey(special(tea.KeyEscape))
 			case "stale job":

@@ -120,24 +120,29 @@ func sameRuntimeProcess(runtime *app.RuntimeSnapshot, observed *app.Snapshot) bo
 		current.StartTimestampMonotonic == previous.StartTimestampMonotonic && current.Restarts == previous.Restarts
 }
 
-func sameTUNSource(runtime *app.RuntimeSnapshot, observed *app.Snapshot) bool {
+func sameRuntimeConfiguration(runtime *app.RuntimeSnapshot, observed *app.Snapshot) bool {
 	return runtime.Service.Active && sameRuntimeProcess(runtime, observed) &&
 		runtime.Generation != "" && runtime.Generation == observed.Generation
 }
 
-func clearTUNObservation(s *app.Snapshot) {
+func clearTerminalListener(s *app.Snapshot) {
+	s.TerminalPort, s.TerminalPortIssue, s.TerminalAuthRequired = 0, 0, false
+}
+
+func clearListenerObservations(s *app.Snapshot) {
+	clearTerminalListener(s)
 	s.TUNActual, s.TUNError = nil, ""
 	s.TUNDiagnostic = nil
 }
 
-// The watcher can confirm a process, but only the listener and network worker together confirm TUN. A hot
-// reload can keep the same process and version while changing its TUN state.
+// A heartbeat identifies the process. Only a full read verifies the mixed
+// listener, authentication and TUN, all of which can change on hot reload.
 func reconcileRuntime(runtime *app.RuntimeSnapshot, observed *app.Snapshot) {
 	if runtime.RunningVersion == "" && sameRuntimeProcess(runtime, observed) {
 		runtime.RunningVersion = observed.RunningVersion
 	}
-	if !sameTUNSource(runtime, observed) {
-		clearTUNObservation(observed)
+	if !sameRuntimeConfiguration(runtime, observed) {
+		clearListenerObservations(observed)
 	}
 }
 
@@ -238,7 +243,7 @@ func (m *Model) acceptCoreStatus(v coreStatusMsg) {
 			m.adoptSnapshot(v.snapshot)
 		} else if !errors.Is(v.err, context.Canceled) {
 			m.profileRefreshPending = false
-			clearTUNObservation(&m.snapshot)
+			clearListenerObservations(&m.snapshot)
 			if m.listsStale() {
 				m.listRefreshFailed(v.err)
 			} else {

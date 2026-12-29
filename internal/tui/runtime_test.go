@@ -358,13 +358,16 @@ func TestNewerLiveStatusAcceptsVersionFromSameProcessSnapshot(t *testing.T) {
 	}
 }
 
-func TestRuntimeTUNObservationBelongsToOneProcessAndGeneration(t *testing.T) {
+func TestRuntimeListenerObservationsBelongToOneProcessAndGeneration(t *testing.T) {
 	for _, change := range []string{"same", "PID", "start", "restarts", "generation", "unknown generation", "unavailable", "stopped", "stream ended"} {
 		t.Run(change, func(t *testing.T) {
 			m := runtimeModel(t, hostTUNBackend())
 			m.snapshot.ServiceObservedAt = time.Now().Add(-time.Second)
 			m.snapshot.Service.PID, m.snapshot.Service.StartTimestampMonotonic = 123, 12
 			m.snapshot.Generation = "first"
+			m.snapshot.TerminalPort, m.snapshot.TerminalAuthRequired = 18081, true
+			m.snapshot.RuntimeSettings.ProxyUserCount = 1
+			m.snapshot.TerminalProxy.Desired, m.snapshot.TerminalProxy.Managed = true, true
 			on := true
 			m.snapshot.TUN, m.snapshot.TUNActual, m.snapshot.TUNError = true, &on, "test routing error"
 			before := m.snapshot
@@ -393,6 +396,10 @@ func TestRuntimeTUNObservationBelongsToOneProcessAndGeneration(t *testing.T) {
 			}
 			check := func(phase string) {
 				t.Helper()
+				if (m.terminalEnvironment().Port == 18081) != (change == "same") || m.snapshot.TerminalAuthRequired != (change == "same") ||
+					!m.snapshot.TerminalProxy.Desired || !m.snapshot.TerminalProxy.Managed {
+					t.Fatalf("%s: stale terminal endpoint or lost shell intent", phase)
+				}
 				if (m.snapshot.TUNActual != nil) != (change == "same") || (m.snapshot.TUNError != "") != (change == "same") || !m.snapshot.TUN {
 					t.Fatalf("%s: stale or missing TUN observation: actual=%v error=%q saved=%v", phase, m.snapshot.TUNActual, m.snapshot.TUNError, m.snapshot.TUN)
 				}

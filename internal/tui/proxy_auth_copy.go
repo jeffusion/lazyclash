@@ -10,6 +10,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/i18n"
 	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
+	"github.com/nelvko/lazyclash/internal/tui/internal/corestatus"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
@@ -26,7 +27,7 @@ func (m *Model) terminalCopyTarget(action string, p *network.Model) (network.Cop
 		return network.CopyTarget{}, false
 	}
 	target := network.CopyTarget{
-		Action: action, Page: m.page, Dialog: p.Kind, Generation: m.snapshot.Generation,
+		Action: action, Page: m.page, Dialog: p.Kind, Source: corestatus.ListSourceOf(&m.snapshot),
 		Shell: shell, Port: m.terminalEnvironment().Port,
 	}
 	return target, target.Port > 0

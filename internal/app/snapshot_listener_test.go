@@ -25,6 +25,15 @@ func TestSnapshotExplicitMixedPortDisableDoesNotWaitForStartup(t *testing.T) {
 	}
 }
 
+func TestTerminalListenerUnavailableDuringServiceTransition(t *testing.T) {
+	for _, state := range []string{"activating", "deactivating", "reloading"} {
+		s := Snapshot{Service: service.Status{Active: true, State: state}, TerminalPort: 18789}
+		if s.TerminalListenerIssue() != TerminalListenerUnknown {
+			t.Fatalf("retained a verified terminal listener while %s", state)
+		}
+	}
+}
+
 func TestSnapshotTerminalPortIssuesRequireLiveEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, fields string

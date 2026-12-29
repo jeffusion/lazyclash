@@ -296,6 +296,6 @@ latest 安装和升级检查从官方 `version.txt` 固定稳定标签，指定�
 
 Bash、Zsh 和 Fish 的 Hook 在加载时注册并同步，之后在提示符读取版本化请求。`on` 覆盖六个地址，`off` 清空六个地址。`sync` 及同一请求下的端点变化只更新仍受管的变量，`release` 和卸载的 `detach` 只移除仍受管的地址。Hook 跟踪每项最后写入的值和导出状态，只为两项绕过变量保存原值。处理过的修订可补写回执，不重复强制开关。手动命令由同一个包生成，在目标 Shell 内合并规则，认证时单独读取隐藏输入。
 
-`internal/tui/internal/networkview` 根据快照判断可用地址和操作。终端代理弹窗编辑默认偏好和提供复制操作，监听端口统一在内核配置中修改。首次激活可以取消、复制激活命令或进入新 Shell。Bubble Tea 恢复终端后，CLI 按 TUI 返回的选择调用 `StartTerminalSubshell`，复核实例及请求修订并绑定子 Shell。
+`internal/tui/internal/networkview` 根据快照判断可用地址和操作。进程或配置代际改变后，TUI 等待完整快照重新核验监听端口和认证要求，丢弃旧进程的凭据复制结果，保留当前 Shell 的接管状态。终端代理弹窗编辑默认偏好和提供复制操作，监听端口统一在内核配置中修改。首次激活可以取消、复制激活命令或进入新 Shell。Bubble Tea 恢复终端后，CLI 按 TUI 返回的选择调用 `StartTerminalSubshell`，复核实例及请求修订并绑定子 Shell。
 
 会话记录首次加载时接手的请求时间。端点变化可以推进修订号，但保留这个时间。只有匹配的成功回执才能清除父 Shell 的待激活请求。当前 Shell 另行提交开关操作时，仅撤销自己接手的旧请求。卸载时 CLI 按需启动独立进程，让父 Shell 先返回提示符。协议和限制见 [Shell 集成](shell-integration.md)。

@@ -72,7 +72,7 @@ func (m *Model) announcesSuccess(op notificationOperation) bool {
 func (m *Model) controlCompletion(result resultMsg) (string, bool) {
 	s, message := result.snapshot, result.success
 	key := m.notification.operation.Key
-	if key == "tun" && s.Service.Active && m.hasNewerRuntime(&s) && !sameTUNSource(&m.runtime.snapshot, &s) {
+	if key == "tun" && s.Service.Active && m.hasNewerRuntime(&s) && !sameRuntimeConfiguration(&m.runtime.snapshot, &s) {
 		return m.tr("tun.savedUnconfirmed"), true
 	}
 	switch {
