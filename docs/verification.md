@@ -437,7 +437,7 @@ sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Ro
 
 使用未安装 `~/.local/bin/lazyclash`、没有现存用户内核、系统实例、受保护内核或 TUN 归属的干净账号。用已内置摘要的官方 Mihomo，避免自定义内核的额外审批。脚本验证用户与系统实例的普通代理、真实终端授权、取消、服务类型不变、受保护的执行路径、实际进程身份和 `CAP_NET_ADMIN`。不要在日常账号或生产主机运行。
 
-检查两种作用域的热切换、20 次连续开关期间的 PID 和既有 CONNECT 隧道、普通用户及其他账号和 root 的 HTTP 流量、DNS 劫持、IPv6 出口、并发竞争、启动占用、交接与资源释放。外部规则占用原生路由表时应拒绝接管并保留其他网络设置。测试还会短暂修改活动测试设备的 MTU 并加入指向该表的额外策略规则，核对两次状态异常和原样恢复。应用需要保留外部规则。支持 `unshare --net` 时，还会从另一个网络命名空间通过原用户的 systemd 总线尝试关闭 TUN，核对请求被拒绝，原配置代、归属和监听都保持不变。订阅热加载和连续开关后，分别检查系统与用户实例只保留当前和上一代已提交的订阅副本。异常退出只清理能够证明归属的资源，未知残留应阻止后续接管。
+检查两种作用域的热切换、连续 20 轮关闭再开启时的 PID、用户单元文件、既有 CONNECT 隧道和 SOCKS5 UDP 出站映射、普通用户及其他账号和 root 的 HTTP 流量、DNS 劫持、IPv6 出口、并发竞争、启动占用、交接与资源释放。外部规则占用原生路由表时应拒绝接管并保留其他网络设置。测试还会短暂修改活动测试设备的 MTU 并加入指向该表的额外策略规则，核对两次状态异常和原样恢复。应用需要保留外部规则。支持 `unshare --net` 时，还会从另一个网络命名空间通过原用户的 systemd 总线尝试关闭 TUN，核对请求被拒绝，原配置代、归属和监听都保持不变。订阅热加载和连续开关后，分别检查系统与用户实例只保留当前和上一代已提交的订阅副本。异常退出只清理能够证明归属的资源，未知残留应阻止后续接管。
 
 请分别在有 IPv6 出口和没有 IPv6 出口的专用 VM 上验证。有出口时检查 IPv6 HTTP 经过 TUN。没有出口时，即使其他接口有局域网 IPv6 地址，TUN 也不应分配 IPv6 地址或安装 IPv6 规则。保持全局 IPv6 与 DNS IPv6 开启，使用同时含 IPv6 和 IPv4 地址的域名验证默认请求能回退到 IPv4。切换网络后重启内核，复查网卡、路由和配置热加载。
 
@@ -454,9 +454,11 @@ sudo env LAZYCLASH_TEST_TUN_IPV6=1 "$dir/tun.test" -test.run '^TestTUNAutoIPv6Ro
 
 ### 无 systemd 的内置托管
 
-使用未由 systemd 引导的专用 Linux VM，验证每实例监护、SSH 断开后的运行状态、异常重启、用户与 root 实例并存、TUN 授权及撤权。脚本在回环 SSH 会话中使用一次性账号，先在 sudo 提示处按 Ctrl+C，确认代理和权限未变，再使用随机测试密码授权。密码只通过终端输入，不记录在证据中。
+使用未由 systemd 引导的专用 Linux VM，验证每实例监护、SSH 断开后的运行状态、异常重启、用户与 root 实例并存、TUN 授权及撤权。脚本在回环 SSH 会话中使用一次性账号。先删除该账号加载过的合成 GeoSite 数据库。在 sudo 提示处检查私有候选目录及运行目录，再按 Ctrl+C，确认两个 PID、配置代及权限未变，数据库也没有提前发布。随后使用随机测试密码批准，核对运行目录中的数据库与测试来源一致。密码只通过终端输入，不记录在证据中。
 
-环境需要 iproute2、sudo、Python 3、OpenSSH、带密码验证的 sudo 管理组（Debian 使用 `sudo`，Alpine 使用 `wheel`），以及可供非 root 账号读写的 `/dev/net/tun`。测试不会安装额外的 sudoers 规则或网络辅助程序。将仓库 `scripts/` 放在 VM 中，并把匹配该机架构的 `lazyclash`、`lazyclash-fixture` 和官方 `mihomo` 放在同一目录。添加旧版 `mihomo-old` 可验证已授权内核更换时重新批准、切换进程和恢复原策略。
+环境需要 iproute2、sudo、Python 3、OpenSSH、带密码验证的 sudo 管理组（Debian 使用 `sudo`，Alpine 使用 `wheel`），以及可供非 root 账号读写的 `/dev/net/tun`。检查 `ip -j link show` 能返回 JSON。脚本只在 `/usr/sbin`、`/sbin`、`/usr/bin` 和 `/bin` 中查找 `ip`。测试不会安装额外的 sudoers 规则或网络辅助程序。
+
+将仓库 `scripts/` 放在 VM 中，并把匹配该机架构的 `lazyclash`、`lazyclash-fixture` 和官方 `mihomo` 放在同一目录。添加旧版 `mihomo-old` 可验证已授权内核更换时重新批准、切换进程和恢复原策略。
 
 ```sh
 sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --evidence /tmp/lazyclash-builtin-evidence
@@ -472,7 +474,15 @@ sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --handoff-on
 
 在 GitHub Actions 的 **Linux amd64 acceptance** 中选择 `master` 手动运行。推送到 `master` 时，修改该工作流、`scripts/verify-amd64.sh` 或 `scripts/service-scopes-e2e.py` 也会触发验收。
 
-工作流在支持 KVM 的 x86_64 主机上生成并校验两个本地快照，按固定 SHA-256 校验 Mihomo v1.19.34，随后启动没有外网网卡的 Debian 12 虚拟机。虚拟机用模拟网卡和本地 HTTP、DNS 服务验证双栈路由，整机 TUN 只影响虚拟机。版本快照用于系统安装和 Bash、Zsh、Fish 启动测试，开发快照用于 systemd 双实例、用户与整机 TUN 和撤权测试。正式版本首次授权所需的公开摘要须在发布后另行验证。工作流不会创建标签或发布附件。
+工作流在支持 KVM 的 x86_64 主机上生成并校验两个本地快照，按固定 SHA-256 校验 Mihomo v1.19.34，随后启动没有外网网卡的 Debian 12 虚拟机。虚拟机用模拟网卡和本地 HTTP、DNS 服务验证双栈路由，整机 TUN 只影响虚拟机。版本快照用于系统安装和 Bash、Zsh、Fish 启动测试，开发快照用于 systemd 双实例验收，覆盖普通用户和系统实例的整机 TUN、互斥和撤权。正式版本首次授权所需的公开摘要须在发布后另行验证。工作流不会创建标签或发布附件。
+
+### 两个独立网络命名空间
+
+在一次性非 systemd VM 中，使用 `unshare --net --mount --propagation private` 各启动一个测试环境。两边共享受保护的安装和归属目录，分别为测试网络挂载 sysfs、建立独立出口和回环 HTTP、DNS 测试服务。保留一个来自父命名空间的管理终端。
+
+1. 两边分别建立普通账号和系统实例，选用相同服务名、设备名、路由表和代理端口。启动后，核对两边当前网络命名空间与各自的 Mihomo 一致。确认各自只有一条有效的 `TUNOwner` 记录，查询 DNS 并从另一账号发出 HTTP 请求。
+2. 只在普通用户侧关闭 TUN。核对这一侧的网卡、策略与归属已释放，系统实例的归属、网卡和 HTTP 访问均保持原状。再次开启普通用户侧的 TUN，核对两边的 Mihomo PID 未变化。
+3. 在各自命名空间中正常卸载，确认均已释放网络资源。最后从父命名空间确认这里没有创建过测试网卡。
 
 ### systemd 双实例随系统冷启动
 
@@ -480,10 +490,14 @@ sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --handoff-on
 
 1. 用 `scripts/fixture` 为普通用户和系统实例指定相同的专用服务名及各自的数据目录。安装两份不同版本的官方内核，配置不同的代理端口、网卡名称和策略路由表。配置文件中的 `tun.enable` 均设为 `false`。
 2. 在停机状态对双方分别执行夹具的 `tun grant` 和 `cli core enable`。核对 user 和 system 两份单元均为 enabled、inactive。两边的 `TUN` 和 `Capabilities.tun_authorized` 为真，两个接口均不存在。记录 VM 的 `/proc/sys/kernel/random/boot_id`。
-3. 重启这台 VM，核对引导 ID 已变化。等待两个单元进入 active，检查两边的 `cli status --json`。两个进程的有效能力均只有 `CAP_NET_ADMIN`，PID 不同，版本与各自安装版本一致。两边报告相同的 `TUNOwner`，其中一边 `TUNActual` 为真，另一边 `TUNOccupied` 为真。核对实际接口索引，通过两个普通代理分别访问测试 HTTP 服务。
-4. 对持有方执行夹具的 `tun off`，核对设备和策略释放，再对等待方执行 `tun on --scope host --confirm-host`。确认归属互换，进程和授权不变，两个代理仍可用。最后依次停用自启、卸载两个测试内核，检查单元、受保护文件、用户归属目录和网卡已移除。
+3. 重启这台 VM，先从控制台观察引导，让两个单元自行就绪。首次 SSH 登录后核对引导 ID 已变化。分别读取两个作用域的 `ActiveEnterTimestampMonotonic`、`NRestarts`。确认进入 active 的时间均早于本次登录会话的 `TimestampMonotonic`，重启计数均为零，再检查两边的 `cli status --json`。两个进程的有效能力均只有 `CAP_NET_ADMIN`，PID 不同，版本与各自安装版本一致。两边报告相同的 `TUNOwner`，其中一边 `TUNActual` 为真，另一边 `TUNOccupied` 为真。核对实际接口索引，通过两个普通代理分别访问测试 HTTP 服务。
+4. 对持有方执行夹具的 `tun off`，核对设备和策略释放，再对等待方执行 `tun on --scope host --confirm-host`。确认归属互换，进程和授权不变，两个代理仍可用。
+5. 保持交接后的状态再次重启，复核两个单元的启动时间。确认持有方自动恢复接管，之前关闭的一方仍为关闭。核对开关、授权、设备索引、归属和路由表，重新向两个普通代理发出请求。
+6. 依次停用自启、卸载两个测试内核，检查单元、受保护文件、用户归属目录和网卡已移除。
 
 ### 原生 TUN 事务附加检查
+
+先用 `./scripts/project-go test ./internal/app ./internal/mihomo -run 'TestTUN(Restore|CanBeDisabledWithoutPinnedInputs)'` 复核缺失构建记录时的应急开关。两种情况下分别比对关闭前后的普通配置。一种由 TUN 临时开启 DNS 和写入空 IPv6 地址列表，另一种由用户主动设置相同的值。切换和编辑订阅也应保留这个差异。
 
 对双栈 HTTP 测试使用与 DNS 应答不同的目标地址。Mihomo 的 `redir-host` 可以记住应答对应的域名，重新加载配置后仍可能将该 IP 的 CONNECT 请求发往域名。核对时应只检查这次请求之后的记录，避免沿用上一次访问的结果。
 
@@ -493,7 +507,16 @@ sudo python3 scripts/builtin-e2e.py /absolute/path/to/test-binaries --handoff-on
 
 提供 `mihomo-old` 时，脚本也会在已授权内核换版中验证回滚。它等到独立测试 UID 的受保护事务出现，在新的文件描述符上核对文件身份、审批摘要和能力，模拟候选内核丢失文件能力。确认原 inode、ACL、能力、审批记录、配置代与实际 TUN 都恢复后，再次换版。这项测试只能用于没有其他用户数据的专用 VM。
 
+在线升级另用一台能访问官方发布源的隔离 VM。让普通账号保持已授权的旧版内核正在接管，使用独立的订阅、固定设备名和 MTU，排除管理网段。记录实际内核、监护进程、配置代、受保护文件的 inode、批准记录、ACL 和文件能力。
+
+1. 执行 `lazyclash core upgrade --check`，确认 `networkAuthorized` 为真，版本信息正确，以上状态未变。
+2. 执行 `lazyclash core upgrade --yes`，检查权限警告，在本次 sudo 提示时取消。确认旧版仍可转发，运行中进程、配置与授权均未变。用独立登录会话验证，避免 sudo 缓存影响观察。
+3. 再次运行并批准换版。确认新进程、API 版本、内核及批准摘要一致，设备名称、MTU 和开关保持，索引与新归属记录一致。热关闭后 PID 不变。撤权后核对普通路径、文件及进程能力和受保护目录清理。每次换版尝试后分别核实实际 TUN 流量与普通代理请求。
+4. 如测试网络需要代理，所有命令都显式指定同一下载方式。上面的检查使用不含凭据的回环下载代理，通过 `--download-method proxy --download-proxy` 指定。独立发布摘要检查不继承下载代理。
+
 在隔离 VM 的原用户实例中，分别在首次授权、换版、撤权的原子目录切换后中止一次性审批进程。下一次普通状态查询应保留两侧记录，拒绝自动提权。执行 `lazyclash doctor --recover-permission` 后核对原始代际、内核摘要、授权记录和启动状态。不要用进程名批量终止程序或直接删除归属文件。切换过程中如果是客户端退出，应由前台授权进程收到 EOF 后自动回滚。
+
+还可在全新的网络和挂载命名空间内开启 `auto-redirect`，先放入一条无关的策略规则和空的 nftables 测试表。记录每次启停前后的表、规则和归属。正常热关闭应恢复原状。再次开启并强制终止已核对身份的测试内核，确认普通代理可用。若原生防火墙表遗留，即使管理员已经移除经核对的测试路由规则，原始归属仍应阻止接管。停止替代进程也不能据此确认上次退出成功。仅在确认网络恢复到实验前的状态、持有进程已退出且记录未变时，才由管理员清理本次实验的归属记录。保留无关的表和规则。
 
 纯软件模拟器可设置 `LAZYCLASH_VM_TEST_TIMEOUT=4h` 延长 `verify-linux.sh` 的单包时限，默认仍为 15 分钟。
 

@@ -1,6 +1,6 @@
 # Linux TUN 实验记录
 
-> 本文保留设计与实验时的评估。现行行为以[权限边界](permissions.md)和[运行生命周期](runtime-lifecycle.md)为准。普通用户使用 UID 范围，root 的独立系统实例经确认使用整机范围。
+> 本文记录当时对单 UID 导流等候选方案的实验。当前普通用户与 root 的独立实例经确认后，都默认使用 Mihomo 原生整机 TUN。现行行为见[权限边界](permissions.md)、[运行生命周期](runtime-lifecycle.md)和[原生 TUN 验收记录](linux-native-tun-validation.md)。
 
 2026-12-07 · [架构决策、目标配置和实施流程](linux-tun-architecture-2026-12-07.md)
 

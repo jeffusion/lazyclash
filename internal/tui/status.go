@@ -130,8 +130,9 @@ func clearTUNObservation(s *app.Snapshot) {
 	s.TUNDiagnostic = nil
 }
 
-// The watcher can confirm a process, but only the listener and network worker together confirm TUN. A hot
-// reload can keep the same process and version while changing its TUN state.
+// A hot reload can change TUN while keeping the same process and version.
+// Reuse an observation of the native listener and its network resources
+// only for the process and configuration generation that were verified.
 func reconcileRuntime(runtime *app.RuntimeSnapshot, observed *app.Snapshot) {
 	if runtime.RunningVersion == "" && sameRuntimeProcess(runtime, observed) {
 		runtime.RunningVersion = observed.RunningVersion

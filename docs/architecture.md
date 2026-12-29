@@ -1,6 +1,6 @@
 # 代码结构与职责
 
-Linux 提供两种独立实例：普通用户使用 user scope，root 使用 system scope。`sudo lazyclash` 选择 root 实例，不复制或切换原用户配置。两种实例均在明确授权后使用整机 TUN。同一网络命名空间内管理权独占。范围与权限见 [服务 scope](service-scopes.md)。项目不为旧 unit、manifest、目录布局或命令增加兼容层。
+在 Linux 上，普通用户使用用户实例（user scope），root 使用独立的系统实例（system scope）。`sudo lazyclash` 选择 root 实例，不复制或切换原用户配置。两种实例均在明确授权后使用整机 TUN。同一网络命名空间内管理权独占。范围与权限见 [服务 scope](service-scopes.md)。项目不为旧 unit、manifest、目录布局或命令增加兼容层。
 
 lazyclash 的可执行程序入口位于根目录。`make build` 构建程序，`make package` 通过 [GoReleaser](../.goreleaser.yaml) 分别为 Linux amd64 和 arm64 生成单文件 `.gz` 和一份 SHA256SUMS。正式发行使用同一配置，将完整 Git 标签注入 `internal/version.Current`。`version` 统一处理发行标签校验和客户端稳定版比较。开发版展示使用 `Display()`，从 Go 嵌入的 Git 元数据读取提交号和工作区修改标记。升级、TUN 校验和订阅请求使用纯版本号。[在线安装器](https://github.com/lazyclash/lazyclash.github.io/blob/master/scripts/install.sh) 由官网仓库维护，下载并校验 `.gz` 后直接解压并安装 `lazyclash`。Cobra 子命令集中在 `internal/cli`。
 
