@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nelvko/lazyclash/internal/proxy/sysproxy"
 	"github.com/nelvko/lazyclash/internal/testutil"
@@ -112,13 +114,13 @@ func TestLiveDesktopSystemProxy(t *testing.T) {
 	runLiveDesktopSystemProxy(t, binary, nil)
 }
 
-func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, int)) {
+func installSystemdTestCore(t *testing.T, prefix, binary string) *App {
 	t.Helper()
 	if os.Getuid() == 0 {
-		t.Fatal("requires an ordinary user's desktop")
+		t.Fatal("requires an ordinary user in a disposable systemd session")
 	}
 	ctx := t.Context()
-	home, name := t.TempDir(), "lazyclash-desktop-"+randomID()
+	home, name := t.TempDir(), prefix+randomID()
 	// Installation copies /proc/self/exe for the lifecycle hooks. A Go
 	// test binary would run its suite when systemd invokes __service.
 	fixture := os.Getenv("LAZYCLASH_TEST_FIXTURE")
@@ -130,14 +132,23 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 	testutil.NoError(t, install.Run())
 	a, err := New(home, name)
 	testutil.NoError(t, err)
-	defer func() {
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
 		if err := a.Control(ctx, "stop"); err != nil {
 			t.Error(err)
 		}
 		if err := a.RemoveCore(ctx); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	return a
+}
+
+func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, int)) {
+	t.Helper()
+	ctx := t.Context()
+	a := installSystemdTestCore(t, "lazyclash-desktop-", binary)
 	configure := func() int {
 		t.Helper()
 		port, err := a.GetRuntimeSettings(ctx)
@@ -175,7 +186,7 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 	if traffic != nil {
 		traffic(a, port)
 	}
-	a, err = New(home, name)
+	a, err := New(a.Home, a.Name)
 	testutil.NoError(t, err)
 	testutil.NoError(t, a.Control(ctx, "restart"))
 	check("on", port)

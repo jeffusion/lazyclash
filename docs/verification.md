@@ -44,6 +44,14 @@ LAZYCLASH_TEST_MIHOMO=/absolute/path/to/mihomo \
 
 其中 `TestMihomoDNSPolicyOrderIntegration` 使用本机 UDP 应答器和 HTTP 测试服务，让两个规则集同时命中。普通域名和代理节点域名使用相反的策略顺序，分别验证原序、逆序和覆写首项后的上游选择。测试使用独立的 Unix 控制套接字，不改动系统 DNS。
 
+在一次性的 Linux systemd 普通用户会话中，可以检查访问规则切换。先构建 `go build -o "$out/lazyclash-fixture" ./scripts/fixture`，其中 `out` 为临时目录的绝对路径。将夹具和测试程序放入同一隔离环境后运行。用例安装独立用户服务，切换局域网访问开关，核对 IPv6 绑定地址、空白名单和拒绝规则，再停止并移除服务。使用 tx 时遵守下方容器约定。
+
+```sh
+LAZYCLASH_TEST_FIXTURE="$out/lazyclash-fixture" \
+LAZYCLASH_TEST_SYSTEMD_MIHOMO=/absolute/path/to/mihomo \
+  ./scripts/project-go test ./internal/app -run '^TestAccessRulesWithRealSystemdMihomo$' -count=1 -v
+```
+
 分享链接转换的测试矩阵可以在 Linux 用实际 Mihomo 验证。它为十二类链接各生成一份配置并运行内核的 `-t` 检查，不启动服务或连接节点：
 
 ```sh
