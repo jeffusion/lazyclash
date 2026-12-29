@@ -13,7 +13,9 @@ make build
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-完整 Linux 验证在 `lc-test` 内运行。`make check` 对主模块和项目固定的 Ultraviolet 依赖运行 Go 测试与 vet。`make race` 对同一组包运行竞态检测，每个包默认限时 40 分钟，慢速环境可以用 `make race RACE_TIMEOUT=60m` 调整。Python 测试覆盖分发渠道、终端画面解析、下载请求审计、Go 构建缓存和测试产物保留。
+`make check` 对主模块和项目固定的 Ultraviolet 依赖运行 Go 测试与 vet。`make race` 对同一组包运行竞态检测，每个包默认限时 40 分钟，慢速环境可以用 `make race RACE_TIMEOUT=60m` 调整。Python 测试覆盖分发渠道、终端画面解析、下载请求审计、Go 构建缓存和测试产物保留。
+
+完整 Linux 套件可按包分给本机和 [tx 容器](#tx-隔离测试)。使用同一份源码和固定依赖，按包记录执行环境和结果。当前工作机的 `/dev/shm` 无法取得清理旧配置代所需的写租约，测试数据放在本地 ext4 的短路径临时目录，避免超过 Unix 套接字的路径长度。内置监护后端的注册与移除依赖 `pidfd`，仍需在 `tx` 验证。
 
 `./scripts/project-go test`（含 `test -c`）默认对 `internal/tui` 使用 `-dwarf=false`，减少反复编译测试时写入的调试信息。其他包和正常构建不受影响。需要用调试器时，可运行 `./scripts/project-go test -c -gcflags='all=-N -l' ./internal/tui`。命令行或环境变量 `GOFLAGS` 中显式设置的 `-gcflags` 优先。
 
@@ -345,12 +347,15 @@ curl -fsSL https://lazyclash.pages.dev/en/install.sh | sh
 
 | 运行位置 | 适用范围 |
 | --- | --- |
-| 宿主机普通账号 | 在独立临时目录中编译、运行 `go vet`，或用 `-run` 指定已确认无系统副作用的单元测试，例如 `go test ./internal -run '^TestPackageDependencies$'`。 |
-| `lc-test user` | 完整 Go 测试、竞态检查、需要容器环境的脚本或 PTY 测试，以及普通用户场景。 |
+| 本机 | 纯单测、脚本单测、模拟终端和占用内存较多的竞态测试，例如 `./scripts/project-go test -race -count=1 -timeout=40m github.com/charmbracelet/ultraviolet/...`。 |
+| `tx` 宿主机普通账号 | 在独立临时目录中编译、运行 `go vet`，或用 `-run` 指定已确认无系统副作用的单元测试，例如 `go test ./internal -run '^TestPackageDependencies$'`。 |
+| `lc-test user` | 需要容器环境的 Go 测试、竞态检查、脚本或 PTY 测试，以及普通用户场景。 |
 | `lc-test root` | 需要容器内 root 权限、无 systemd 的内置监护和网络隔离场景。 |
 | `lc-test system` | 需要 systemd、用户服务、双账号、授权或服务生命周期的场景。 |
 
-宿主机使用独立的 `HOME`、XDG 目录和构建缓存。SSH 默认以 root 登录时，先切换到普通身份再执行项目命令。不要直接在宿主机安装、启停或替换 lazyclash、Mihomo，或改动已有实例、订阅、权限、网络、路由、DNS、防火墙和服务。涉及安装、权限、服务、网络或 TUN 的测试，以及无法确认副作用的测试，一律放在容器或专用 VM 中。不要把 `tx` 填入下文的 `$VM`。
+`tx` 宿主机使用独立的 `HOME`、XDG 目录和构建缓存。SSH 默认以 root 登录时，先切换到普通身份再执行项目命令。不要直接在宿主机安装、启停或替换 lazyclash、Mihomo，或改动已有实例、订阅、权限、网络、路由、DNS、防火墙和服务。涉及安装、权限、服务、网络或 TUN 的测试，以及无法确认副作用的测试，一律放在容器或专用 VM 中。不要把 `tx` 填入下文的 `$VM`。
+
+当前 `lc-test` 的内存上限为 1 GiB。竞态测试被杀时先核对容器的内存事件。确认无系统副作用的包可在本机整包重跑。必须留在容器的包可降低 Go 的软内存目标，例如对 `internal/app` 单独设置 `GOMEMLIMIT=75MiB`。保留测试数据量和断言，按完整复跑结果计数，避免重复计算中断前的用例。
 
 容器基础环境已预装 Go、Make、GCC、Git、Python、Pillow、Node.js、npm、Ruby、jq、`vi` 和 dconf 等工具，无需每次重装。部分工具及 Go 离线模块源通过 `/input/lc-test-tools-v1` 只读共享。单次容器内安装的软件随容器退出而丢弃。
 
