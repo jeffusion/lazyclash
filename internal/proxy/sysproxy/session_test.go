@@ -21,6 +21,7 @@ func TestDesktopSelection(t *testing.T) {
 		{"Budgie:GNOME", "gnome", "budgie"},
 		{"Unity:Unity7:GNOME", "unity", "unity"},
 		{"Pantheon", "pantheon", "pantheon"},
+		{"", "pantheon-wayland", "pantheon"},
 		{"UKUI", "ukui", "ukui"},
 		{"DDE", "deepin", "deepin"},
 		{"", "Deepin", "deepin"},
@@ -38,7 +39,7 @@ func TestDesktopSelection(t *testing.T) {
 			}
 			return ""
 		}
-		got, err := selectDesktop(1000, env, l, nil)
+		got, err := selectDesktop(1000, env, l, nil, unexpectedProcessLookup(t))
 		if got != tc.want || (got == "") != (err != nil) {
 			t.Errorf("current %q session %q: %q (%v), want %q", tc.current, tc.session, got, err, tc.want)
 		}
@@ -69,7 +70,7 @@ func TestLocalCallerAndLogin(t *testing.T) {
 			tc.change(&l)
 		}
 		env := func(k string) string { return map[string]string{"XDG_SESSION_ID": "3", "XDG_SESSION_TYPE": "x11"}[k] }
-		if _, err := selectDesktop(0, env, l, nil); (err != nil) != (tc.change != nil) {
+		if _, err := selectDesktop(0, env, l, nil, unexpectedProcessLookup(t)); (err != nil) != (tc.change != nil) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
@@ -92,21 +93,101 @@ func TestUserManagerRequiresUniqueLocalLogin(t *testing.T) {
 	}
 }
 
+func TestDesktopShellCompatibility(t *testing.T) {
+	const uid = 1000
+	for _, tc := range []struct {
+		want, kind, desktop, current, service string
+	}{
+		{"budgie", "x11", "budgie-desktop", "Budgie:GNOME", "org.buddiesofbudgie.BudgieScreenshot"},
+		{"unity", "x11", "unity", "Unity:Unity7:ubuntu", "com.canonical.Unity"},
+		{"pantheon", "x11", "pantheon", "Pantheon", "io.elementary.gala"},
+		{"pantheon", "wayland", "pantheon-wayland", "Pantheon", "io.elementary.gala"},
+	} {
+		t.Run(tc.desktop, func(t *testing.T) {
+			l := login{id: "3", uid: uid, kind: tc.kind, class: "user", active: true, desktop: tc.desktop}
+			env := map[string]string{"XDG_CURRENT_DESKTOP": tc.current, "DESKTOP_SESSION": tc.desktop,
+				"XDG_SESSION_DESKTOP": tc.desktop, "XDG_SESSION_TYPE": tc.kind}
+			if tc.kind == "wayland" {
+				env["WAYLAND_DISPLAY"] = "wayland-0"
+			} else {
+				env["DISPLAY"] = ":1"
+			}
+			get := func(k string) string { return env[k] }
+			names := []string{tc.service, "org.gnome.Shell"}
+			pids := map[string]uint32{"org.gnome.Shell": 42, tc.service: 42}
+			lookup := func(name string) (uint32, error) { return pids[name], nil }
+			for _, session := range []login{l, {}} {
+				if got, err := selectDesktop(uid, get, session, names, lookup); err != nil || got != tc.want {
+					t.Errorf("login %q: got %q, %v", session.id, got, err)
+				}
+			}
+			if _, err := selectDesktop(uid, get, l, []string{"org.gnome.Shell"}, unexpectedProcessLookup(t)); err != errAmbiguous {
+				t.Errorf("unverified GNOME name: %v", err)
+			}
+			if _, err := selectDesktop(uid, get, l, append(names, "org.kde.plasmashell"), unexpectedProcessLookup(t)); err != errAmbiguous {
+				t.Errorf("multiple desktop shells: %v", err)
+			}
+			pids[tc.service]++
+			if _, err := selectDesktop(uid, get, l, names, lookup); err != errAmbiguous {
+				t.Errorf("different owners: %v", err)
+			}
+			l.desktop = "gnome"
+			if _, err := selectDesktop(uid, get, l, names, unexpectedProcessLookup(t)); err != errAmbiguous {
+				t.Errorf("conflicting login: %v", err)
+			}
+		})
+	}
+}
+
+func unexpectedProcessLookup(t *testing.T) func(string) (uint32, error) {
+	return func(name string) (uint32, error) {
+		t.Fatalf("unnecessary process lookup for %s", name)
+		return 0, nil
+	}
+}
+
+func TestShellAliasNeedsVerifiedOwners(t *testing.T) {
+	names := []string{"org.gnome.Shell", "io.elementary.gala"}
+	for _, missing := range names {
+		for _, failure := range []error{nil, errors.New("name lost")} {
+			err := verifyShellAlias("pantheon", names, func(name string) (uint32, error) {
+				if name == missing {
+					return 0, failure
+				}
+				return 42, nil
+			})
+			if err != errBus {
+				t.Errorf("missing %s (lookup error %v): %v", missing, failure, err)
+			}
+		}
+	}
+}
+
 func TestNoLoginManagerNeedsDesktopBusEvidence(t *testing.T) {
 	env := func(key string) string { return map[string]string{"XDG_CURRENT_DESKTOP": "GNOME"}[key] }
-	if _, err := selectDesktop(1000, env, login{}, nil); err != errLogin {
+	selectWithoutLogin := func(uid int, names ...string) (string, error) {
+		return selectDesktop(uid, env, login{}, names, unexpectedProcessLookup(t))
+	}
+	if _, err := selectWithoutLogin(1000); err != errLogin {
 		t.Fatal(err)
 	}
-	if got, err := selectDesktop(1000, env, login{}, []string{"org.gnome.Shell"}); err != nil || got != "gnome" {
+	if got, err := selectWithoutLogin(1000, "org.gnome.Shell"); err != nil || got != "gnome" {
 		t.Fatal(got, err)
 	}
-	if _, err := selectDesktop(0, env, login{}, []string{"org.gnome.Shell"}); err != errLogin {
+	// Ubuntu Dock advertises the Unity launcher API inside GNOME Shell.
+	if got, err := selectWithoutLogin(1000, "org.gnome.Shell", "com.canonical.Unity"); err != nil || got != "gnome" {
+		t.Fatal(got, err)
+	}
+	if _, err := selectWithoutLogin(1000, "com.canonical.Unity"); err != errLogin {
 		t.Fatal(err)
 	}
-	if _, err := selectDesktop(1000, env, login{}, []string{"org.kde.plasmashell"}); err != errAmbiguous {
+	if _, err := selectWithoutLogin(0, "org.gnome.Shell"); err != errLogin {
 		t.Fatal(err)
 	}
-	if _, err := selectDesktop(1000, env, login{}, []string{"org.kde.plasmashell", "org.gnome.Shell"}); err != errAmbiguous {
+	if _, err := selectWithoutLogin(1000, "org.kde.plasmashell"); err != errAmbiguous {
+		t.Fatal(err)
+	}
+	if _, err := selectWithoutLogin(1000, "org.kde.plasmashell", "org.gnome.Shell"); err != errAmbiguous {
 		t.Fatal(err)
 	}
 	if localCaller(1000, 0, env) {

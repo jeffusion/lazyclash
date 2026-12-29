@@ -34,7 +34,7 @@
 
 检查实际 UID、有效 UID、登录环境、本地显示套接字和用户总线。优先向系统 logind 查询调用进程。[用户管理器拉起的进程可能不属于登录会话](https://www.freedesktop.org/software/systemd/man/latest/sd_pid_get_session.html)，此时普通账号必须只有一个合格的活动图形登录。没有登录管理器时，额外要求本机桌面 Shell 的总线证据。logind 明确拒绝时不会退回环境变量。直接登录桌面的 root 仅可操作自己的配置。
 
-按 `XDG_CURRENT_DESKTOP` 的有序标识、登录记录、会话环境和桌面服务识别后端。使用同一 GNOME schema 的桌面共享实现。KDE、DDE 和 GNOME 后端相互冲突时拒写。等待跨实例锁期间登录可能改变，实际写入前再次核实会话。桌面配置及私有文件检查所有者、访问权限、链接和 ACL。只读文件不能通过目录替换绕过。
+按 `XDG_CURRENT_DESKTOP` 的有序标识、登录记录、会话环境和桌面服务识别后端。使用同一 GNOME schema 的桌面共享实现。KDE、DDE 和 GNOME 后端相互冲突时拒写。会话总线上有桌面 Shell 时还需核对桌面标识。Budgie、Unity 和 Pantheon 使用 `org.gnome.Shell` 兼容名称时，分别查询两个名称的进程 ID，拒绝名称丢失、归属不同或会话标识冲突的写入。等待跨实例锁期间登录可能改变，实际写入前再次核实会话。桌面配置及私有文件检查所有者、访问权限、链接和 ACL。只读文件不能通过目录替换绕过。
 
 ## 自动同步与中断
 

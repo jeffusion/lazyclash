@@ -24,6 +24,8 @@ Linux 版本是纯 Go 单文件，无需安装 Python、桌面语言绑定或额
 
 支持活动的本地 Wayland 和 X11 登录，包括 Wayland 下的 Xwayland 终端。请使用当前账号直接打开的桌面终端。SSH、sudo、pkexec、tmux 和 screen 无法可靠确认当前操作的是哪个图形登录。同一账号的多个登录可能共用代理设置。
 
+Budgie、Unity 和 Pantheon 也可能注册 `org.gnome.Shell`。只有桌面标识一致，且用户总线确认该名称和对应桌面服务属于同一进程时，才接受这个兼容名称。仅凭 `com.canonical.Unity` 无法识别 Unity，[Ubuntu Dock](https://github.com/micheleg/dash-to-dock/blob/ubuntu-dock/launcherAPI.js#L54-L65) 也会注册这个名称。
+
 **KDE 首次开启**时，如果某个应用没有跟随变化，请重开这个应用。部分版本的 libproxy 在应用启动时找不到 `kioslaverc` 就不会监听后续创建的文件。关闭会保留文件并明确写入 `ProxyType=0`。已经打开的连接可能仍走旧路径，个别客户端处理通知前发出的新请求也可能使用旧设置。可用新请求复核。
 
 应用如果使用自己的代理、环境变量、浏览器策略或不支持对应的桌面后端，也可能保持直连。了解[实现选择和兼容性边界](desktop-proxy-design.md)。
@@ -41,6 +43,7 @@ Linux 版本是纯 Go 单文件，无需安装 Python、桌面语言绑定或额
 | 提示或现象 | 处理建议 |
 | --- | --- |
 | 无法确认会话或显示服务 | 使用活动桌面的本地终端，检查同账号是否有多个活动的图形登录 |
+| 桌面会话冲突 | 先核对登录桌面和终端中的桌面标识。如果有 `busctl`，可用 `busctl --user list` 查看 `org.gnome.Shell` 的 PID。Budgie 对照 `org.buddiesofbudgie.BudgieScreenshot`，Unity 对照 `com.canonical.Unity`，Pantheon 对照 `io.elementary.gala`。若名称分属不同进程，退出冲突的桌面登录后再试 |
 | 代理配置已锁定或权限异常 | 在桌面设置中核对策略。检查配置及父目录的所有者、写入权限和 ACL，保留管理员限制 |
 | 正在使用 `kioslaverc` | 关闭正在编辑代理的设置窗口再试 |
 | GSettings 或 dconf 不可用 | 检查桌面代理 schema、用户 D-Bus 和 dconf 服务。确保桌面和终端使用相同的配置目录和标准用户数据库 |
@@ -87,7 +90,9 @@ LAZYCLASH_TEST_DESKTOP_TRAFFIC=1 LAZYCLASH_TEST_DESKTOP_CLIENT="$out/gio_client"
 
 - 验证既有的 Plasma 绕过项时，让 `lc-desktop-bypass.test` 只解析到客机的非回环 IPv4 地址，先在桌面例外中加入该域名，再设置 `LAZYCLASH_TEST_PLASMA_BYPASS=lc-desktop-bypass.test`。首次建文件的场景可用 `LAZYCLASH_TEST_CLIENT_START_ENABLED=1` 验证已开启后启动的应用。
 - 另用真实 Mihomo 核对域名绕过时，先确认客机和内核能将测试域名解析到同一源站。在断网的测试机上可以同时配置客机的 `/etc/hosts` 和测试订阅的 `hosts`。先验证未加例外时请求确实出现在 `/connections`，再加入例外，核对请求到达源站且不再经过混合端口。
-- 设置 `LAZYCLASH_TEST_DESKTOP_SESSION=kde` 或 `gnome` 后运行 `TestLiveDesktopSession`。在同账号 SSH 和 sudo Shell 下分别设置为 `none` 验证拒绝。Xfce 或 LXQt 可另设 `LAZYCLASH_TEST_UNSUPPORTED_DESKTOP=1` 配合 GIO 客户端运行 `TestUnsupportedDesktopGSettingsIntegration`。
+- 设置 `LAZYCLASH_TEST_DESKTOP_SESSION` 后运行 `TestLiveDesktopSession`。按实际桌面填入 `kde`、`gnome`、`cinnamon`、`mate`、`budgie`、`unity`、`deepin`、`pantheon` 或 `ukui`。在同账号 SSH 和 sudo Shell 下分别设置为 `none` 验证拒绝。Xfce 或 LXQt 可另设 `LAZYCLASH_TEST_UNSUPPORTED_DESKTOP=1` 配合 GIO 客户端运行 `TestUnsupportedDesktopGSettingsIntegration`。
 - Deepin 可用 `LAZYCLASH_TEST_DESKTOP_PROXY=deepin-session` 运行 `TestDeepinSessionIntegration`，缺少服务时用 `deepin-no-service` 验证不开放开关。测试会用到 `dconf`、`gsettings` 和 `gdbus`。
 - 可选浏览器用例使用测试机的 Python 3 标准库。Chromium 另需匹配版本的 ChromeDriver，入口为 `LAZYCLASH_TEST_BROWSER_PROXY=kde` 与 `TestChromiumClientIntegration`。Firefox 入口为 `LAZYCLASH_TEST_DESKTOP_FIREFOX=/usr/bin/firefox-esr`（按实际路径设置） 与 `TestDesktopFirefoxIntegration`，要求客机将 `lc-desktop-origin.test` 和 `lc-desktop-bypass.test` 分别解析到 `127.0.0.2` 和 `127.0.0.3`。
 - 仅在已确认默认 GIO 解析器始终直连的环境使用 `LAZYCLASH_TEST_GIO_STAYS_DIRECT=1` 断言此行为。只有 FTP 直连时使用 `LAZYCLASH_TEST_GIO_FTP_DIRECT=1`。
+
+在桌面终端中可用 `"$out/gio_client" --resolver` 查看 GIO 解析器。再用 `"$out/gio_client" http://desktop-test.invalid` 查看首选代理。查询不会访问目标站点，输出可能含代理凭据，分享前请脱敏。即使多个桌面共用 GSettings，客户端选用的解析器也可能不同。测试时应核实新连接的实际路径。

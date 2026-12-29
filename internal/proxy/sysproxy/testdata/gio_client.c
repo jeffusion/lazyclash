@@ -36,6 +36,10 @@ static void request(GSocketClient *client, const char *line)
 int main(int argc, char **argv)
 {
     GProxyResolver *resolver = g_proxy_resolver_get_default();
+    if (argc == 2 && !strcmp(argv[1], "--resolver")) {
+        puts(G_OBJECT_TYPE_NAME(resolver));
+        return 0;
+    }
     if (argc > 1) {
         for (int i = 1; i < argc; ++i) {
             g_auto(GStrv) proxies = g_proxy_resolver_lookup(resolver, argv[i], NULL, NULL);
