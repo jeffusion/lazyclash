@@ -711,6 +711,8 @@ func (m *Manager) removeInstallation() error {
 		return err
 	}
 	defer unlockState()
+	// A later prompt may have acknowledged a first source after _finalize.
+	m.gcLocked()
 	if err := m.preservePendingActivation(); err != nil {
 		return err
 	}

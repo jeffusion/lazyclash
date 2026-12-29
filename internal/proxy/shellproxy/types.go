@@ -83,7 +83,7 @@ type ownerRecord struct {
 	Owner     Identity  `json:"owner"`
 	Temporary bool      `json:"temporary,omitempty"`
 	Namespace string    `json:"namespace,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	PendingAt time.Time `json:"pending_at,omitzero"` // Original intent, stable across endpoint publications.
 }
 
 type pendingRecord struct {

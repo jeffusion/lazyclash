@@ -409,15 +409,22 @@ func (m *Manager) set(action requestAction, endpoint Endpoint) error {
 		if enabled {
 			request.Port = endpoint.Port
 		}
-		record.Namespace = endpoint.Namespace
-		record.UpdatedAt = time.Now().UTC()
-		if err = jsonFile(filepath.Join(m.sessionDir(record.SessionID), "owner.json"), record); err != nil {
+		dir := m.sessionDir(record.SessionID)
+		if record.Namespace != endpoint.Namespace {
+			record.Namespace = endpoint.Namespace
+			if err = jsonFile(filepath.Join(dir, "owner.json"), record); err != nil {
+				return err
+			}
+		}
+		if err = atomicFile(filepath.Join(dir, "endpoint"), endpointRecord(endpoint)); err != nil {
 			return err
 		}
-		if err = atomicFile(filepath.Join(m.sessionDir(record.SessionID), "endpoint"), endpointRecord(endpoint)); err != nil {
+		if err = atomicFile(filepath.Join(dir, "request"), requestBytes(request)); err != nil {
 			return err
 		}
-		return atomicFile(filepath.Join(m.sessionDir(record.SessionID), "request"), requestBytes(request))
+		// A new interactive request supersedes a failed first source in
+		// this shell. It does not acknowledge the parent shell's request.
+		return m.finishPending(record, false)
 	}
 	pending, err := m.readPending(owner)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -468,7 +475,7 @@ func (m *Manager) Attach(shell string, pid int, namespace string) (Attachment, e
 	if revision == 0 {
 		revision = 1
 	}
-	record := ownerRecord{SessionID: id, Owner: owner, Temporary: pending.Temporary, Namespace: endpoint.Namespace, UpdatedAt: time.Now().UTC()}
+	record := ownerRecord{SessionID: id, Owner: owner, Temporary: pending.Temporary, Namespace: endpoint.Namespace, PendingAt: pending.UpdatedAt}
 	dir := m.sessionDir(id)
 	if err = secureDir(dir); err != nil {
 		return Attachment{}, err
@@ -527,34 +534,41 @@ func (m *Manager) FinalizeAttach(id string) error {
 		return err
 	}
 	defer unlock()
-	ack, err := m.readAcknowledgment(id)
+	return m.finalizeAttach(record)
+}
+
+func (m *Manager) finalizeAttach(record ownerRecord) error {
+	ack, err := m.readAcknowledgment(record.SessionID)
 	if err != nil {
 		return err
 	}
-	request, err := m.readRequest(id)
+	request, err := m.readRequest(record.SessionID)
 	if err != nil {
 		return err
 	}
-	if ack.Error != 0 || ack.Revision != request.Revision || ack.Enabled != request.enabled() {
+	if ack.Error != 0 || ack.Revision != request.Revision || ack.Enabled != request.enabled() || ack.Detached {
 		return fmt.Errorf("shell has not acknowledged successful initialization")
 	}
-	pending, err := m.readPending(record.Owner)
+	return m.finishPending(record, ack.Enabled)
+}
+
+// An endpoint publication can advance a pending revision while the attached
+// hook keeps its request revision. Only a new user intent changes UpdatedAt.
+func (m *Manager) finishPending(record ownerRecord, activated bool) error {
+	if record.PendingAt.IsZero() {
+		return nil
+	}
+	p, err := m.readPending(record.Owner)
 	if os.IsNotExist(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if pending.Revision != ack.Revision || pending.Enabled != ack.Enabled {
+	if !p.UpdatedAt.Equal(record.PendingAt) {
 		return nil
 	}
-	return m.clearAcknowledged(pending)
-}
-
-// A first-use subshell shares its initial request with the original shell
-// until the hook succeeds. Never consume a later request from that shell.
-func (m *Manager) clearAcknowledged(p pendingRecord) error {
-	if p.Origin != nil {
+	if activated && p.Origin != nil {
 		original, err := m.readPending(*p.Origin)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -733,15 +747,12 @@ func (m *Manager) gcLocked() {
 		if owner.SessionID != entry.Name() || owner.Owner.PID <= 1 || owner.Owner.Start == "" || owner.Owner.BootID == "" || owner.Owner.TTY == 0 {
 			continue
 		}
-		if m.ownerState(owner.Owner) == ownerGone {
+		switch m.ownerState(owner.Owner) {
+		case ownerGone:
 			_ = removeSessionFiles(dir, false)
-			continue
-		}
-		ack, err := m.readAcknowledgment(owner.SessionID)
-		if err == nil && ack.Error == 0 {
-			pending, err := m.readPending(owner.Owner)
-			if err == nil && ack.Revision == pending.Revision && ack.Enabled == pending.Enabled {
-				_ = m.clearAcknowledged(pending)
+		case ownerLive:
+			if len(entries) != 0 && !owner.PendingAt.IsZero() {
+				_ = m.finalizeAttach(owner)
 			}
 		}
 	}

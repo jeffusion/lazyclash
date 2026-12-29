@@ -598,7 +598,8 @@ func TestUninstallWaitsForForeignPendingSourceThenRetries(t *testing.T) {
 	request, err := m.readRequest(attachment.SessionID)
 	testutil.NoError(t, err)
 	ackState(t, m, attachment.SessionID, request, false)
-	testutil.NoError(t, m.FinalizeAttach(attachment.SessionID))
+	// The hook can succeed on a later prompt after a transient credential
+	// error. That prompt writes its receipt without another _finalize call.
 	if err := m.removeInstallation(); err != nil {
 		t.Fatal("retry after foreign activation failed:", err)
 	}

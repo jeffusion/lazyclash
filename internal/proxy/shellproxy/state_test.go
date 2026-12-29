@@ -151,6 +151,57 @@ func TestPendingFirstSourceUsesLatestIntentAndRequiresApplicationACK(t *testing.
 	}
 }
 
+func TestChangingLoadedRequestSupersedesFailedFirstSource(t *testing.T) {
+	for _, action := range []requestAction{requestOff, requestRelease, requestOn} {
+		t.Run(string(action), func(t *testing.T) {
+			owner := testOwner(100)
+			m := stateManager(t, owner)
+			testutil.NoError(t, m.InstallCurrent())
+			ep := Endpoint{Host: "127.0.0.1", Port: 7890}
+			testutil.NoError(t, m.Set(true, ep))
+			a, err := m.Attach(owner.Shell, owner.PID, "")
+			testutil.NoError(t, err)
+			t.Setenv(SessionVariable, fmt.Sprintf("%d:%s", owner.PID, a.SessionID))
+			testutil.NoError(t, atomicFile(filepath.Join(a.SessionDir, "ack"), []byte("2 1 0 0 0 1 - 1\n")))
+			if action != requestOn {
+				ep.Port = 0
+			}
+			testutil.NoError(t, m.set(action, ep))
+			if _, err := m.readPending(owner); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("superseded activation can still be sourced or block uninstall: %v", err)
+			}
+			testutil.NoError(t, m.preservePendingActivation())
+		})
+	}
+}
+
+func TestFirstSourceAcknowledgmentFollowsPublishedEndpoint(t *testing.T) {
+	owner := testOwner(100)
+	m := stateManager(t, owner)
+	testutil.NoError(t, m.InstallCurrent())
+	ep := Endpoint{Host: "127.0.0.1", Port: 7890, Namespace: "first"}
+	testutil.NoError(t, m.Set(true, ep))
+	a, err := m.Attach(owner.Shell, owner.PID, "")
+	testutil.NoError(t, err)
+	ep.Port++
+	testutil.NoError(t, m.PublishEndpoint(t.Context(), ep))
+	req, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	req.Port = ep.Port // The hook uses the published port, retaining the request revision.
+	ackState(t, m, a.SessionID, req, false)
+	testutil.NoError(t, m.FinalizeAttach(a.SessionID))
+	if _, err := m.readPending(owner); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first activation still pending after successful synchronization: %v", err)
+	}
+	// A new explicit request can reuse revision one after the original was
+	// acknowledged. A previous attachment cannot acknowledge that request.
+	testutil.NoError(t, m.Set(true, ep))
+	m.gcLocked()
+	if _, err := m.readPending(owner); err != nil {
+		t.Fatalf("a previous session consumed the new activation: %v", err)
+	}
+}
+
 func TestUndoBeforePromptDistinguishesRevisionFromEnvironmentChange(t *testing.T) {
 	owner := testOwner(100)
 	m := stateManager(t, owner)
@@ -580,6 +631,9 @@ func TestCorruptStateDoesNotCreateDisableRequestOrConsumeIntent(t *testing.T) {
 	a, err := m.Attach("bash", owner.PID, "")
 	testutil.NoError(t, err)
 	loadedState(t, m, a.SessionID, 7890)
+	request, err := m.readRequest(a.SessionID)
+	testutil.NoError(t, err)
+	ackState(t, m, a.SessionID, request, false)
 	path := filepath.Join(a.SessionDir, "request")
 	broken := []byte("not a valid request\n")
 	if err = atomicFile(path, broken); err != nil {
@@ -711,7 +765,7 @@ func TestGCRetainsLiveSessionsAndExpiresDeadOrOldPending(t *testing.T) {
 	if err = readJSON(filepath.Join(a.SessionDir, "owner.json"), &record); err != nil {
 		t.Fatal(err)
 	}
-	record.UpdatedAt = time.Now().Add(-365 * 24 * time.Hour)
+	record.PendingAt = time.Now().Add(-365 * 24 * time.Hour)
 	if err = jsonFile(filepath.Join(a.SessionDir, "owner.json"), record); err != nil {
 		t.Fatal(err)
 	}
