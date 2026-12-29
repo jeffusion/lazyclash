@@ -8,7 +8,7 @@ import (
 )
 
 // Manual describes the observed terminal endpoint without retaining credentials.
-// A stopped or unverified endpoint has port zero and still permits restoration.
+// A stopped or unverified endpoint has port zero and still permits manual cleanup.
 type Manual struct {
 	Port          int
 	Shell, Bypass string
@@ -30,12 +30,9 @@ func (m Manual) Clipboard(id string) string {
 	shell, port := m.Shell, m.Port
 	switch id {
 	case "terminal.copyRestore":
-		return shellproxy.ManualCommand(shell, 0, true)
+		return shellproxy.ManualCloseCommand(shell)
 	case "terminal.copyApply":
-		if m.AuthRequired {
-			return shellproxy.ManualAuthenticatedCommand(shell, port, m.Bypass)
-		}
-		return shellproxy.ManualCommand(shell, port, false, m.Bypass)
+		return shellproxy.EnvironmentCommand(shell, port, m.AuthRequired, m.Bypass)
 	case "terminal.copyHTTP", "terminal.copySOCKS":
 		if !m.AuthRequired {
 			scheme := "http"

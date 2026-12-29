@@ -121,7 +121,10 @@ func TestManualAddressCopyFollowsLiveAuthenticationAndPort(t *testing.T) {
 func TestManualCommandViewPrintsSelectableShellInput(t *testing.T) {
 	for _, shell := range []string{"dash", "nu"} {
 		for _, restore := range []bool{false, true} {
-			command := shellproxy.ManualCommand(shell, 18881, restore)
+			command := shellproxy.EnvironmentCommand(shell, 18881, false, "")
+			if restore {
+				command = shellproxy.ManualCloseCommand(shell)
+			}
 			var output bytes.Buffer
 			view := terminal.CommandView{Command: command, Prompt: "Press Enter to return."}
 			view.SetStdout(&output)
@@ -188,7 +191,7 @@ func TestManualCommandViewAndCopyUsePrivatePromptForAuthenticatedPort(t *testing
 		m := ready(b)
 		t.Cleanup(m.stopRuntime)
 		got := m.manualProxy().Clipboard("terminal.copyApply")
-		if got == "" || got != shellproxy.ManualAuthenticatedCommand(shell, 18813) || got == shellproxy.ManualCommand(shell, 18813, false) {
+		if got == "" || got != shellproxy.EnvironmentCommand(shell, 18813, true, "") || got == shellproxy.EnvironmentCommand(shell, 18813, false, "") {
 			t.Fatalf("%s did not request credentials", shell)
 		}
 		b.snapshot.Service.Active = false

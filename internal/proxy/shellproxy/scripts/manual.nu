@@ -1,46 +1,41 @@
 do --env {
 @PROXY_SETUP@
+    let socks = ($http_url | str replace 'http://' 'socks5h://')
     let previous = ($env.__LAZYCLASH_MANUAL? | default {})
+    let names = ($env | columns)
     mut saved = if ($previous.pid? == $nu.pid) { $previous.vars } else { {} }
-    mut changes = {}
-    for kind in [http_proxy https_proxy all_proxy no_proxy] {
-        let names = ($env | columns)
-        let match_name = ('(?i)^' + $kind + '$')
-        let name = ($saved | columns | append $names | where {|n| $n =~ $match_name} | get -o 0 | default $kind)
-        let present = ($name in $names)
-        let current = ($env | get -o $name)
-        let entry = ($saved | get -o $name)
-        if ($entry != null) and ((not $present) or ($current != $entry.last)) { continue }
-        let original = if $entry == null { {present: $present, old: $current} } else { $entry }
-        let value = match $kind {
-            all_proxy => ($http_url | str replace 'http://' 'socks5h://')
-            no_proxy => {
-                let base = ($original.old | default '')
-                $env.LAZYCLASH_SHELL_BYPASS_BASE = $"manual:($nu.pid)|($base)"
-                let entries = ($base | split row ',' | append ('@BYPASS@' | split row ',') | each {|x| $x | str trim} | where {|x| $x != ''} | uniq)
-                if '*' in $entries { '*' } else { $entries | str join ',' }
-            }
-            _ => $http_url
+    mut changes = {http_proxy: $http_url, https_proxy: $http_url, all_proxy: $socks, HTTP_PROXY: $http_url, HTTPS_PROXY: $http_url, ALL_PROXY: $socks}
+    for name in [no_proxy NO_PROXY] {
+        if $name not-in ($saved | columns) {
+            let present = ($name in $names)
+            let old = if $present { $env | get $name } else { '' }
+            $saved = ($saved | upsert $name {present: $present, old: $old})
         }
-        $saved = ($saved | upsert $name ($original | upsert last $value))
-        $changes = ($changes | upsert $name $value)
+    }
+    let base = ([$saved.no_proxy.old $saved.NO_PROXY.old] | str join ',')
+    let entries = ([$base '@BYPASS@'] | str join ',' | split row -r '[,\r\n]' | each {|x| $x | str trim} | where {|x| $x != ''} | uniq)
+    let bypass = if '*' in $entries { '*' } else { $entries | str join ',' }
+    for name in [no_proxy NO_PROXY] {
+        let entry = ($saved | get $name)
+        if ($entry.last? != null) and (($name not-in $names) or (($env | get -o $name) != $entry.last)) { continue }
+        $saved = ($saved | upsert $name ($entry | upsert last $bypass))
+        $changes = ($changes | upsert $name $bypass)
     }
     load-env $changes
+    $env.LAZYCLASH_SHELL_BYPASS_BASE = $"manual:($nu.pid)|($base)"
     $env.__LAZYCLASH_MANUAL = {pid: $nu.pid, vars: $saved}
 }
-# RESTORE
+# CLOSE
 do --env {
+    hide-env --ignore-errors http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
     let snapshot = ($env.__LAZYCLASH_MANUAL? | default {})
     if ($snapshot.pid? == $nu.pid) {
-        for entry in ($snapshot.vars | transpose name state) {
-            let name = $entry.name
-            if ($name in ($env | columns)) and (($env | get -o $name) == $entry.state.last) {
-                if $entry.state.present { load-env { $name: $entry.state.old } } else { hide-env $name }
-            } else {
-                print $"Kept ($name)"
+        for name in [no_proxy NO_PROXY] {
+            let entry = ($snapshot.vars | get $name)
+            if ($name in ($env | columns)) and (($env | get -o $name) == $entry.last) {
+                if $entry.present { load-env { $name: $entry.old } } else { hide-env $name }
             }
         }
-        hide-env --ignore-errors LAZYCLASH_SHELL_BYPASS_BASE
-        hide-env __LAZYCLASH_MANUAL
-    } else { print 'No restore record in this shell.' }
+        hide-env --ignore-errors LAZYCLASH_SHELL_BYPASS_BASE __LAZYCLASH_MANUAL
+    }
 }

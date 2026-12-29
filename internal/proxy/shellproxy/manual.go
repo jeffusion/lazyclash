@@ -8,74 +8,106 @@ import (
 	"github.com/nelvko/lazyclash/internal/proxy"
 )
 
+//go:embed scripts/manual-posix.sh
+var posixManual string
+
 //go:embed scripts/manual-dash.sh
 var dashManual string
+
+//go:embed scripts/manual.fish
+var fishManual string
 
 //go:embed scripts/manual.nu
 var nuManual string
 
-//go:embed scripts/manual-auth-dash.sh
-var dashAuthenticatedSetup string
+//go:embed scripts/manual-auth-posix.sh
+var posixAuthenticatedSetup string
+
+//go:embed scripts/manual-auth.fish
+var fishAuthenticatedSetup string
 
 //go:embed scripts/manual-auth.nu
 var nuAuthenticatedSetup string
 
 func ManualShell(shell string) bool { return shell == "dash" || shell == "nu" }
 
-// ManualCommand returns a self-contained command for the target shell. Only a
-// validated port and bypass entries are substituted. Original values stay in that shell.
-func ManualCommand(shell string, port int, restore bool, bypass ...string) string {
-	if restore {
-		if !ManualShell(shell) {
-			return ""
-		}
-		_, undo := manualScripts(shell)
-		return strings.TrimSpace(undo)
-	}
-	return manualApply(shell, port, false, bypass)
+func SupportsEnvironmentCommand(shell string) bool {
+	return installerShell(shell) || ManualShell(shell)
 }
 
-// ManualAuthenticatedCommand prompts for userinfo inside the receiving shell.
-// The command embeds the port and bypass entries and prompts separately for credentials.
-func ManualAuthenticatedCommand(shell string, port int, bypass ...string) string {
-	return manualApply(shell, port, true, bypass)
-}
-
-func manualScripts(shell string) (string, string) {
-	script := dashManual
-	if shell == "nu" {
+// ManualCloseCommand clears addresses even without a snapshot or live core.
+// Only shells without prompt integration keep a manual bypass snapshot.
+func ManualCloseCommand(shell string) string {
+	var script string
+	switch shell {
+	case "dash":
+		script = dashManual
+	case "nu":
 		script = nuManual
-	}
-	apply, undo, _ := strings.Cut(script, "\n# RESTORE\n")
-	return apply, undo
-}
-
-func manualApply(shell string, port int, authenticated bool, bypass []string) string {
-	if !ManualShell(shell) || port < 1 || port > 65535 {
+	default:
 		return ""
 	}
-	custom, err := proxy.NormalizeBypass(proxy.TerminalBypass, strings.Join(bypass, ","))
+	_, close, _ := strings.Cut(script, "\n# CLOSE\n")
+	return strings.TrimSpace(close)
+}
+
+// EnvironmentCommand is evaluated in the receiving shell. Never substitute
+// the sender's environment or account into the clipboard text.
+func EnvironmentCommand(shell string, port int, authenticated bool, bypass string) string {
+	if !SupportsEnvironmentCommand(shell) || port < 1 || port > 65535 {
+		return ""
+	}
+	custom, err := proxy.NormalizeBypass(proxy.TerminalBypass, bypass)
 	if err != nil {
 		return ""
 	}
-	apply, _ := manualScripts(shell)
-	list := proxy.MergeBypass(proxy.Bypass, custom)
-	apply = strings.ReplaceAll(apply, "@BYPASS@", list)
+	apply := posixManual
 	setup := "    __lc_http=http://127.0.0.1:@PORT@"
-	if shell == "nu" {
+	auth := posixAuthenticatedSetup
+	original := `    remaining="${no_proxy-},${NO_PROXY-}"`
+	export := `    export no_proxy="$bypass" NO_PROXY="$bypass"`
+	var attributes string
+	switch shell {
+	case "bash":
+		attributes = `    local name decl
+    for name in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
+        decl=$(declare -p "$name" 2>/dev/null) || continue
+        case $decl in 'declare -- '*|'declare -x '*) ;; *) printf 'Cannot update %s\n' "$name" >&2; return 1 ;; esac
+    done`
+	case "zsh":
+		attributes = `    emulate -L zsh
+    local name
+    for name in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY; do
+        case ${parameters[$name]-scalar} in scalar|scalar-export) ;; *) printf 'Cannot update %s\n' "$name" >&2; return 1 ;; esac
+    done`
+	case "dash":
+		save, _, _ := strings.Cut(dashManual, "\n# CLOSE\n")
+		original, export, _ = strings.Cut(save, "\n# EXPORT\n")
+	case "fish":
+		apply, auth = fishManual, fishAuthenticatedSetup
+		setup = "    set -l http_url 'http://127.0.0.1:@PORT@'"
+	case "nu":
+		apply, _, _ = strings.Cut(nuManual, "\n# CLOSE\n")
+		auth = nuAuthenticatedSetup
 		setup = "    let http_url = 'http://127.0.0.1:@PORT@'"
 	}
 	if authenticated {
-		// RFC 3986 userinfo, requiring a username and password. An unescaped
-		// colon can occur within a password. Percent encodings must be complete.
+		// RFC 3986 userinfo, with complete percent encodings and a password.
 		const userChar = "([A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})"
 		const passChar = "([A-Za-z0-9._~!$&'()*+,;=:-]|%[0-9A-Fa-f]{2})"
 		const pattern = "^http://" + userChar + "+:" + passChar + "+@127[.]0[.]0[.]1:@PORT@$"
-		setup = strings.ReplaceAll(dashAuthenticatedSetup, "@AUTH_PATTERN@", integrationQuote(pattern, "dash"))
+		quoted := integrationQuote(pattern, shell)
 		if shell == "nu" {
-			setup = strings.ReplaceAll(nuAuthenticatedSetup, "@AUTH_PATTERN@", "r#'"+pattern+"'#")
+			quoted = "r#'" + pattern + "'#"
 		}
+		setup = strings.ReplaceAll(auth, "@AUTH_PATTERN@", quoted)
 	}
-	apply = strings.ReplaceAll(apply, "@PROXY_SETUP@", strings.TrimRight(setup, "\n"))
+	apply = strings.NewReplacer(
+		"@PROXY_SETUP@", strings.TrimRight(setup, "\n"),
+		"@BYPASS@", proxy.MergeBypass(proxy.Bypass, custom),
+		"@BYPASS_ORIGINAL@", original,
+		"@BYPASS_EXPORT@", export,
+		"@ATTRIBUTES@", attributes,
+	).Replace(apply)
 	return strings.TrimSpace(strings.ReplaceAll(apply, "@PORT@", strconv.Itoa(port)))
 }
