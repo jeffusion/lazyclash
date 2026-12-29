@@ -200,7 +200,8 @@ def clipboard_command(shell, output):
     assert encoded, "missing environment command"
     command = base64.b64decode(encoded[1], validate=True).decode()
     assert "NO_PROXY" not in command.upper(), "manual copies must leave bypass rules alone"
-    if b"\x1b[?2004h" in shell.transcript:
+    # A temporary Bash enables bracketed paste, then disables it on return to Dash.
+    if shell.transcript.rfind(b"\x1b[?2004h") > shell.transcript.rfind(b"\x1b[?2004l"):
         command = "\x1b[200~" + command + "\x1b[201~"
     return command
 
