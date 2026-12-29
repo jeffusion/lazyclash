@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -94,11 +94,7 @@ func (paths kconfigPaths) read() (plasmaFile, error) {
 	if hasACL(dir, "default") {
 		return f, errACL
 	}
-	f.settings = snapshot{}
-	for _, key := range plasmaKeys {
-		f.settings[key] = field{"", false}
-	}
-	f.settings["ProxyType"], f.settings["ReversedException"] = field{"0", false}, field{"false", false}
+	f.settings = plasmaDefaults()
 	for i, path := range paths {
 		local := i == len(paths)-1
 		l, err := readLayer(path, local)
@@ -115,7 +111,6 @@ func (paths kconfigPaths) read() (plasmaFile, error) {
 		f.layers = append(f.layers, l)
 		if local {
 			f.local = d
-			f.settings[plasmaLayout] = field{d.layout(l.data), false}
 		}
 	}
 	return f, nil
@@ -150,9 +145,9 @@ func (paths kconfigPaths) access(ctx context.Context, c *change) (snapshot, erro
 		return nil, err
 	}
 	if c == nil {
-		return f.settings, f.unchanged()
+		return f.settings, nil
 	}
-	if !reflect.DeepEqual(f.settings, c.Before) {
+	if !maps.Equal(f.settings, c.Before) {
 		return f.settings, errChanged
 	}
 	return nil, f.publish(ctx, c.After)
@@ -169,39 +164,33 @@ func (f plasmaFile) publish(ctx context.Context, after snapshot) error {
 	if l.info != nil {
 		mode = l.info.Mode().Perm()
 	}
-	// Preserve files created, chmod'ed or reformatted by someone else.
-	empty := kconfig{group: -1}
-	remove := after[plasmaLayout].Value == "absent" && len(data) == 0 && mode == 0600 && bytes.Equal(l.data, empty.render(f.settings))
-	var tmp string
-	if !remove {
-		file, err := os.CreateTemp(dir, ".kioslaverc-*")
-		if err != nil {
-			return errKConfig
-		}
-		tmp = file.Name()
-		defer os.Remove(tmp)
-		// Preserve the original readers. A replacement normally inherits
-		// the process or directory group, which can be different.
-		if l.info != nil && mode&0070 != 0 {
-			err = file.Chown(-1, int(l.info.Sys().(*syscall.Stat_t).Gid))
-		}
-		if err == nil {
-			_, err = file.Write(data)
-		}
-		if err == nil {
-			err = file.Chmod(mode)
-		}
-		// libproxy 0.4 compares whole-second mtimes. Distinguish rapid
-		// replacements without sleeping while holding both locks.
-		if now := time.Now(); err == nil && l.info != nil && l.info.ModTime().Unix() == now.Unix() {
-			err = os.Chtimes(tmp, now, now.Add(-time.Second))
-		}
-		if err == nil {
-			err = file.Sync()
-		}
-		if errors.Join(err, file.Close()) != nil {
-			return errKConfig
-		}
+	file, err := os.CreateTemp(dir, ".kioslaverc-*")
+	if err != nil {
+		return errKConfig
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	// Preserve the original readers. A replacement normally inherits
+	// the process or directory group, which can be different.
+	if l.info != nil && mode&0070 != 0 {
+		err = file.Chown(-1, int(l.info.Sys().(*syscall.Stat_t).Gid))
+	}
+	if err == nil {
+		_, err = file.Write(data)
+	}
+	if err == nil {
+		err = file.Chmod(mode)
+	}
+	// libproxy 0.4 compares whole-second mtimes. Distinguish rapid
+	// replacements without sleeping while holding both locks.
+	if now := time.Now(); err == nil && l.info != nil && l.info.ModTime().Unix() == now.Unix() {
+		err = os.Chtimes(tmp, now, now.Add(-time.Second))
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if errors.Join(err, file.Close()) != nil {
+		return errKConfig
 	}
 	if err := f.unchanged(); err != nil {
 		return err
@@ -209,11 +198,7 @@ func (f plasmaFile) publish(ctx context.Context, after snapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var err error
-	switch {
-	case remove:
-		err = os.Remove(l.path)
-	case l.info == nil:
+	if l.info == nil {
 		err = renameNewConfig(tmp, l.path)
 		if err == unix.ENOSYS || err == unix.EINVAL || err == unix.ENOTSUP {
 			// Older filesystems have no RENAME_NOREPLACE. Keep exclusive
@@ -223,13 +208,13 @@ func (f plasmaFile) publish(ctx context.Context, after snapshot) error {
 				return errKCommit
 			}
 		}
-	default:
+	} else {
 		err = os.Rename(tmp, l.path)
 	}
 	if err != nil {
 		return errKConfig
 	}
-	// Once published, a failed directory sync must keep the staged journal.
+	// The rename already committed even if directory sync fails.
 	if err := store.SyncDir(dir); err != nil {
 		return errKCommit
 	}

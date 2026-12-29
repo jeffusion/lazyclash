@@ -86,6 +86,7 @@ func (db *gvdb) table(ptr []byte) (*gvdb, error) {
 // Parent identifiers reference other items in this table. Consume at least
 // one byte on each non-root step, including on corrupt or cyclic input.
 func (db *gvdb) matches(item []byte, name string) (bool, error) {
+	buf := make([]byte, len(name))
 	for {
 		size := int(binary.LittleEndian.Uint16(item[12:]))
 		if size > 0 && u32(item[8:]) < 24 {
@@ -94,7 +95,7 @@ func (db *gvdb) matches(item []byte, name string) (bool, error) {
 		if size > len(name) {
 			return false, nil
 		}
-		key := make([]byte, size)
+		key := buf[:size]
 		if _, err := db.file.ReadAt(key, int64(u32(item[8:]))); err != nil {
 			return false, errDatabase
 		}

@@ -1,8 +1,6 @@
 package app
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bufio"
 	"context"
 	"encoding/json"
@@ -18,9 +16,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
-// A native GIO, Qt or KIO client lives across all settings changes.
+// Keep each native GIO, Qt or KIO process alive across every change.
 func TestLiveDesktopProxyTraffic(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getenv("LAZYCLASH_TEST_DESKTOP_TRAFFIC") != "1" {
 		t.Skip("requires a disposable local Linux desktop login")
@@ -29,10 +29,29 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("requires LAZYCLASH_TEST_MIHOMO pointing to an absolute executable path")
 	}
+	var probes []func(*App, int)
+	for _, helper := range filepath.SplitList(os.Getenv("LAZYCLASH_TEST_DESKTOP_CLIENT")) {
+		probes = append(probes, desktopProbe(t, helper))
+	}
+	if len(probes) == 0 {
+		t.Fatal("set LAZYCLASH_TEST_DESKTOP_CLIENT to one or more native client paths")
+	}
+	runLiveDesktopSystemProxy(t, binary, func(a *App, port int) {
+		for _, probe := range probes {
+			probe(a, port)
+		}
+	})
+}
+
+func desktopProbe(t *testing.T, helper string) func(*App, int) {
+	t.Helper()
+	if !filepath.IsAbs(helper) {
+		t.Fatal("desktop client must be an absolute executable path")
+	}
 	// The client must outlive installation and service restarts on an
 	// emulated desktop. Each traffic probe has its own deadline below.
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	t.Cleanup(cancel)
 	ip := desktopTrafficAddress(t)
 	route, err := exec.CommandContext(ctx, "ip", "-4", "route", "get", ip).Output()
 	if err != nil || !strings.Contains(string(route), " dev lo ") {
@@ -66,16 +85,7 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 		}
 	})}
 	go server.Serve(origin)
-	defer server.Close()
-	helper := os.Getenv("LAZYCLASH_TEST_DESKTOP_CLIENT")
-	if !filepath.IsAbs(helper) {
-		t.Fatal("set LAZYCLASH_TEST_DESKTOP_CLIENT to the absolute path of a native test client")
-	}
-	if os.Getenv("LAZYCLASH_TEST_INITIALIZE_PLASMA") == "1" {
-		// Only on a disposable account. This changes the user's off mode
-		// permanently, before the client instantiates libproxy.
-		testutil.NoError(t, (&App{}).InitializePlasmaProxy(ctx))
-	}
+	t.Cleanup(func() { server.Close() })
 	client := exec.CommandContext(ctx, helper)
 	input, err := client.StdinPipe()
 	testutil.NoError(t, err)
@@ -86,7 +96,7 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	out, err := client.StdoutPipe()
 	testutil.NoError(t, err)
 	testutil.NoError(t, client.Start())
-	defer func() { cancel(); client.Wait() }()
+	t.Cleanup(func() { cancel(); client.Wait() })
 	replies := make(chan string, 1)
 	go func() {
 		defer close(replies)
@@ -117,7 +127,7 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	}
 	t.Logf("desktop client %s PID %d, guest origin %s", filepath.Base(client.Path), client.Process.Pid, origin.Addr())
 	first := true
-	runLiveDesktopSystemProxy(t, binary, func(a *App, port int) {
+	return func(a *App, port int) {
 		t.Helper()
 		start := time.Now()
 		limit := start.Add(6 * time.Second)
@@ -164,7 +174,7 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 				t.Fatal("client did not receive the fresh origin response")
 			}
 			if observed == strconv.Itoa(port) {
-				t.Logf("guest origin %s, /connections observed mixed inbound %s (0 = direct), retries=%d, elapsed=%v", origin.Addr(), observed, attempt, time.Since(start).Round(time.Millisecond))
+				t.Logf("%s PID %d, guest origin %s, /connections observed mixed inbound %s (0 = direct), retries=%d, elapsed=%v", filepath.Base(helper), client.Process.Pid, origin.Addr(), observed, attempt, time.Since(start).Round(time.Millisecond))
 				return
 			}
 			if attempt == 0 {
@@ -175,7 +185,7 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-	})
+	}
 }
 
 func desktopTrafficAddress(t *testing.T) string {

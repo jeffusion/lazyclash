@@ -1,8 +1,6 @@
 package sysproxy
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bufio"
 	"context"
 	_ "embed"
@@ -16,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 //go:embed testdata/chromium_client.py
@@ -25,7 +25,7 @@ var chromiumClient string
 // and one QNetworkAccessManager live across every settings change.
 func TestPlasmaClientIntegration(t *testing.T) {
 	desktop := os.Getenv("LAZYCLASH_TEST_DESKTOP_PROXY")
-	if runtime.GOOS != "linux" || desktop != "plasma5" && desktop != "plasma6" {
+	if runtime.GOOS != "linux" || desktop != "plasma" {
 		t.Skip("requires a disposable local Plasma login")
 	}
 	verifyDesktopHTTP(t, "kde", desktop)
@@ -44,12 +44,12 @@ func verifyDesktopHTTP(t *testing.T, family, clientType string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	m, err := current(ctx)
-	if err != nil || CurrentDesktop(ctx) != family {
+	if err != nil || m.desktop != desktopNames[family] {
 		t.Fatalf("requires a manageable %s login: %v", family, err)
 	}
 	m.dir = t.TempDir()
 	original, err := m.access(ctx, nil)
-	if err != nil || !m.canTakeOver(original) {
+	if err != nil || original.mode() != "none" || !original.disabled().safeBaseline() {
 		t.Fatalf("requires writable, inactive disposable proxy settings: %v", err)
 	}
 	// Use a local non-loopback origin. Real application traffic, including the
@@ -87,11 +87,12 @@ func verifyDesktopHTTP(t *testing.T, family, clientType string) {
 	first, second := marker("127.0.0.1", "first"), marker("127.0.0.1", "second")
 	set := func(port int, automatic bool) {
 		t.Helper()
-		testutil.NoError(t, m.update(ctx, "qt-integration", port, []string{"localhost", "127.0.0.1", "::1"}, automatic))
+		_, runErr := m.run(ctx, "qt-integration", &endpoint{Port: port}, automatic)
+		testutil.NoError(t, runErr)
 	}
 	defer func() {
-		if err := m.update(t.Context(), "qt-integration", 0, nil, false); err != nil {
-			t.Errorf("releasing disposable settings: %v", err)
+		if _, err := m.run(t.Context(), "qt-integration", &endpoint{}, false); err != nil {
+			t.Errorf("turning off disposable proxy: %v", err)
 		}
 	}()
 	// A libproxy client started before kioslaverc first exists may have no

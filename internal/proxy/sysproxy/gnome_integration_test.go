@@ -1,8 +1,6 @@
 package sysproxy
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"context"
 	"errors"
 	"fmt"
@@ -11,17 +9,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 // A private dbus-run-session has no graphical login. Exercise the real
 // desktop storage and writer behind the session guard in this one fixture.
-func testGSettings(t *testing.T) desktopSettings {
+func testGSettings(t *testing.T) manager {
 	t.Helper()
 	config, err := os.UserConfigDir()
 	testutil.NoError(t, err)
@@ -30,7 +29,7 @@ func testGSettings(t *testing.T) desktopSettings {
 	if s.bus == "" {
 		t.Fatal("requires the test user's session bus")
 	}
-	return gsettingsBackend(s)
+	return manager{dir: t.TempDir(), database: "gnome", desktop: "GNOME", access: s.dconf}
 }
 
 // Run with LAZYCLASH_TEST_DESKTOP_PROXY=session in a disposable login using
@@ -43,23 +42,22 @@ func TestGnomeSessionIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	var m manager
-	if mode == "session" {
-		var err error
-		m, err = current(ctx)
-		if err != nil {
-			t.Fatalf("GNOME local session: %v", err)
-		}
-	}
-	m.dir = t.TempDir()
-	if mode == "isolated" && os.Getenv("LAZYCLASH_PRIVATE_DCONF") == "" {
-		runPrivateDconf(t, ctx, ".config")
-		return
-	}
 	if mode == "isolated" {
-		m.desktopSettings = testGSettings(t)
+		if os.Getenv("LAZYCLASH_PRIVATE_DCONF") == "" {
+			runPrivateDconf(t, ctx, ".config")
+			return
+		}
+		m = testGSettings(t)
 		if _, err := exec.LookPath("dconf"); err == nil {
 			checkDormantDeepinAuthentication(t, ctx, m)
 		}
+	} else {
+		var err error
+		m, err = current(ctx)
+		if err != nil || m.database != "gnome" || m.desktop == "Deepin" {
+			t.Fatalf("requires a GNOME-schema desktop: %v", err)
+		}
+		m.dir = t.TempDir()
 	}
 	baseline := prepareGSettingsTest(t, ctx, m)
 	client := newDesktopClient(t, ctx)
@@ -109,7 +107,8 @@ func TestGnomeSessionIntegration(t *testing.T) {
 	}
 	set := func(port int, automatic bool) {
 		t.Helper()
-		testutil.NoError(t, m.update(ctx, "integration-test", port, []string{"localhost", "127.0.0.1", "::1"}, automatic))
+		_, runErr := m.run(ctx, "integration-test", &endpoint{Port: port}, automatic)
+		testutil.NoError(t, runErr)
 	}
 	checkGIO := func(port int) {
 		t.Helper()
@@ -123,9 +122,8 @@ func TestGnomeSessionIntegration(t *testing.T) {
 	}
 	set(client.first, false)
 	checkGIO(client.first)
-	testutil.NoError(t, m.update(ctx, "integration-test", client.first, []string{"localhost", "127.0.0.1", "::1", "bypass-edit.test"}, true))
-	state, err := m.inspect(ctx, "integration-test")
-	if err != nil || !state.Applied || !slices.Contains(strings.Split(state.LiveBypass, ","), "bypass-edit.test") {
+	state, err := m.run(ctx, "integration-test", &endpoint{client.first, "bypass-edit.test"}, true)
+	if err != nil || !state.Managed || !slices.Contains(strings.Split(state.LiveBypass, ","), "bypass-edit.test") {
 		t.Fatalf("custom bypass missing from desktop readback: %+v, %v", state, err)
 	}
 	checkCustom := func(wantDirect bool) {
@@ -147,7 +145,7 @@ func TestGnomeSessionIntegration(t *testing.T) {
 	client.check(0)
 	checkResolution(0)
 	live, err := m.access(ctx, nil)
-	if err != nil || !reflect.DeepEqual(baseline, live) {
+	if err != nil || !maps.Equal(baseline.disabled(), live) {
 		t.Fatal("disable did not restore inherited and user-set values")
 	}
 	checkExternalGSettingsEdit(t, ctx, m, client.first, client.second)
@@ -157,21 +155,22 @@ func checkExternalGSettingsEdit(t *testing.T, ctx context.Context, m manager, fi
 	t.Helper()
 	set := func(port int, automatic bool) {
 		t.Helper()
-		testutil.NoError(t, m.update(ctx, "external-edit-test", port, []string{"localhost", "127.0.0.1", "::1"}, automatic))
+		_, runErr := m.run(ctx, "external-edit-test", &endpoint{Port: port}, automatic)
+		testutil.NoError(t, runErr)
 	}
 	set(first, false)
 	live, err := m.access(ctx, nil)
 	testutil.NoError(t, err)
 	external := maps.Clone(live)
-	external["http.host"] = field{"externally-managed.invalid", true}
+	external["http/host"] = field{"externally-managed.invalid", true}
 	testutil.NoError(t, m.replace(ctx, live, external))
 	set(second, true)
 	set(0, false)
 	live, err = m.access(ctx, nil)
-	if err != nil || !reflect.DeepEqual(external, live) {
+	if err != nil || !maps.Equal(external.disabled(), live) {
 		t.Fatal("lazyClash replaced an external edit")
 	}
-	t.Log("external edit survived port reconciliation and release")
+	t.Log("external settings survived automatic synchronization and explicit off")
 }
 
 // Probe a negative case in a dedicated Xfce or LXQt login. Even with the
@@ -187,21 +186,22 @@ func TestUnsupportedDesktopGSettingsIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	if s, err := Inspect(ctx, "test"); err != nil || s.Available {
-		t.Fatalf("unexpected system proxy capability: %v, %v", s.Available, err)
+	if s, err := Inspect(ctx, "test"); err != nil || s.Mode != "" {
+		t.Fatalf("unexpected system proxy capability: %v, %v", s.Mode != "", err)
 	}
-	m := manager{dir: t.TempDir(), desktopSettings: testGSettings(t)}
+	m := testGSettings(t)
 	prepareGSettingsTest(t, ctx, m)
 	client := newDesktopClient(t, ctx)
 	client.check(0)
-	testutil.NoError(t, m.update(ctx, "test", client.first, []string{"localhost", "127.0.0.1", "::1"}, false))
+	_, runErr := m.run(ctx, "test", &endpoint{Port: client.first}, false)
+	testutil.NoError(t, runErr)
 	client.check(0)
 }
 
 func prepareGSettingsTest(t *testing.T, ctx context.Context, m manager) snapshot {
 	t.Helper()
 	original, err := m.access(ctx, nil)
-	if err != nil || !m.canTakeOver(original) {
+	if err != nil || original.mode() != "none" || !original.disabled().safeBaseline() {
 		t.Fatalf("requires writable GNOME/dconf and an inactive disposable proxy configuration: %v", err)
 	}
 	// The explicit integration test owns this disposable configuration,
@@ -222,7 +222,7 @@ func prepareGSettingsTest(t *testing.T, ctx context.Context, m manager) snapshot
 	// loopback addresses let the persistent client test real TCP routes
 	// without resolving or reaching anything outside the machine.
 	baseline := maps.Clone(original)
-	baseline["ignore-hosts"] = field{[]any{"127.0.0.3", "lc-desktop-bypass.test"}, true}
+	baseline["ignore-hosts"] = field{"127.0.0.3\x00lc-desktop-bypass.test\x00", true}
 	testutil.NoError(t, m.replace(ctx, original, baseline))
 	return baseline
 }
@@ -244,11 +244,12 @@ func TestDesktopFirefoxIntegration(t *testing.T) {
 	client := startDesktopClient(t, ctx, firefoxClientProgram)
 	client.check(0)
 	for _, port := range []int{client.first, client.second, 0} {
-		testutil.NoError(t, m.update(ctx, "firefox-integration", port, []string{"localhost", "127.0.0.1", "::1"}, port == client.second))
+		_, runErr := m.run(ctx, "firefox-integration", &endpoint{Port: port}, port == client.second)
+		testutil.NoError(t, runErr)
 		client.check(port)
 	}
 	live, err := m.access(ctx, nil)
-	if err != nil || !reflect.DeepEqual(live, baseline) {
+	if err != nil || !maps.Equal(live, baseline.disabled()) {
 		t.Fatal("Firefox integration did not restore the original field values and inherited settings")
 	}
 	checkExternalGSettingsEdit(t, ctx, m, client.first, client.second)
@@ -287,31 +288,33 @@ func TestDconfWriterUsesTheObservedDatabase(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 		testutil.NoError(t, os.Mkdir(os.Getenv("XDG_CONFIG_HOME"), 0700))
-		m := manager{dir: t.TempDir(), desktopSettings: testGSettings(t)}
-		if err := m.update(ctx, "isolated", 18882, nil, false); !errors.Is(err, errProfile) {
+		m := testGSettings(t)
+		if _, err := m.run(ctx, "isolated", &endpoint{Port: 18882}, false); !errors.Is(err, errProfile) {
 			t.Errorf("mismatched writer result: %v", err)
 		}
 		if _, err := os.Lstat(m.path()); !errors.Is(err, os.ErrNotExist) {
-			t.Error("rejected acquisition left an ownership record")
+			t.Error("rejected automatic writes left an ownership record")
 		}
 		if _, err := os.Lstat(filepath.Join(home, ".config/dconf/user")); !errors.Is(err, os.ErrNotExist) {
 			t.Error("mismatched operation created the reader database")
 		}
 	})
 	live, err := writer.access(ctx, nil)
-	if err != nil || !reflect.DeepEqual(live, original) {
+	if err != nil || !maps.Equal(live, original) {
 		t.Fatalf("a different dconf database was modified: %v", err)
 	}
 	// Non-default XDG_CONFIG_HOME is safe when both ends agree.
-	m := manager{dir: t.TempDir(), desktopSettings: writer}
-	testutil.NoError(t, m.update(ctx, "isolated", 18882, nil, false))
-	after := m.target(original, endpoint{Port: 18882})
-	if got, err := writer.access(ctx, &change{original, after}); !errors.Is(err, errChanged) || !reflect.DeepEqual(got, after) {
+	m := writer
+	_, runErr := m.run(ctx, "isolated", &endpoint{Port: 18882}, false)
+	testutil.NoError(t, runErr)
+	after := original.target(endpoint{Port: 18882})
+	if got, err := writer.access(ctx, &change{original, after}); !errors.Is(err, errChanged) || !maps.Equal(got, after) {
 		t.Fatalf("missing conflicting dconf snapshot: %v", err)
 	}
-	testutil.NoError(t, m.update(ctx, "isolated", 0, nil, false))
+	_, runErr = m.run(ctx, "isolated", &endpoint{}, false)
+	testutil.NoError(t, runErr)
 	live, err = writer.access(ctx, nil)
-	if err != nil || !reflect.DeepEqual(live, original) {
+	if err != nil || !maps.Equal(live, original.disabled()) {
 		t.Fatalf("custom configuration directory did not round trip: %v", err)
 	}
 	t.Run("ACLs", func(t *testing.T) {

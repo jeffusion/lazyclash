@@ -3,61 +3,56 @@ package sysproxy
 import (
 	"bytes"
 	"encoding/binary"
-	"maps"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 // GVariant is not the D-Bus wire format. The proxy schema uses only these
 // four types. Reject other types instead of guessing how to round-trip them.
-func decodeValue(data []byte, kind string) (any, error) {
+func decodeValue(data []byte, kind string) (string, error) {
 	switch kind {
 	case "b":
 		if len(data) == 1 && data[0] <= 1 {
-			return data[0] == 1, nil
+			return strconv.FormatBool(data[0] == 1), nil
 		}
 	case "i":
 		if len(data) == 4 && u32(data) <= 65535 {
-			return float64(u32(data)), nil
+			return strconv.Itoa(int(u32(data))), nil
 		}
 	case "s":
-		if len(data) > 0 && data[len(data)-1] == 0 && utf8.Valid(data) && bytes.IndexByte(data, 0) == len(data)-1 {
+		if len(data) > 0 && bytes.IndexByte(data, 0) == len(data)-1 && utf8.Valid(data) {
 			return string(data[:len(data)-1]), nil
 		}
 	case "as":
-		hosts := []any{}
+		// Keep the native NUL-terminated strings without the offset table.
+		// Empty entries and embedded commas must survive an on/off cycle.
 		if len(data) == 0 {
-			return hosts, nil
+			return "", nil
 		}
 		width := offsetWidth(len(data))
 		end := offset(data[len(data)-width:])
-		if end <= 0 || end > len(data)-width || (len(data)-end)%width != 0 {
-			return nil, errDatabase
+		if end <= 0 || end > len(data)-width || (len(data)-end)%width != 0 || !utf8.Valid(data[:end]) {
+			return "", errDatabase
 		}
 		pos := 0
 		for i := end; i < len(data); i += width {
 			next := offset(data[i : i+width])
-			if next <= pos || next > end {
-				return nil, errDatabase
+			if next <= pos || next > end || bytes.IndexByte(data[pos:next], 0) != next-pos-1 {
+				return "", errDatabase
 			}
-			host, err := decodeValue(data[pos:next], "s")
-			if err != nil {
-				return nil, err
-			}
-			hosts = append(hosts, host)
 			pos = next
 		}
-		return hosts, nil
+		return string(data[:end]), nil
 	}
-	return nil, errDatabase
+	return "", errDatabase
 }
 
-func decodeVariant(raw []byte, kind string) (any, error) {
+func decodeVariant(raw []byte, kind string) (string, error) {
 	data, ok := bytes.CutSuffix(raw, []byte("\x00"+kind))
 	if !ok {
-		return nil, errDatabase
+		return "", errDatabase
 	}
 	return decodeValue(data, kind)
 }
@@ -65,31 +60,31 @@ func decodeVariant(raw []byte, kind string) (any, error) {
 // The first field of a compiled GSettings key is its default. Support the
 // standard enum and port range metadata, but never ignore additional
 // overrides, localisation or other unrecognised schema extensions.
-func schemaDefault(raw []byte, kind string) (any, error) {
+func schemaDefault(raw []byte, kind string) (string, error) {
 	sep := bytes.LastIndexByte(raw, 0)
 	if sep < 0 {
-		return nil, errSchema
+		return "", errSchema
 	}
 	data := raw[:sep]
 	switch string(raw[sep+1:]) {
 	case "(" + kind + ")":
 	case "(s(yau))":
 		if kind != "s" || len(data) < 2 {
-			return nil, errSchema
+			return "", errSchema
 		}
 		n := offset(data[len(data)-offsetWidth(len(data)):])
 		if n <= 0 || n >= len(data) || (n+3)&^3 >= len(data) || data[(n+3)&^3] != 'e' ||
 			!bytes.Contains(data[n:], []byte("\xffnone\x00")) || !bytes.Contains(data[n:], []byte("\xffmanual\x00")) {
-			return nil, errSchema
+			return "", errSchema
 		}
 		data = data[:n]
 	case "(i(y(ii)))":
 		if kind != "i" || len(data) != 16 || data[4] != 'r' || u32(data[8:]) != 0 || u32(data[12:]) != 65535 {
-			return nil, errSchema
+			return "", errSchema
 		}
 		data = data[:4]
 	default:
-		return nil, errSchema
+		return "", errSchema
 	}
 	return decodeValue(data, kind)
 }
@@ -118,54 +113,53 @@ func offset(b []byte) int {
 	}
 }
 
-func frame(buf []byte, offsets []int) []byte {
+func frameWidth(size, count int) int {
 	width := 1
-	for width < offsetWidth(len(buf)+width*len(offsets)) {
+	for width < offsetWidth(size+width*count) {
 		width *= 2
 	}
-	for _, end := range offsets {
-		var raw [4]byte
-		binary.LittleEndian.PutUint32(raw[:], uint32(end))
-		buf = append(buf, raw[:width]...)
-	}
-	return buf
+	return width
 }
 
-func encodeValue(value any, kind string) ([]byte, error) {
-	switch v := value.(type) {
-	case string:
-		if kind != "s" || !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+func appendOffset(buf []byte, n, width int) []byte {
+	var raw [4]byte
+	binary.LittleEndian.PutUint32(raw[:], uint32(n))
+	return append(buf, raw[:width]...)
+}
+
+// Append directly to the changeset. Strings in ignore-hosts already carry
+// their terminators, so emit the offset table without an intermediate list.
+func appendValue(buf []byte, value, kind string) ([]byte, error) {
+	switch kind {
+	case "s":
+		if len(value)+3 <= maxGVDBBlock && !strings.ContainsRune(value, 0) && utf8.ValidString(value) {
+			return append(append(buf, value...), 0), nil
+		}
+	case "b":
+		switch value {
+		case "true":
+			return append(buf, 1), nil
+		case "false":
+			return append(buf, 0), nil
+		}
+	case "i":
+		if port, err := strconv.ParseUint(value, 10, 16); err == nil {
+			return binary.LittleEndian.AppendUint32(buf, uint32(port)), nil
+		}
+	case "as":
+		count := strings.Count(value, "\x00")
+		width := frameWidth(len(value), count)
+		size := len(value) + width*count
+		if size+3 > maxGVDBBlock || value != "" && value[len(value)-1] != 0 || !utf8.ValidString(value) {
 			return nil, errDatabase
 		}
-		return append([]byte(v), 0), nil
-	case bool:
-		if kind != "b" {
-			return nil, errDatabase
-		}
-		if v {
-			return []byte{1}, nil
-		}
-		return []byte{0}, nil
-	case float64:
-		if kind == "i" && v >= 0 && v <= 65535 && float64(int(v)) == v {
-			return binary.LittleEndian.AppendUint32(nil, uint32(v)), nil
-		}
-	case []any:
-		if kind != "as" {
-			return nil, errDatabase
-		}
-		var data []byte
-		var ends []int
-		for _, item := range v {
-			host, ok := item.(string)
-			if !ok || !utf8.ValidString(host) || strings.ContainsRune(host, 0) {
-				return nil, errDatabase
+		buf = append(slices.Grow(buf, size+4), value...)
+		for i := 0; i < len(value); i++ {
+			if value[i] == 0 {
+				buf = appendOffset(buf, i+1, width)
 			}
-			data = append(data, host...)
-			data = append(data, 0)
-			ends = append(ends, len(data))
 		}
-		return frame(data, ends), nil
+		return buf, nil
 	}
 	return nil, errDatabase
 }
@@ -177,38 +171,39 @@ func align8(data []byte) []byte {
 	return data
 }
 
-// ca.desrt.dconf.Writer.Change accepts a single a{smv} changeset. An
-// omitted maybe-value resets a user override. Emit only our known keys.
+// ca.desrt.dconf.Writer.Change accepts one a{smv} changeset. An omitted
+// maybe-value resets a user override. Emit only the known proxy keys.
 func changeset(c *change) ([]byte, error) {
 	var data []byte
-	var ends []int
-	for _, key := range slices.Sorted(maps.Keys(proxyTypes)) {
-		entry, ok := c.After[key]
+	ends := make([]int, 0, len(proxyKeys))
+	for _, spec := range proxyKeys {
+		entry, ok := c.After[spec.name]
 		if !ok {
 			return nil, errDatabase
 		}
-		if reflect.DeepEqual(c.Before[key], entry) {
+		if c.Before[spec.name] == entry {
 			continue
 		}
-		path := []byte(proxyPath(key) + "\x00")
-		pair := align8(path)
+		path := proxyRoot + spec.name + "\x00"
+		data = align8(data)
+		start := len(data)
+		data = align8(append(data, path...))
 		if entry.User {
-			value, err := encodeValue(entry.Value, proxyTypes[key])
+			var err error
+			data, err = appendValue(data, entry.Value, spec.kind)
 			if err != nil {
 				return nil, err
 			}
-			// Include the variant separator and signature. Never publish
-			// a merged value that exceeds our own readback limit.
-			if len(value)+1+len(proxyTypes[key]) > maxGVDBBlock {
-				return nil, errDatabase
-			}
-			pair = append(pair, value...)
-			pair = append(pair, 0)
-			pair = append(pair, proxyTypes[key]...)
-			pair = append(pair, 0)
+			data = append(data, 0)
+			data = append(data, spec.kind...)
+			data = append(data, 0)
 		}
-		data = append(align8(data), frame(pair, []int{len(path)})...)
+		data = appendOffset(data, len(path), frameWidth(len(data)-start, 1))
 		ends = append(ends, len(data))
 	}
-	return frame(data, ends), nil
+	width := frameWidth(len(data), len(ends))
+	for _, end := range ends {
+		data = appendOffset(data, end, width)
+	}
+	return data, nil
 }

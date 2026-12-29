@@ -19,15 +19,18 @@ const (
 	errPolicy  unavailable = "an administrator locked desktop proxy settings. Check the dconf policy or use the terminal proxy"
 )
 
-var proxyTypes = map[string]string{
-	"mode": "s", "ignore-hosts": "as", "use-same-proxy": "b",
-	"http.host": "s", "http.port": "i", "http.use-authentication": "b",
-	"https.host": "s", "https.port": "i", "ftp.host": "s", "ftp.port": "i", "socks.host": "s", "socks.port": "i",
+// The exact write set in schema groups. Neither PAC URLs nor credentials
+// are read into the backup. Use the same definitions for all three layers
+// and for the single Writer.Change call.
+var proxyKeys = [...]struct{ name, kind string }{
+	{"ftp/host", "s"}, {"ftp/port", "i"},
+	{"http/host", "s"}, {"http/port", "i"}, {"http/use-authentication", "b"},
+	{"https/host", "s"}, {"https/port", "i"},
+	{"ignore-hosts", "as"}, {"mode", "s"}, {"use-same-proxy", "b"},
+	{"socks/host", "s"}, {"socks/port", "i"},
 }
 
-func proxyPath(key string) string {
-	return "/system/proxy/" + strings.ReplaceAll(key, ".", "/")
-}
+const proxyRoot = "/system/proxy/"
 
 func dataDirs() []string {
 	if dirs := os.Getenv("XDG_DATA_DIRS"); dirs != "" {
@@ -130,7 +133,7 @@ func schemaDefaults(desktop string) (snapshot, error) {
 		if err != nil {
 			return nil, errSchema
 		}
-		if len(defaults) == len(proxyTypes) {
+		if len(defaults) == len(proxyKeys) {
 			return defaults, nil
 		}
 	}
@@ -138,32 +141,39 @@ func schemaDefaults(desktop string) (snapshot, error) {
 }
 
 func readSchemas(db *gvdb, root string, values snapshot) error {
-	for key, kind := range proxyTypes {
+	var group string
+	var schema *gvdb
+	for _, spec := range proxyKeys {
+		key := spec.name
 		if _, done := values[key]; done {
 			continue
 		}
-		group, name, path := root, key, "/system/proxy/"
-		if child, k, ok := strings.Cut(key, "."); ok {
-			group += "." + child
-			path += child + "/"
-			name = k
+		id, name := root, key
+		if child, member, ok := strings.Cut(key, "/"); ok {
+			id, name = root+"."+child, member
 		}
-		schema, err := db.child(group)
-		if err != nil {
-			return err
+		if id != group {
+			group = id
+			var err error
+			schema, err = db.child(id)
+			if err != nil {
+				return err
+			}
+			if schema != nil {
+				p, err := schema.value(".path")
+				if err != nil || string(p) != proxyRoot+strings.TrimSuffix(key, name)+"\x00\x00s" {
+					return errSchema
+				}
+			}
 		}
 		if schema == nil {
 			continue
-		}
-		p, err := schema.value(".path")
-		if err != nil || string(p) != path+"\x00\x00s" {
-			return errSchema
 		}
 		raw, err := schema.value(name)
 		if err != nil {
 			return err
 		}
-		v, err := schemaDefault(raw, kind)
+		v, err := schemaDefault(raw, spec.kind)
 		if err != nil {
 			return err
 		}
@@ -188,8 +198,8 @@ func (s session) readDconf() (snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i := len(paths) - 1; i >= 0; i-- {
-		if err := readDconfLayer(paths[i], false, values); err != nil {
+	for _, path := range slices.Backward(paths) {
+		if err := readDconfLayer(path, false, values); err != nil {
 			return nil, err
 		}
 	}
@@ -223,7 +233,7 @@ func readDconfLayer(path string, user bool, values snapshot) error {
 		return err
 	}
 	read := func(key, kind string) error {
-		full := proxyPath(key)
+		full := proxyRoot + key
 		if p, err := locks.lookup(full, 'v'); err != nil || p != nil {
 			return errPolicy
 		}
@@ -238,18 +248,18 @@ func readDconfLayer(path string, user bool, values snapshot) error {
 		values[key] = field{value, user}
 		return nil
 	}
-	for key, kind := range proxyTypes {
-		if err := read(key, kind); err != nil {
+	for _, spec := range proxyKeys {
+		if err := read(spec.name, spec.kind); err != nil {
 			return err
 		}
 	}
 	// DDE shares the database. Its authentication flags can survive
 	// removal of its schemas. Never read usernames or passwords.
-	for _, key := range []string{"https.use-authentication", "ftp.use-authentication", "socks.use-authentication"} {
+	for _, key := range []string{"https/use-authentication", "ftp/use-authentication", "socks/use-authentication"} {
 		if err := read(key, "b"); err != nil {
 			return err
 		}
-		if values[key].Value == false {
+		if values[key].Value == "false" {
 			delete(values, key)
 		}
 	}

@@ -55,10 +55,6 @@ func terminalBypassPreview(custom string, status shellproxy.Status) BypassPrevie
 	return preview
 }
 
-func configuredSystemBypass(custom string) []string {
-	return strings.Split(proxy.MergeBypass(proxy.Bypass, custom), ",")
-}
-
 func (a *App) publishTerminalBypass(value string) error {
 	manager, err := shellproxy.New()
 	if err == nil {
@@ -95,8 +91,8 @@ func (a *App) SaveBypassRules(ctx context.Context, original, draft proxy.BypassR
 		if value := next.For(proxy.SystemBypass); value != original.For(proxy.SystemBypass) {
 			status, inspectErr := sysproxy.Inspect(ctx, a.proxyNamespace())
 			desktopErr = inspectErr
-			if inspectErr == nil && status.Owned && !status.Conflict && status.Applied {
-				desktopErr = sysproxy.Reconcile(ctx, a.proxyNamespace(), status.Port, configuredSystemBypass(value))
+			if inspectErr == nil && status.Managed {
+				_, desktopErr = sysproxy.Reconcile(ctx, a.proxyNamespace(), status.Port, value)
 			}
 		}
 		if err := errors.Join(terminalErr, desktopErr); err != nil {

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,23 +23,23 @@ func TestDconfChangeMatchesGLib(t *testing.T) {
 		"6c6f63616c686f7374003a3a31000a0e006173001b0000002f73797374656d2f" +
 		"70726f78792f6d6f646500000000000013000000000000002f73797374656d2f" +
 		"70726f78792f7573652d73616d652d70726f787900000000000062001d2055719d"
-	_, f := newFake(t)
-	f.live["mode"] = field{"none", true}
-	target := maps.Clone(f.live)
+	live := gnomeDefaults()
+	live["mode"] = field{"none", true}
+	target := maps.Clone(live)
 	target["mode"] = field{"none", false}
-	target["http.port"] = field{float64(7890), true}
-	target["ignore-hosts"] = field{[]any{"localhost", "::1"}, true}
-	target["use-same-proxy"] = field{false, true}
-	got, err := changeset(&change{f.live, target})
+	target["http/port"] = field{"7890", true}
+	target["ignore-hosts"] = field{"localhost\x00::1\x00", true}
+	target["use-same-proxy"] = field{"false", true}
+	got, err := changeset(&change{live, target})
 	if err != nil || hex.EncodeToString(got) != glib {
 		t.Fatalf("dconf payload differs from GLib: %x, %v", got, err)
 	}
 	if got, err := changeset(&change{target, target}); err != nil || len(got) != 0 {
 		t.Fatalf("nonempty no-op: %v", err)
 	}
-	for _, v := range []any{false, "string", float64(65536), float64(-1), float64(3.1), nil} {
-		target["http.port"] = field{v, true}
-		if _, err := changeset(&change{f.live, target}); err == nil {
+	for _, v := range []string{"", "string", "65536", "-1", "3.1"} {
+		target["http/port"] = field{v, true}
+		if _, err := changeset(&change{live, target}); err == nil {
 			t.Fatal("invalid port serialized")
 		}
 	}
@@ -48,24 +47,24 @@ func TestDconfChangeMatchesGLib(t *testing.T) {
 
 func TestGVariantOffsetsAndTypes(t *testing.T) {
 	for _, n := range []int{0, 1, 250, 251, 252, 253, 254, 255, 256, 65529, 65530, 65531, 65535, 65536} {
-		want := []any{"", strings.Repeat("a", n), "example.org", "主机"}
-		raw, err := encodeValue(want, "as")
+		want := "\x00" + strings.Repeat("a", n) + "\x00example.org\x00主机\x00"
+		raw, err := appendValue(nil, want, "as")
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := decodeValue(raw, "as")
-		if err != nil || !reflect.DeepEqual(want, got) {
+		if err != nil || want != got {
 			t.Fatalf("array size %d: %v", n, err)
 		}
 	}
-	for kind, values := range map[string][]any{"b": {false, true}, "i": {float64(0), float64(65535)}, "s": {"", "u\\'v"}, "as": {[]any{}, []any{"", "a", "b"}}} {
+	for kind, values := range map[string][]string{"b": {"false", "true"}, "i": {"0", "65535"}, "s": {"", "u\\'v"}, "as": {"", "\x00a\x00b\x00"}} {
 		for _, want := range values {
-			raw, err := encodeValue(want, kind)
+			raw, err := appendValue(nil, want, kind)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got, err := decodeVariant(append(raw, "\x00"+kind...), kind)
-			if err != nil || !reflect.DeepEqual(want, got) {
+			if err != nil || want != got {
 				t.Fatalf("GVariant %s: got %#v, %v", kind, got, err)
 			}
 		}
@@ -113,15 +112,15 @@ func TestCompiledSchemaDefaults(t *testing.T) {
 	// These are the native tuple signatures for a bounded port and an enum.
 	for _, tc := range []struct {
 		raw, kind string
-		want      any
+		want      string
 	}{
-		{"\x90\x1f\x00\x00r\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\x00(i(y(ii)))", "i", float64(8080)},
+		{"\x90\x1f\x00\x00r\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00\x00(i(y(ii)))", "i", "8080"},
 		{"none\x00\x00\x00\x00e\x00\x00\x00\x00\x00\x00\x00\xffnone\x00\x00\xff\x01\x00\x00\x00\xffmanual\x00\x00\x00\x00\xff\x02\x00\x00\x00\xffauto\x00\x00\xff\x05\x00(s(yau))", "s", "none"},
-		{"\x01\x00(b)", "b", true},
-		{"\x00(as)", "as", []any{}},
+		{"\x01\x00(b)", "b", "true"},
+		{"\x00(as)", "as", ""},
 	} {
 		got, err := schemaDefault([]byte(tc.raw), tc.kind)
-		if err != nil || !reflect.DeepEqual(got, tc.want) {
+		if err != nil || got != tc.want {
 			t.Fatalf("compiled %s default: %#v %v", tc.kind, got, err)
 		}
 	}
@@ -162,8 +161,8 @@ func TestCompiledDconfPolicy(t *testing.T) {
 			if err != errPolicy {
 				t.Fatalf("lock on %s: %v", key, err)
 			}
-		} else if err != nil || !reflect.DeepEqual(values, snapshot{
-			"mode": {"auto", false}, "ignore-hosts": {[]any{"corporate.test"}, false},
+		} else if err != nil || !maps.Equal(values, snapshot{
+			"mode": {"auto", false}, "ignore-hosts": {"corporate.test\x00", false},
 		}) {
 			t.Fatalf("inherited settings: %v %v", values, err)
 		}
@@ -259,7 +258,7 @@ func TestGVDBLayerAndBounds(t *testing.T) {
 				if err != nil || fields["mode"] != (field{"none", true}) || len(fields) != 1 {
 					t.Fatalf("explicit default lost: %v %v", fields, err)
 				}
-			} else if !errors.Is(err, errUnavailable) {
+			} else if _, ok := errors.AsType[unavailable](err); !ok {
 				t.Fatalf("malformed index: %v", err)
 			}
 			after, err := os.ReadFile(path)
@@ -286,9 +285,9 @@ func FuzzProxyVariant(f *testing.F) {
 }
 
 func TestMergedGSettingsValueFitsReadback(t *testing.T) {
-	_, f := newFake(t)
-	f.live["ignore-hosts"] = field{[]any{strings.Repeat("a", maxGVDBBlock-10)}, true}
-	c := change{f.live, gsettingsTarget(f.live, endpoint{18001, []string{"localhost"}})}
+	live := gnomeDefaults()
+	live["ignore-hosts"] = field{strings.Repeat("a", maxGVDBBlock-10) + "\x00", true}
+	c := change{live, gsettingsTarget(live, endpoint{Port: 18001})}
 	if _, err := changeset(&c); err != errDatabase {
 		t.Fatalf("an unreadable merged GVariant was accepted: %v", err)
 	}

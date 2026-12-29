@@ -20,7 +20,7 @@
 
 你可以直接在 Linux 本机管理代理，也可以从 Mac、Windows 或 Linux 的终端[通过 SSH 登录服务器](https://lazyclash.pages.dev/guide/ssh/)。远程使用时，lazyclash 和 Mihomo 都运行在 Linux 服务器上，服务器无需安装桌面环境。
 
-在 KDE Plasma、GNOME 等 Linux 桌面的本地终端，可直接打开[系统代理](docs/desktop-proxy.md)，让遵循桌面设置的应用使用 Mihomo。无需安装 Python 或 Qt 绑定。若 Plasma 应用没有跟随首次切换，可查看[可选的关闭状态初始化](docs/desktop-proxy.md#kde-plasma-的可选初始化)。
+在 KDE Plasma、GNOME 等 Linux 桌面的本地终端，打开[系统代理](docs/desktop-proxy.md)即可让遵循桌面设置的应用使用 Mihomo。开启会替换当前代理，关闭后保持关闭。无需安装 Python 或 Qt 绑定。
 
 打开「代理」页，将鼠标移到节点卡片上，点击右上角的闪电或已有读数测试延迟，点击卡片主体切换节点。也可以用方向键聚焦节点，按 `t` 测试延迟，按 `Enter` 切换。
 

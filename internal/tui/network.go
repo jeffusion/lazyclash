@@ -274,11 +274,7 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 		}
 	}
 	switch id {
-	case "system.plasmaInit":
-		if p.Kind == "system" && m.navigationOptions().networkView().CanInitializePlasma() {
-			p.Review(nil)
-		}
-	case "system.enable", "system.disable", "system.release", "system.cleanup":
+	case "system.enable", "system.disable":
 		if p.Open && p.Kind == "system" && id == m.navigationOptions().networkView().DesktopAction() {
 			m.closeNetwork()
 			return m.systemProxyAction(id == "system.enable")
@@ -317,18 +313,12 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 	case "ports.save":
 		return m.prepareNetwork()
 	case "ports.apply":
-		if p.Kind == "system" {
-			return m.initializePlasmaProxy()
-		}
 		if p.Core != nil {
 			return m.saveCoreEditor()
 		}
 		return m.applyNetwork()
 	case "ports.back":
 		p.ResumeEditing()
-		if p.Kind == "system" {
-			p.Focus = "ports.cancel"
-		}
 	case "ports.retry":
 		if p.Step == "load-error" {
 			return m.loadNetwork()

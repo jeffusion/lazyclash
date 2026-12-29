@@ -22,8 +22,7 @@ const (
 )
 
 func (o State) HasDesktop() bool {
-	// A desktop may still need releasing after removal of the managed core.
-	return o.Snapshot.Capabilities.SystemProxy.Supported && (o.Snapshot.Installed || o.Snapshot.SystemProxy.CanDisable)
+	return o.Snapshot.Capabilities.SystemProxy.Supported
 }
 
 func (o State) Details() []Detail {
@@ -55,8 +54,7 @@ func (o State) CanConfigure() bool {
 	return !o.Busy && !o.StateUnavailable && o.CanOpenSettings()
 }
 
-// Paint the last saved choice during a write. The state text describes
-// whether that choice has taken effect in the shell, desktop or TUN.
+// Keep the last observed switch position until a write is confirmed.
 func (o State) SliderValue(id string) (bool, bool) {
 	o.Busy, o.PendingOperation = false, ""
 	var control widget.StatusControl
@@ -73,46 +71,22 @@ func (o State) SliderValue(id string) (bool, bool) {
 	return control.Toggle.On, control.Toggle.Enabled()
 }
 
-// The desktop can be released without overwriting changes made externally.
-// The readback determines the direction; the switch never determines policy.
-func (o State) desktop() (on bool, action string) {
-	s := o.Snapshot.SystemProxy
-	switch s.State {
-	case "on":
-		on = true
-	case "off":
-	case "unavailable", "unapplied", "conflict", "error":
-		on = s.CanDisable
-	default:
-		return false, ""
-	}
-	if !o.HasDesktop() || o.StateUnavailable || o.Busy || o.desktopPending() {
-		return on, ""
-	}
-	switch {
-	case on && s.CanDisable && s.State == "conflict":
-		action = "system.release"
-	case on && s.CanDisable && s.State == "unapplied":
-		action = "system.cleanup"
-	case on && s.CanDisable:
-		action = "system.disable"
-	case s.State == "off" && s.CanEnable:
-		action = "system.enable"
-	}
-	return on, action
-}
-
 func (o State) desktopPending() bool { return strings.HasPrefix(o.PendingOperation, "system-proxy:") }
 
+// Details can turn off any active desktop proxy, even when the main switch
+// is off because the desktop points elsewhere.
 func (o State) DesktopAction() string {
-	_, action := o.desktop()
-	return action
-}
-
-func (o State) CanInitializePlasma() bool {
+	if !o.HasDesktop() || o.StateUnavailable || o.Busy || o.desktopPending() {
+		return ""
+	}
 	s := o.Snapshot.SystemProxy
-	return o.HasDesktop() && !o.StateUnavailable && !o.Busy && !o.desktopPending() &&
-		s.State == "off" && s.PlasmaInherits
+	if s.CanDisable {
+		return "system.disable"
+	}
+	if s.CanEnable {
+		return "system.enable"
+	}
+	return ""
 }
 
 func (o State) HasAutomaticTerminal() bool {

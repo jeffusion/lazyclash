@@ -56,7 +56,7 @@ type networkRow struct {
 	stateHint           string
 	detail              string
 	detailWidth         int
-	id, hint, hoverID   string
+	id, hoverID         string
 	surface             string
 }
 
@@ -79,9 +79,6 @@ func (o View) networkRow(id, detail, name string, c widget.StatusControl) networ
 	}
 	if track.Enabled() {
 		row.id = id
-		if id == "system.toggle" && c.Toggle.On {
-			row.hint = "system.disable"
-		}
 	}
 	if !o.Dim && !o.PlainButtons && !o.Monochrome && o.OpenSelect == "" {
 		// A disabled switch can still have a working settings gear.

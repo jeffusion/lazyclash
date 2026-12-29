@@ -74,7 +74,7 @@ func readLogin(ctx context.Context, bus *dbus.Conn, path dbus.ObjectPath) (login
 		Path dbus.ObjectPath
 	}
 	var l login
-	if props["User"].Store(&user) != nil || props["Id"].Store(&l.id) != nil ||
+	if props["User"].Store(&user) != nil || props["Id"].Store(&l.id) != nil || l.id == "" ||
 		props["Active"].Store(&l.active) != nil || props["Remote"].Store(&l.remote) != nil ||
 		props["Class"].Store(&l.class) != nil || props["Type"].Store(&l.kind) != nil {
 		return login{}, errLogin
@@ -99,11 +99,7 @@ func callerLogin(ctx context.Context, uid int) (login, error) {
 	var path dbus.ObjectPath
 	err = manager.CallWithContext(ctx, loginService+".Manager.GetSessionByPID", 0, uint32(os.Getpid())).Store(&path)
 	if err == nil {
-		l, err := readLogin(ctx, bus, path)
-		if err != nil || !l.local(uid) {
-			return login{}, errLogin
-		}
-		return l, nil
+		return readLogin(ctx, bus, path)
 	}
 	var reply dbus.Error
 	if !errors.As(err, &reply) {

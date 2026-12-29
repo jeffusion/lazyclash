@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/nelvko/lazyclash/internal/proxy"
 )
 
 const (
@@ -19,20 +21,7 @@ const (
 	errDDE      unavailable = "cannot confirm Deepin proxy settings. Check the DDE Network1 service"
 )
 
-// All supported GSettings desktops share the /system/proxy/ database.
-// The bus-activated writer resolves its own configuration directory. Do
-// not let a shell-only override redirect the read side of a transaction.
-func gsettingsBackend(s session) desktopSettings {
-	return desktopSettings{
-		database: "gnome", canTakeOver: gsettingsCanTakeOver, target: gsettingsTarget,
-		access: func(ctx context.Context, c *change) (snapshot, error) {
-			if s.writerMissing {
-				return nil, errWriter
-			}
-			return s.dconf(ctx, c)
-		},
-	}
-}
+var errDconfCommit = errors.New("could not apply the GSettings proxy transaction")
 
 func (s session) dconf(ctx context.Context, c *change) (snapshot, error) {
 	if err := ctx.Err(); err != nil {
@@ -70,7 +59,7 @@ func (s session) dconf(ctx context.Context, c *change) (snapshot, error) {
 	}
 	// Change commits the entire group and notifies existing GSettings
 	// clients. dconf has no compare-and-swap, so compare just before it.
-	if !reflect.DeepEqual(now, c.Before) {
+	if !maps.Equal(now, c.Before) {
 		return now, errChanged
 	}
 	if len(blob) == 0 {
@@ -79,10 +68,7 @@ func (s session) dconf(ctx context.Context, c *change) (snapshot, error) {
 	var tag string
 	err = writer.CallWithContext(ctx, dconfWriter+".Writer.Change", dbus.FlagNoAutoStart, blob).Store(&tag)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("could not apply the GSettings proxy transaction")
+		return nil, errors.Join(errDconfCommit, ctx.Err())
 	}
 	return nil, nil
 }
@@ -161,19 +147,33 @@ func matchesDDE(ctx context.Context, bus *dbus.Conn, values snapshot) bool {
 	if call("GetProxyMethod").Store(&mode) != nil || values["mode"].Value != mode {
 		return false
 	}
-	var hosts []string
-	for _, host := range values["ignore-hosts"].Value.([]any) {
-		hosts = append(hosts, host.(string))
-	}
-	if call("GetProxyIgnoreHosts").Store(&list) != nil || list != strings.Join(hosts, ", ") {
+	if call("GetProxyIgnoreHosts").Store(&list) != nil || list != values.ignoreHosts(", ") {
 		return false
 	}
 	for _, scheme := range []string{"http", "https", "ftp", "socks"} {
 		var host, port string
-		if call("GetProxy", scheme).Store(&host, &port) != nil || values[scheme+".host"].Value != host ||
-			port != strconv.Itoa(int(values[scheme+".port"].Value.(float64))) {
+		if call("GetProxy", scheme).Store(&host, &port) != nil || values[scheme+"/host"].Value != host ||
+			port != values[scheme+"/port"].Value {
 			return false
 		}
 	}
 	return true
+}
+
+func (s snapshot) ignoreHosts(separator string) string {
+	return strings.ReplaceAll(strings.TrimSuffix(s["ignore-hosts"].Value, "\x00"), "\x00", separator)
+}
+
+func gsettingsTarget(original snapshot, ep endpoint) snapshot {
+	list := ep.mergeHosts(original["ignore-hosts"].Value, "\x00")
+	target := snapshot{"mode": {"manual", true}, "ignore-hosts": {list, true},
+		"use-same-proxy": {"false", true}, "http/use-authentication": {"false", true}}
+	port := strconv.Itoa(ep.Port)
+	for _, scheme := range []string{"http", "https", "socks"} {
+		target[scheme+"/host"] = field{proxy.Host, true}
+		target[scheme+"/port"] = field{port, true}
+	}
+	// A native FTP proxy requests a protocol Mihomo doesn't serve.
+	target["ftp/host"], target["ftp/port"] = field{"", true}, field{"0", true}
+	return target
 }

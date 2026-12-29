@@ -1692,7 +1692,7 @@ def exercise_desktop(preview, terminal, output, words, report, profile, args):
     terminal.exit()
     calls = json.loads(report.read_text())
     assert calls["service_changes"] == calls["terminal_changes"] == calls["tun_changes"] == calls["settings_writes"] == 0, calls
-    print("PASS desktop and terminal switches, restore hint and user TUN action", flush=True)
+    print("PASS desktop and terminal switches, disable hint and user TUN action", flush=True)
 
 
 def exercise_activation_command(preview, terminal, output, words, args):

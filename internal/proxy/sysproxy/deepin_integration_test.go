@@ -1,26 +1,26 @@
 package sysproxy
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
 // dconf retains these keys when Deepin is uninstalled. They must still block
-// acquisition from another desktop sharing /system/proxy/.
+// automatic writes from another desktop sharing /system/proxy/.
 func checkDormantDeepinAuthentication(t *testing.T, ctx context.Context, m manager) {
 	t.Helper()
 	const key = "/system/proxy/https/use-authentication"
 	testutil.NoError(t, exec.CommandContext(ctx, "dconf", "write", key, "true").Run())
 	state, err := m.access(ctx, nil)
-	if err != nil || state["https.use-authentication"] != (field{true, true}) || m.canTakeOver(state) {
-		t.Fatalf("shared dconf authentication flag failed to prevent acquisition: %v", err)
+	if err != nil || state["https/use-authentication"] != (field{"true", true}) || state.disabled().safeBaseline() {
+		t.Fatalf("shared dconf authentication flag failed to prevent automatic writes: %v", err)
 	}
 	testutil.NoError(t, exec.CommandContext(ctx, "dconf", "reset", key).Run())
 }
@@ -47,14 +47,14 @@ func TestDeepinSessionIntegration(t *testing.T) {
 		if err != nil || strings.TrimSpace(string(owner)) != "(false,)" {
 			t.Fatal("negative test requires a live bus without a Network1 owner")
 		}
-		s, err := m.inspect(ctx, "missing-service-test")
-		if err != nil || s.Available {
-			t.Fatalf("Deepin without Network1 exposed desktop proxy control: available=%t, error=%v", s.Available, err)
+		s, err := m.run(ctx, "missing-service-test", nil, true)
+		if err != nil || s.Mode != "" {
+			t.Fatalf("Deepin without Network1 exposed desktop proxy control: available=%t, error=%v", s.Mode != "", err)
 		}
 		return
 	}
 	original, err := m.access(ctx, nil)
-	if err != nil || !m.canTakeOver(original) {
+	if err != nil || original.mode() != "none" || !original.disabled().safeBaseline() {
 		t.Fatalf("requires inactive, credential-free, writable DDE settings: %v", err)
 	}
 	const owner = "deepin-desktop-integration"
@@ -82,42 +82,45 @@ func TestDeepinSessionIntegration(t *testing.T) {
 			t.Errorf("restoring the disposable Deepin configuration: %v", err)
 		}
 	}()
-	testutil.NoError(t, m.update(ctx, owner, 18321, []string{"127.0.0.1"}, false))
+	_, runErr := m.run(ctx, owner, &endpoint{Port: 18321}, false)
+	testutil.NoError(t, runErr)
 	command("gdbus", "call", "--session", "--dest", "org.deepin.dde.Network1", "--object-path",
 		"/org/deepin/dde/Network1", "--method", "org.deepin.dde.Network1.SetProxy", "https",
 		"external-control-center.invalid", "18444")
 	command("dconf", "write", authFlag, "true")
 	// Both desktops read the same database. Neither may send stored DDE
-	// credentials to a new endpoint by acquiring or reconciling this profile.
+	// credentials to a new endpoint by applying this profile.
 	shared := m
-	shared.desktopSettings = testGSettings(t)
+	shared.access = testGSettings(t).access
 	external, err := m.access(ctx, nil)
-	if err != nil || external["https.use-authentication"].Value != true ||
-		external["https.host"].Value != "external-control-center.invalid" {
+	if err != nil || external["https/use-authentication"].Value != "true" ||
+		external["https/host"].Value != "external-control-center.invalid" {
 		t.Fatalf("external DDE edits were not observed: %v", err)
 	}
 	for _, viewer := range []manager{m, shared} {
-		s, err := viewer.inspect(ctx, owner)
-		if err != nil || !s.Owned || !s.Conflict || s.Applied {
-			t.Fatalf("expected an externally changed owned proxy, error = %v", err)
+		s, err := viewer.run(ctx, owner, nil, true)
+		if err != nil || s.Managed || s.Mode != "manual" {
+			t.Fatalf("external changes still allowed writes, error = %v", err)
 		}
-		testutil.NoError(t, viewer.update(ctx, owner, 18322, nil, true))
+		_, runErr := viewer.run(ctx, owner, &endpoint{Port: 18322}, true)
+		testutil.NoError(t, runErr)
 	}
-	testutil.NoError(t, m.update(ctx, owner, 0, nil, false))
+	_, runErr = m.run(ctx, owner, &endpoint{}, false)
+	testutil.NoError(t, runErr)
 	live, err := m.access(ctx, nil)
-	if err != nil || !reflect.DeepEqual(live, external) {
-		t.Fatalf("release replaced DDE's external edits: %v", err)
+	if err != nil || !maps.Equal(live, external.disabled()) {
+		t.Fatalf("disable replaced DDE's external edits: %v", err)
 	}
 	rec, _, err := m.load()
 	if err != nil || rec != nil {
-		t.Fatalf("release retained the ownership journal: %v", err)
+		t.Fatalf("disable retained a stale receipt: %v", err)
 	}
 	command("gsettings", "set", "com.deepin.wrap.gnome.system.proxy", "mode", "none")
 	for _, viewer := range []manager{m, shared} {
-		err := viewer.update(ctx, owner, 18322, nil, false)
-		if err == nil || errors.Is(err, errUnavailable) {
-			t.Fatalf("expected a conflict on dormant DDE authentication: %v", err)
+		_, err := viewer.run(ctx, owner, &endpoint{Port: 18322}, false)
+		if !errors.Is(err, errBackup) {
+			t.Fatalf("ignored dormant DDE authentication: %v", err)
 		}
 	}
-	t.Log("DDE Network1 external edit and extra protocol authentication survived reconciliation and explicit release")
+	t.Log("DDE Network1 external edit and extra protocol authentication survived reconciliation and explicit disable")
 }

@@ -23,8 +23,7 @@ import (
 // Never include the bus address or settings in a diagnostic.
 type unavailable string
 
-func (e unavailable) Error() string        { return string(e) }
-func (e unavailable) Is(target error) bool { return target == errUnavailable }
+func (e unavailable) Error() string { return string(e) }
 
 const (
 	errLocal     unavailable = "run lazyclash in a local desktop terminal outside SSH, sudo, tmux or screen"
@@ -44,20 +43,9 @@ var desktopNames = map[string]string{
 
 type session struct {
 	family, config, bus, loginID string
-	writerMissing                bool
 }
 
 func (s session) journalDir() string { return filepath.Join(s.config, "lazyclash", "sysproxy") }
-
-// CurrentDesktop identifies a supported local desktop independently of its
-// proxy settings. A user bus alone is also available to SSH and user services.
-func CurrentDesktop(ctx context.Context) string {
-	s, err := detect(ctx)
-	if err != nil {
-		return ""
-	}
-	return s.family
-}
 
 func detect(ctx context.Context) (session, error) {
 	if err := ctx.Err(); err != nil {
@@ -76,12 +64,21 @@ func detect(ctx context.Context) (session, error) {
 	if dir == "" {
 		dir = "/run/user/" + strconv.Itoa(uid)
 	}
-	if !displayAvailable(ctx, dir, os.Getenv("WAYLAND_DISPLAY"), os.Getenv("DISPLAY")) {
+	wayland, x11 := os.Getenv("WAYLAND_DISPLAY"), os.Getenv("DISPLAY")
+	if wayland == "" && x11 == "" {
 		return session{}, errDisplay
 	}
 	l, err := callerLogin(ctx, uid)
 	if err != nil {
 		return session{}, err
+	}
+	// A Wayland login may use Xwayland. A stale WAYLAND_DISPLAY must
+	// never stand in for the actual display of an X11 login.
+	if l.kind == "x11" || os.Getenv("XDG_SESSION_TYPE") == "x11" {
+		wayland = ""
+	}
+	if !displayAvailable(ctx, dir, wayland, x11) {
+		return session{}, errDisplay
 	}
 	s := session{loginID: l.id, bus: sessionSocket(os.Getenv("DBUS_SESSION_BUS_ADDRESS"), dir, uid)}
 	if s.bus == "" {
@@ -104,7 +101,9 @@ func detect(ctx context.Context) (session, error) {
 	// connect a second time or start an idle dconf service.
 	if s.family != "kde" && !slices.Contains(names, dconfWriter) {
 		activatable, err := busNames(ctx, bus, "ListActivatableNames")
-		s.writerMissing = err != nil || !slices.Contains(activatable, dconfWriter)
+		if err != nil || !slices.Contains(activatable, dconfWriter) {
+			return s, errWriter
+		}
 	}
 	account, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil || !filepath.IsAbs(account.HomeDir) || os.Getenv("HOME") != account.HomeDir {
@@ -257,9 +256,6 @@ func displaySocket(dir, wayland, x11 string) string {
 
 func selectDesktop(uid int, env func(string) string, l login, names []string) (string, error) {
 	if l.id != "" {
-		if l.kind == "x11" && displaySocket("", "", env("DISPLAY")) == "" {
-			return "", errDisplay
-		}
 		if id := env("XDG_SESSION_ID"); !l.local(uid) || id != "" && id != l.id {
 			return "", errLogin
 		}
@@ -292,7 +288,9 @@ func selectDesktop(uid int, env func(string) string, l login, names []string) (s
 			return "", errDesktop
 		case family == "":
 			family = next
-		case next != family:
+		// The remaining desktops share the GNOME schema and writer.
+		// Keep the preferred display name from XDG_CURRENT_DESKTOP.
+		case proxyBackend(next) != proxyBackend(family):
 			return "", errAmbiguous
 		}
 	}
@@ -300,6 +298,14 @@ func selectDesktop(uid int, env func(string) string, l login, names []string) (s
 		return "", errDesktop
 	}
 	return family, nil
+}
+
+func proxyBackend(desktop string) string {
+	switch desktop {
+	case "kde", "deepin":
+		return desktop
+	}
+	return "gnome"
 }
 
 // XDG_CURRENT_DESKTOP is an ordered, colon-separated list. A desktop can

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -17,12 +19,28 @@ import (
 
 func TestSystemProxyPreservesUnavailableReason(t *testing.T) {
 	t.Setenv("SSH_CONNECTION", "remote")
-	capability, status := (&App{}).observeSystemProxy(t.Context(), 1, "")
+	actual, err := sysproxy.Inspect(t.Context(), "local")
+	capability, status := systemProxyStatus(actual, 1, 1, "", err)
 	if capability.Supported || status.CanEnable || status.CanDisable || capability.Reason == "" || capability.Reason != status.Detail {
 		t.Fatalf("unavailable proxy: %+v %+v", capability, status)
 	}
 	if runtime.GOOS == "linux" && !strings.Contains(capability.Reason, "SSH") {
 		t.Fatalf("missing SSH diagnostic: %q", capability.Reason)
+	}
+}
+
+func TestSystemProxyJSONExcludesDesktopDetails(t *testing.T) {
+	_, s := systemProxyStatus(sysproxy.Status{
+		Desktop: "GNOME", Mode: "manual", Address: "internal.example:3128",
+		LiveBypass: "private.example",
+	}, 18900, 18900, "custom.test", nil)
+	data, err := json.Marshal(s)
+	testutil.NoError(t, err)
+	var got map[string]any
+	testutil.NoError(t, json.Unmarshal(data, &got))
+	want := map[string]any{"Desktop": "GNOME", "State": "off", "Detail": "", "Port": float64(0), "CanEnable": true, "CanDisable": true}
+	if !maps.Equal(got, want) {
+		t.Fatal("unexpected system proxy JSON")
 	}
 }
 
@@ -57,45 +75,32 @@ func TestDesktopProxyRequiresCredentialFreeListener(t *testing.T) {
 	}
 }
 
-func TestSystemProxyStatusRequiresDesktopAndCoreReadback(t *testing.T) {
-	live := sysproxy.Status{Desktop: "KDE Plasma", Available: true, Owned: true, Applied: true, Port: 18900}
-	if s := systemProxyStatus(live, 18900, nil); s.State != "on" || !s.CanDisable || s.Desktop != live.Desktop {
-		t.Fatal(s)
-	}
-	for _, port := range []int{-1, 0, 18901} {
-		if s := systemProxyStatus(live, port, nil); s.State != "unavailable" || !s.CanDisable || s.CanEnable {
-			t.Fatal(s)
+func TestSystemProxySwitchFollowsTheDesktopAddress(t *testing.T) {
+	for _, tc := range []struct {
+		mode            string
+		port, listener  int
+		want            string
+		enable, disable bool
+	}{
+		{"none", 0, 18900, "off", true, false},
+		{"manual", 18900, 18900, "on", false, true},
+		{"manual", 18900, -1, "on", false, true},
+		{"manual", 3128, 18900, "off", true, true},
+		{"manual", 3128, 0, "off", false, true},
+		{"auto", 0, 18900, "off", true, true},
+	} {
+		for _, managed := range []bool{false, true} {
+			live := sysproxy.Status{Desktop: "GNOME", Mode: tc.mode, Port: tc.port, Managed: managed}
+			cap, got := systemProxyStatus(live, 18900, tc.listener, "", nil)
+			if !cap.Supported || got.State != tc.want || got.CanEnable != tc.enable || got.CanDisable != tc.disable {
+				t.Fatalf("%+v (managed %v): %+v", tc, managed, got)
+			}
 		}
-	}
-	live.RefreshPending = true
-	if s := systemProxyStatus(live, 18900, nil); s.State != "error" || s.Detail == "" || !s.CanDisable {
-		t.Fatal(s)
-	}
-	live.RefreshPending = false
-	live.Applied = false
-	if s := systemProxyStatus(live, 18900, nil); s.State != "unapplied" || !s.CanDisable || s.CanEnable {
-		t.Fatal(s)
-	}
-	live.Conflict = true
-	if s := systemProxyStatus(live, 18900, nil); s.State != "conflict" || !s.CanDisable || s.CanEnable {
-		t.Fatal(s)
-	}
-	live.Owned = false
-	if s := systemProxyStatus(live, 18900, nil); s.State != "conflict" || s.CanDisable || s.CanEnable {
-		t.Fatal(s)
-	}
-	live.Conflict = false
-	live.PlasmaInherits = true
-	if s := systemProxyStatus(live, 18900, nil); s.State != "off" || s.CanDisable || !s.CanEnable || !s.PlasmaInherits {
-		t.Fatal(s)
-	}
-	if s := systemProxyStatus(live, 18900, errors.New("read failed")); s.State != "error" || s.Detail == "" {
-		t.Fatal(s)
 	}
 }
 
 // Opt in only from a disposable user's local graphical login. This exercises the
-// real user unit, Mihomo, desktop settings and persistent ownership across App instances.
+// real user unit, Mihomo, desktop settings and automatic synchronization across App instances.
 func TestLiveDesktopSystemProxy(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getenv("LAZYCLASH_TEST_DESKTOP_PROXY") != "session" {
 		t.Skip("requires a disposable desktop session and LAZYCLASH_TEST_DESKTOP_PROXY=session")
@@ -176,7 +181,7 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 	check("on", port)
 	port = configure()
 	live, err := sysproxy.Inspect(ctx, a.proxyNamespace())
-	if err != nil || !live.Applied || live.Port != port {
+	if err != nil || !live.Managed || live.Port != port {
 		t.Fatalf("port commit: %+v %v", live, err)
 	}
 	if traffic != nil {
@@ -199,7 +204,7 @@ func runLiveDesktopSystemProxy(t *testing.T, binary string, traffic func(*App, i
 	}
 	testutil.NoError(t, a.Control(ctx, "stop"))
 	live, err = sysproxy.Inspect(ctx, a.proxyNamespace())
-	if err != nil || live.Owned || live.Applied || live.Conflict {
+	if err != nil || live.Managed || live.Mode != "none" {
 		t.Fatalf("stop: %+v %v", live, err)
 	}
 	check("off", 0)

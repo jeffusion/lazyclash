@@ -152,7 +152,7 @@ func (m *Model) overviewContextHelp() string {
 		case "core.toggle":
 			off, on = "dashboard.settings.stop", frame.CoreStartLabel()
 		case "system.toggle":
-			return m.controlActionHelp(m.tr(m.navigationOptions().networkView().DesktopAction()))
+			off, on = "system.disable", "system.enable"
 		case "terminal.toggle":
 			if m.snapshot.TerminalProxy.State != "syncing" && m.navigationOptions().networkView().TerminalStatus().Waiting {
 				return m.controlActionHelp(m.tr("dashboard.network.undo"))

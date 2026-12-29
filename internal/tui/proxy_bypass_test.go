@@ -119,8 +119,7 @@ func TestBypassRulesFoldedDraftAndSave(t *testing.T) {
 
 func TestTerminalOnlyRulesDoNotRequireDesktopReadback(t *testing.T) {
 	b := hostTUNBackend()
-	b.snapshot.Capabilities.SystemProxy.Supported = true
-	b.snapshot.SystemProxy.State = "error"
+	b.snapshot.Capabilities.SystemProxy = app.Capability{Reason: "desktop unavailable"}
 	m := bypassConfigModel(t, b)
 	defer m.stopRuntime()
 	m.activateNetwork(network.TerminalBypassSection)
