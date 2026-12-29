@@ -286,6 +286,41 @@ class PollingTests(unittest.TestCase):
         terminal.screen.setting_control.assert_called_with("TCP Keep Alive", "On ❯")
         self.assertEqual([c.args[0] for c in terminal.key.call_args_list], [b"\r", b"\x12"])
 
+    def test_auth_editor_opens_from_the_saved_row_even_when_the_title_is_repeated(self):
+        open_auth = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["open_auth"]
+        for count, summary in ((0, "Not configured ❯"), (1, "1 user ❯")):
+            with self.subTest(count=count):
+                terminal = Mock()
+                terminal.screen = smoke.Screen(60, 5)
+                terminal.screen.feed(("User Authentication saved\r\n\r\n"
+                                      f"User Authentication    {summary}\r\n"
+                                      "Enter Edit User Authentication").encode())
+                terminal.wait_until.side_effect = lambda ready, *a, **kw: self.assertTrue(ready())
+                open_auth(terminal, count)
+                terminal.click.assert_called_once_with(23, 2)
+                terminal.click_text.assert_not_called()
+                terminal.wait.assert_called_once_with("Add user", timeout=30)
+
+    def test_connections_tab_only_dismisses_an_obscuring_dashboard_timeout(self):
+        module = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))
+        for tab, message, control, dismiss in (
+                ("", "context deadline exceeded", "⚙", True),
+                ("Connections & DNS", "context deadline exceeded", "⚙", False),
+                ("", "Could not publish", "⚙", False),
+                ("", "context deadline exceeded", "—", False)):
+            with self.subTest(tab=tab, message=message, control=control):
+                terminal = Mock()
+                terminal.screen = smoke.Screen(180, 60)
+                terminal.screen.feed(("\x1b[3;174H×" + f"\x1b[6;130H{message}"
+                                      f"\x1b[7;103HPorts & Access    {tab}"
+                                      f"\x1b[23;105HHTTP(S) Listener   {control}").encode())
+                module["open_connections_after_controller"](terminal)
+                if dismiss:
+                    terminal.click.assert_called_once_with(173, 2)
+                else:
+                    terminal.click.assert_not_called()
+                terminal.click_text.assert_called_once_with("Connections & DNS")
+
     def test_controller_toggle_uses_the_restart_wait_only_for_a_running_core(self):
         toggle = runpy.run_path(str(Path(__file__).with_name("settings-restoration-e2e.py")))["toggle_controller"]
         for running in (False, True):

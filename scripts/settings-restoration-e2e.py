@@ -129,8 +129,23 @@ def wait_keepalive_saved(terminal, enabled, *, restart=False):
                        restart=restart, confirmation="TCP Keep Alive saved")
 
 
+def open_connections_after_controller(terminal):
+    # A previous save's dashboard timeout stays visible after the read-only
+    # refresh. Both callers have checked the restored controller first.
+    label = "Connections & DNS"
+    terminal.settle()
+    text = terminal.screen.text()
+    if (label not in text and "Ports & Access" in text
+            and terminal.screen.find_text("context deadline exceeded", last_row=7)
+            and terminal.screen.setting_control("HTTP(S) Listener", "⚙")):
+        close = terminal.screen.find_text("×", last_row=3)
+        if close is not None:
+            terminal.click(*close)
+    terminal.click_text(label)
+
+
 def configure_keepalive(terminal, instance):
-    terminal.click_text("Connections & DNS")
+    open_connections_after_controller(terminal)
     open_keepalive(terminal, True)
     for value in (IDLE, INTERVAL):
         terminal.key(b"\t\x05\x15" + str(value).encode("ascii"))
@@ -140,7 +155,7 @@ def configure_keepalive(terminal, instance):
 
 
 def check_keepalive(terminal, instance, port):
-    terminal.click_text("Connections & DNS")
+    open_connections_after_controller(terminal)
     check_timers(port, True)
     for enabled in (False, True):
         pid = check_saved_keepalive(instance, not enabled)["PID"]
@@ -274,6 +289,17 @@ def check_controller(terminal, instance, settings, tls_port, certificate):
     print("Controller HTTP and HTTPS refused connections while paused. TLS, original key, CORS and DoH restored", flush=True)
 
 
+def auth_summary(count):
+    return ("1 user" if count else "Not configured") + " ❯"
+
+
+def open_auth(terminal, count):
+    # A notification and the footer can repeat the heading after a save.
+    terminal.click(*wait_setting_control(terminal, "User Authentication", auth_summary(count)))
+    terminal.wait("Add user", timeout=30)
+    terminal.settle()
+
+
 def check_auth(terminal, instance, port, origin):
     password = secrets.token_urlsafe(24)
 
@@ -289,16 +315,11 @@ def check_auth(terminal, instance, port, origin):
             if expected == 200:
                 assert response.read() == origin.content["/routed"], "proxy did not reach the local origin"
 
-    def open_auth():
-        terminal.click_text("User Authentication")
-        terminal.wait("Add user")
-        terminal.settle()
-
     def save_accounts(warning, count):
         click_save(terminal)
         terminal.wait(warning)
         terminal.click_text("Apply settings")
-        value = ("1 user" if count else "Not configured") + " ❯"
+        value = auth_summary(count)
         wait_runtime_saved(terminal, lambda text, _: "Add user" not in text and "Apply settings" not in text
                            and terminal.screen.setting_control("User Authentication", value),
                            "User Authentication did not return to the saved row")
@@ -310,7 +331,7 @@ def check_auth(terminal, instance, port, origin):
         request("127.0.0.1", 407)
         request("127.0.0.1", 200, username)
 
-    open_auth()
+    open_auth(terminal, 0)
     terminal.key(b"first\t" + password.encode())
     terminal.click_text("Exceptions")
     terminal.wait("skip-auth-prefixes")
@@ -319,7 +340,7 @@ def check_auth(terminal, instance, port, origin):
     save_accounts("will need a username and password", 1)
     check_policy("first")
 
-    open_auth()
+    open_auth(terminal, 1)
     terminal.click_text("Remove")
     # The disclosure moves up when the last account row disappears.
     terminal.wait("No users configured.")
@@ -331,13 +352,13 @@ def check_auth(terminal, instance, port, origin):
     request(EXEMPT, 200)
     request("127.0.0.1", 200)
 
-    open_auth()
+    open_auth(terminal, 0)
     terminal.click_text("Exceptions")
     terminal.wait("Enter a valid account to edit these networks.")
     terminal.wait(NETWORK)
     terminal.key(b"\x1b")
     terminal.wait_absent("Add user")
-    open_auth()
+    open_auth(terminal, 0)
     terminal.key(b"replacement")
     terminal.key(b"\t" + password.encode())
     save_accounts("will need a username and password", 1)
