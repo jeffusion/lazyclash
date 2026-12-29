@@ -68,7 +68,7 @@ __lazyclash_cleanup() {
 
 __lazyclash_load() {
     # A readonly prompt configuration cannot host an additive hook.
-    local __lc_decl __lc_flags __lc_found=0 __lc_entry __lc_attachment
+    local __lc_decl __lc_flags __lc_attachment
     __lc_decl=$(__lazyclash_declaration PROMPT_COMMAND) || return 1
     __lc_flags=${__lc_decl#declare }; __lc_flags=${__lc_flags%% *}
     case $__lc_flags in *r*) return 1 ;; esac
@@ -90,14 +90,13 @@ __lazyclash_load() {
     # An already exported PROMPT_COMMAND also runs in child shells without
     # the hook. A case statement preserves the previous command's status.
     local __lc_prompt='case ${__lazyclash_dir:-} in ?*) __lazyclash_prompt "$?" && : ;; esac'
-    case $__lc_flags in
-        -a*)
-            for __lc_entry in "${PROMPT_COMMAND[@]}"; do case $__lc_entry in *'__lazyclash_prompt '*) __lc_found=1 ;; esac; done
-            if [ "$__lc_found" = 0 ]; then PROMPT_COMMAND+=( "$__lc_prompt" ); fi
-            ;;
-        *) case ${PROMPT_COMMAND:-} in *'__lazyclash_prompt '*) ;; *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
-}$__lc_prompt" ;; esac ;;
-    esac
+    # Before Bash 5.1 only element zero runs, even for an indexed array.
+    if [[ $__lc_flags == -a* ]] && (( BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 )); then
+        if [[ ${PROMPT_COMMAND[*]-} != *'__lazyclash_prompt '* ]]; then PROMPT_COMMAND+=( "$__lc_prompt" ); fi
+    elif [[ ${PROMPT_COMMAND:-} != *'__lazyclash_prompt '* ]]; then
+        PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
+}$__lc_prompt"
+    fi
     # Bash has no additive EXIT hook; never replace an existing user trap.
     if [ -z "$(trap -p EXIT)" ]; then trap '__lazyclash_cleanup' EXIT; fi
     __lazyclash_sync

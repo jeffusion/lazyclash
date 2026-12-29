@@ -328,14 +328,18 @@ exit 0
 func TestBashPromptArrayAndStatusPreserved(t *testing.T) {
 	script, _ := hookFixture(t, "bash")
 	runHookShell(t, "bash", fmt.Sprintf(`
-if [ "${BASH_VERSINFO[0]}" -lt 5 ] || { [ "${BASH_VERSINFO[0]}" = 5 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then exit 0; fi
 set -a
 PROMPT_COMMAND=('existing_one' 'existing_two')
 . %s || exit 1
 . %s || exit 2
 case $- in *a*) set +a ;; *) exit 7 ;; esac
-[ "${#PROMPT_COMMAND[@]}" = 3 ] || exit 3
-[ "${PROMPT_COMMAND[0]}" = existing_one ] || exit 4
+if (( BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 )); then
+    [ "${#PROMPT_COMMAND[@]}" = 3 ] || exit 3
+    [ "${PROMPT_COMMAND[0]}" = existing_one ] || exit 4
+else
+    [ "${#PROMPT_COMMAND[@]}" = 2 ] || exit 3
+    [[ ${PROMPT_COMMAND[0]} == existing_one$'\n'*'__lazyclash_prompt '* ]] || exit 4
+fi
 [ "${PROMPT_COMMAND[1]}" = existing_two ] || exit 5
 false
 __lazyclash_prompt "$?" && :
