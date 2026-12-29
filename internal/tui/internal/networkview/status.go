@@ -123,7 +123,7 @@ func (o State) TerminalStatus() widget.StatusControl {
 		switch key {
 		case "dashboard.network.temporary":
 			control.HintKey, control.Color = "dashboard.network.temporaryHelp", theme.Accent
-		case "dashboard.network.manual", "network.manualConfig.setup", "network.manualConfig.address":
+		case "network.manualConfig.setup":
 			key = "dashboard.network.manual"
 			control.HintKey = "dashboard.network.manualHelp"
 		}
@@ -179,12 +179,8 @@ func (o State) ManualStatusKey() string {
 		return issue.Reason
 	case o.Snapshot.TerminalProxy.CanStartBash:
 		return "dashboard.status.unknown"
-	case o.Overview:
-		return "dashboard.network.manual"
-	case shellproxy.ManualShell(o.Snapshot.TerminalProxy.Shell):
-		return "network.manualConfig.setup"
 	default:
-		return "network.manualConfig.address"
+		return "network.manualConfig.setup"
 	}
 }
 

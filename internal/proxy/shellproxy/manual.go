@@ -24,7 +24,14 @@ var fishAuthenticated string
 //go:embed scripts/manual-auth.nu
 var nuAuthenticated string
 
+// ManualShell identifies a known shell with a matching close command.
 func ManualShell(shell string) bool { return shell == "dash" || shell == "nu" }
+
+// UsesManualSetup includes unrecognized shells where a paste format can
+// be chosen, but the integration cannot apply bypass rules.
+func (s Status) UsesManualSetup() bool {
+	return s.State == "unsupported" || ManualShell(s.Shell)
+}
 
 func SupportsEnvironmentCommand(format string, authenticated bool) bool {
 	return installerShell(format) || ManualShell(format) || !authenticated && (format == "powershell" || format == "cmd")

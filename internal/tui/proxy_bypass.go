@@ -12,7 +12,6 @@ import (
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/diag"
 	"github.com/nelvko/lazyclash/internal/proxy"
-	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 	"github.com/nelvko/lazyclash/internal/tui/panels/network"
@@ -163,7 +162,7 @@ func (m *Model) bypassDetails(d *modal.Document, scope proxy.BypassScope, value 
 	}
 	if scope == proxy.TerminalBypass && !matches {
 		key := "bypass.terminalTiming"
-		if shellproxy.ManualShell(m.snapshot.TerminalProxy.Shell) {
+		if m.snapshot.TerminalProxy.UsesManualSetup() {
 			key = "bypass.manualTiming"
 		}
 		if m.height >= network.BypassFullHeight {

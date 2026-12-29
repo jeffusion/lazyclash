@@ -302,6 +302,12 @@ func TestBypassPreviewCondensesOnlyCompleteMatches(t *testing.T) {
 	if !strings.Contains(s, "build.example") || !strings.Contains(s, m.tr("bypass.terminalTiming")) || strings.Contains(s, m.tr("bypass.matches")) {
 		t.Fatalf("draft change did not restore comparison:\n%s", s)
 	}
+	previousState := m.snapshot.TerminalProxy.State
+	m.snapshot.TerminalProxy.State = "unsupported"
+	if s = view(); !strings.Contains(s, m.tr("bypass.manualTiming")) || strings.Contains(s, m.tr("bypass.terminalTiming")) {
+		t.Fatalf("an unrecognized shell must explain manual paste:\n%s", s)
+	}
+	m.snapshot.TerminalProxy.State = previousState
 	m.network.Textarea(network.TerminalBypassField).SetValue("")
 	m.snapshot.TerminalBypass.Hidden = true
 	s = view()

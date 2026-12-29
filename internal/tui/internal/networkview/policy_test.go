@@ -98,6 +98,18 @@ func TestTemporaryBashRequiresVerifiedListenerOrStoppedCore(t *testing.T) {
 	check("network.manualConfig.stopped", "", false, 0)
 }
 
+func TestUnrecognizedShellShowsManualSetupForAReadyListener(t *testing.T) {
+	v := State{Locale: i18n.New(i18n.Chinese)}
+	v.Snapshot.Installed, v.Snapshot.Service.Active, v.Snapshot.TerminalPort = true, true, 17891
+	v.Snapshot.TerminalProxy.State = "unsupported"
+	if got := v.ManualStatusKey(); got != "network.manualConfig.setup" {
+		t.Fatalf("unexpected manual status %s", got)
+	}
+	if c := v.TerminalStatus(); c.Label() != v.Locale.T("dashboard.network.manual") || c.Toggle.Enabled() {
+		t.Fatalf("unexpected status or toggle: %+v", c)
+	}
+}
+
 func TestTerminalDiagnosticKeepsPathsAndRejectsStaleDetails(t *testing.T) {
 	v := State{Locale: i18n.New(i18n.Chinese)}
 	path := &fs.PathError{Op: "open", Path: "/home/demo/.bashrc", Err: fs.ErrPermission}

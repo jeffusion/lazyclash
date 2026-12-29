@@ -36,7 +36,7 @@ func (s SystemProxyStatus) BypassApplied() bool {
 func terminalBypassPreview(custom string, status shellproxy.Status) BypassPreview {
 	current, hidden := proxy.DisplayBypass(os.Getenv("no_proxy"), os.Getenv("NO_PROXY"))
 	preview := BypassPreview{Custom: custom, Current: current, Inherited: current, Hidden: hidden}
-	if shellproxy.ManualShell(status.Shell) {
+	if status.UsesManualSetup() {
 		// A manual paste does not merge either list. Keep the observed values in Current.
 		preview.Inherited = ""
 	} else if status.Loaded && status.SessionID != "" {

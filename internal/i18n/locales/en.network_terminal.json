@@ -61,7 +61,7 @@
   "terminal.activateTitle": "First-Time Terminal Proxy Setup",
   "terminal.temporaryTitle": "Enable the proxy in a new session",
   "terminal.temporaryHelp": "This shell cannot switch the proxy automatically.\nEnable now opens Bash with the proxy enabled. Your startup files stay unchanged. Type exit to return.",
-  "network.manualConfig.direct": "Start lazyclash directly from interactive Bash, Zsh or Fish. Running it with sudo cannot enable the proxy for the original user.",
+  "network.manualConfig.direct": "Choose the target shell’s format to copy a command. For automatic switching, start lazyclash directly from interactive Bash, Zsh or Fish. Running with sudo cannot change the original user’s environment.",
   "terminal.useNow": "Enable now",
   "terminal.useNowHelp": "Enable now opens a new shell with the proxy enabled. Type exit to return. To activate this shell, copy the activation command and run it after leaving the TUI.",
   "network.terminalConfig.saving": "Saving the default for new terminals",
