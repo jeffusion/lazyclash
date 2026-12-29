@@ -49,7 +49,7 @@ internal/
   profile/               订阅元数据、原文、来源读取和路径解析
   proxy/                 本地代理端点和共享绕过规则
     shellproxy/          Shell 启动文件、每会话请求和环境恢复
-    sysproxy/            系统代理接管、会话核验和恢复
+    sysproxy/            桌面代理读写、会话核验和同步
   selfupdate/            lazyclash 自身的发行包检查、验证与替换
   service/               systemd 服务和 Linux 内置托管
     tun/                 Linux 授权、按网络命名空间协调原生 TUN、资源核验与异常恢复
@@ -61,7 +61,7 @@ scripts/                 Linux、PTY、打包和端到端验证
 
 `main` 进入 `cli`，无子命令且具备终端时进入 TUI。两种入口直接调用 `app` 的共享用例。配置校验和实例归属由应用用例统一执行。终端框架和翻译资源由表现层使用。[依赖检查](../internal/architecture_test.go) 约束生产包的导入方向。页面可以使用同一页面的子包。跨页面、跨面板操作交给根 TUI 协调。`layout` 和 `theme` 不依赖其他项目包。
 
-`proxy` 提供本机监听端点与公共绕过规则。`shellproxy` 和 `sysproxy` 分别管理 Shell 会话和操作系统代理。Mihomo 节点、代理组及选择协议归 `mihomo/controller`，代理组浏览和延迟测试界面归 `tui/pages/proxies`。
+`proxy` 提供本机监听端点与公共绕过规则。`shellproxy` 和 `sysproxy` 分别管理 Shell 会话和操作系统代理。`sysproxy` 自行核验本地登录，按桌面选择 KConfig 或 GSettings，封装写入、核验和中断恢复。开关由实际地址决定。自动同步还要求本实例写入的整组配置保持不变。[系统代理设计](desktop-proxy-design.md)介绍选型与限制。Mihomo 节点、代理组及选择协议归 `mihomo/controller`，代理组浏览和延迟测试界面归 `tui/pages/proxies`。
 
 顶层 `upgrade` 和仪表盘的「关于」共用 `app/client_update.go`，由 `selfupdate` 识别客户端来源、验证发行包并替换标准安装路径中的客户端。更新不依赖实例服务。公开的 `on` 和 `off` 操作当前终端。`core` 下的 `start`、`stop`、`restart`、`enable`、`disable`、`install`、`upgrade` 和 `uninstall` 管理当前实例的 Mihomo。只有执行具体操作时才初始化实例，直接运行 `core` 显示该组帮助。`status` 和 `doctor` 保留在顶层。`doctor --recover-permission` 用于显式恢复中断的管理员授权。服务钩子、Shell 钩子和一次性授权入口保持隐藏。
 
@@ -175,7 +175,7 @@ TUI 操作后的状态刷新默认限时 8 秒。在慢速设备上，节点读�
 
 代理集合更新返回并通过复核后再次更新修订号。若发出请求后取消，客户端会用单独的 250 毫秒超时尝试复核同一来源并更新修订号，仍报告结果未确认，不重发请求。
 
-发布快照前重新进入实例锁，执行待处理的恢复，核对安装、进程、配置代、文件摘要和代理变更记录。停机时只返回最新本地状态。来源变化时最多重读一次，连续变化则报告错误。偏好、停止意图与订阅详情在最后一次核对时读取。首次运行标记、终端端点发布和系统代理协调都在锁内完成。Mihomo 的 Unix 监听使用 HTTP 服务处理 REST 和 WebSocket 两种调用。[Mihomo v1.19.33 控制器实现](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/hub/route/server.go#L251-L295)
+发布快照前重新进入实例锁，执行待处理的恢复，核对安装、进程、配置代、文件摘要和代理变更记录。停机时只返回最新本地状态。来源变化时最多重读一次，连续变化则报告错误。偏好、停止意图与订阅详情在最后一次核对时读取。首次运行标记、终端端点发布和桌面自动同步都在锁内完成。主动关闭桌面代理只需桌面侧的互斥锁。Mihomo 的 Unix 监听使用 HTTP 服务处理 REST 和 WebSocket 两种调用。[Mihomo v1.19.33 控制器实现](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/hub/route/server.go#L251-L295)
 
 实时监控由 `app.StreamRuntime` 提供一个共享会话，分别保持 `/traffic`、`/memory`、`/connections`、`/logs` 四条独立 WebSocket；每个接口在应用内只有一个读取者，概览、连接页和日志页读取各自所需的最新数据。四类数据独立接收、记录时间并发布，不等待其他来源返回。每次内存连接只跳过一次 Mihomo 的人工首帧零；累计值直接取流量帧中的内核计数，不积分速率。流量、内存及连接源超过八秒无帧视为不可用，日志可无限静默；每个失败来源独立退避重连，成功握手单独通知，不伪造数据。版本在独立任务中按内核实例缓存；配置、代理和规则仍按需或必要低频刷新。
 

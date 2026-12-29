@@ -83,7 +83,7 @@ func (m *Model) controlCompletion(result resultMsg) (string, bool) {
 	case strings.HasPrefix(key, "system-proxy:"):
 		p := s.SystemProxy
 		if !s.Capabilities.SystemProxy.Supported || key == "system-proxy:enable" && p.State != "on" ||
-			key == "system-proxy:disable" && (p.CanDisable || p.State != "off" && p.State != "conflict") {
+			key == "system-proxy:disable" && (p.CanDisable || p.State != "off") {
 			return m.tr("system.unconfirmed"), true
 		}
 	case s.TUNError != "" && (key == "service.start" || key == "service.restart"):

@@ -170,7 +170,7 @@ func TestTUNImageFailureRequiresAdministratorReview(t *testing.T) {
 			testutil.NoError(t, os.Remove(image))
 			testutil.NoError(t, os.Mkdir(image, 0700))
 		}
-		err := m.verifyCoreImage(t.Context(), image)
+		_, err := m.verifyCoreImage(t.Context(), image)
 		var issue *diag.Error
 		if !errors.As(err, &issue) || issue.Code != "diagnostic.tun.coreImage" {
 			t.Fatalf("missing approval context for %s: %v", cause, err)
@@ -182,10 +182,16 @@ func TestTUNImageFailureRequiresAdministratorReview(t *testing.T) {
 	}
 	testutil.NoError(t, os.Remove(image))
 	testutil.NoError(t, os.WriteFile(image, approved, 0700))
-	testutil.NoError(t, m.verifyCoreImage(t.Context(), image))
+	verified, err := m.verifyCoreImage(t.Context(), image)
+	testutil.NoError(t, err)
+	info, err := os.Stat(image)
+	testutil.NoError(t, err)
+	if !os.SameFile(verified, info) {
+		t.Fatal("verified file does not identify the authorized image")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := m.verifyCoreImage(ctx, image); !errors.Is(err, context.Canceled) {
+	if _, err := m.verifyCoreImage(ctx, image); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation reported as an invalid image: %v", err)
 	}
 }

@@ -365,14 +365,14 @@ func TestOverviewDesktopSwitchOnlyMovesAfterReadback(t *testing.T) {
 	}
 	expectThemeColor(t, "clicked desktop row", themeViewCells(m).CellAt(hit.X-1, hit.Y).Style.Bg, theme.Panel)
 	if !strings.Contains(ansi.Strip(m.screen), m.tr("system.disable")) {
-		t.Fatal("the focused desktop switch must describe restoring prior settings")
+		t.Fatal("the focused desktop switch must describe turning the proxy off")
 	}
-	b.snapshot.SystemProxy.State = "conflict"
+	b.snapshot.SystemProxy = app.SystemProxyStatus{State: "off", Mode: "auto", CanEnable: true, CanDisable: true}
 	m.adoptSnapshot(b.snapshot)
 	m.layout()
 	m.syncSwitchMotion()
-	if m.switchMotion.position(hit.ID) != nil || hasAction(m.targets, hit.ID) || !hasAction(m.targets, "network.systemDetails") || !hasAction(m.targets, "network.configure") {
-		t.Fatal("external desktop changes must disable the switch and keep configuration available")
+	if m.switchMotion.position(hit.ID) != nil || !hasAction(m.targets, hit.ID) || !hasAction(m.targets, "network.systemDetails") || !hasAction(m.targets, "network.configure") {
+		t.Fatal("external desktop changes must leave the switch and details available")
 	}
 }
 

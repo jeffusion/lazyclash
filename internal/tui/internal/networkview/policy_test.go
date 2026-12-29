@@ -170,9 +170,9 @@ func TestDetailsRemainDistinctFromNetworkControl(t *testing.T) {
 	}
 	v.Snapshot.Installed = false
 	v.Snapshot.Capabilities.SystemProxy.Supported = true
-	v.Snapshot.SystemProxy = app.SystemProxyStatus{State: "conflict", CanDisable: true}
-	if !slices.Equal(v.Details(), rows[1:2]) || v.FirstDetail() != rows[1].ID || v.DesktopAction() != "system.release" {
-		t.Fatal("only the owned desktop may be released after uninstall")
+	v.Snapshot.SystemProxy = app.SystemProxyStatus{State: "off", Mode: "auto", CanDisable: true}
+	if !slices.Equal(v.Details(), rows[1:2]) || v.FirstDetail() != rows[1].ID || v.DesktopAction() != "system.disable" {
+		t.Fatal("the desktop can still be switched off after uninstall")
 	}
 }
 

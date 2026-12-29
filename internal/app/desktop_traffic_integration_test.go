@@ -1,8 +1,6 @@
 package app
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
 	"bufio"
 	"context"
 	"encoding/json"
@@ -18,35 +16,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
-// One GIO client and resolver live across all proxy changes. A KDE fixture can
-// supply an equivalent KIO application using the same line-oriented protocol.
-const gioTrafficClient = `
-import sys
-from urllib.parse import urlsplit
-from gi.repository import Gio, GLib
-client = Gio.SocketClient.new()
-client.set_timeout(12)
-client.set_proxy_resolver(Gio.ProxyResolver.get_default())
-print("ready", flush=True)
-for line in sys.stdin:
-    ctx = GLib.MainContext.default()
-    while ctx.pending():
-        ctx.iteration(False)
-    url = urlsplit(line.strip())
-    conn = client.connect_to_uri(line.strip(), url.port, None)
-    try:
-        request = f"GET {url.path} HTTP/1.0\r\nHost: {url.netloc}\r\nConnection: close\r\n\r\n"
-        conn.get_output_stream().write_all(request.encode("ascii"), None)
-        body = bytearray()
-        while data := conn.get_input_stream().read_bytes(4096, None).get_data():
-            body.extend(data)
-        print(body.partition(b"\r\n\r\n")[2].decode("ascii"), flush=True)
-    finally:
-        conn.close(None)
-`
-
+// Keep each native GIO, Qt or KIO process alive across every change.
 func TestLiveDesktopProxyTraffic(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Getenv("LAZYCLASH_TEST_DESKTOP_TRAFFIC") != "1" {
 		t.Skip("requires a disposable local Linux desktop login")
@@ -55,8 +29,29 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("requires LAZYCLASH_TEST_MIHOMO pointing to an absolute executable path")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
+	var probes []func(*App, int)
+	for _, helper := range filepath.SplitList(os.Getenv("LAZYCLASH_TEST_DESKTOP_CLIENT")) {
+		probes = append(probes, desktopProbe(t, helper))
+	}
+	if len(probes) == 0 {
+		t.Fatal("set LAZYCLASH_TEST_DESKTOP_CLIENT to one or more native client paths")
+	}
+	runLiveDesktopSystemProxy(t, binary, func(a *App, port int) {
+		for _, probe := range probes {
+			probe(a, port)
+		}
+	})
+}
+
+func desktopProbe(t *testing.T, helper string) func(*App, int) {
+	t.Helper()
+	if !filepath.IsAbs(helper) {
+		t.Fatal("desktop client must be an absolute executable path")
+	}
+	// The client must outlive installation and service restarts on an
+	// emulated desktop. Each traffic probe has its own deadline below.
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
 	ip := desktopTrafficAddress(t)
 	route, err := exec.CommandContext(ctx, "ip", "-4", "route", "get", ip).Output()
 	if err != nil || !strings.Contains(string(route), " dev lo ") {
@@ -90,14 +85,8 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 		}
 	})}
 	go server.Serve(origin)
-	defer server.Close()
-	client := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", gioTrafficClient)
-	if helper := os.Getenv("LAZYCLASH_TEST_DESKTOP_CLIENT"); helper != "" {
-		if !filepath.IsAbs(helper) {
-			t.Fatal("desktop client must be an absolute path")
-		}
-		client = exec.CommandContext(ctx, helper)
-	}
+	t.Cleanup(func() { server.Close() })
+	client := exec.CommandContext(ctx, helper)
 	input, err := client.StdinPipe()
 	testutil.NoError(t, err)
 	// The harness owns its GUI subprocesses and uses EOF to close them.
@@ -107,7 +96,7 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 	out, err := client.StdoutPipe()
 	testutil.NoError(t, err)
 	testutil.NoError(t, client.Start())
-	defer func() { cancel(); client.Wait() }()
+	t.Cleanup(func() { cancel(); client.Wait() })
 	replies := make(chan string, 1)
 	go func() {
 		defer close(replies)
@@ -120,13 +109,34 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 			}
 		}
 	}()
-	if <-replies != "ready" {
+	reply := func(timeout time.Duration) string {
+		t.Helper()
+		select {
+		case line, ok := <-replies:
+			if !ok {
+				t.Fatal("desktop client closed its output")
+			}
+			return line
+		case <-time.After(timeout):
+			t.Fatal("desktop client response timed out")
+			return ""
+		}
+	}
+	if reply(30*time.Second) != "ready" {
 		t.Fatal("persistent desktop client did not start")
 	}
 	t.Logf("desktop client %s PID %d, guest origin %s", filepath.Base(client.Path), client.Process.Pid, origin.Addr())
-	runLiveDesktopSystemProxy(t, binary, func(a *App, port int) {
+	first := true
+	return func(a *App, port int) {
 		t.Helper()
-		limit := time.Now().Add(6 * time.Second)
+		start := time.Now()
+		limit := start.Add(6 * time.Second)
+		// KIO spawns its first worker on demand. Only the initial direct
+		// baseline includes cold startup. All settings changes keep 6 s.
+		if first && port == 0 {
+			limit = time.Now().Add(30 * time.Second)
+		}
+		first = false
 		for attempt := 0; ; attempt++ {
 			path := prefix + randomID()
 			if _, err := fmt.Fprintln(input, "http://"+origin.Addr().String()+path); err != nil {
@@ -160,19 +170,22 @@ func TestLiveDesktopProxyTraffic(t *testing.T) {
 				}
 				return desktopConnectionPort(t, ctx, a, origin.Addr().(*net.TCPAddr), port)
 			}()
-			if <-replies != path {
+			if reply(6*time.Second) != path {
 				t.Fatal("client did not receive the fresh origin response")
 			}
 			if observed == strconv.Itoa(port) {
-				t.Logf("guest origin %s, /connections observed mixed inbound %s (0 = direct), retries=%d", origin.Addr(), observed, attempt)
+				t.Logf("%s PID %d, guest origin %s, /connections observed mixed inbound %s (0 = direct), retries=%d, elapsed=%v", filepath.Base(helper), client.Process.Pid, origin.Addr(), observed, attempt, time.Since(start).Round(time.Millisecond))
 				return
+			}
+			if attempt == 0 {
+				t.Logf("first request used inbound %s, want %d", observed, port)
 			}
 			if time.Now().After(limit) {
 				t.Fatalf("held request on mixed inbound %s, want %d", observed, port)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-	})
+	}
 }
 
 func desktopTrafficAddress(t *testing.T) string {
@@ -198,7 +211,7 @@ func desktopConnectionPort(t *testing.T, ctx context.Context, a *App, target *ne
 			return (&net.Dialer{}).DialContext(ctx, "unix", a.controlSocket())
 		},
 	}
-	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	testutil.NoError(t, err)
 	defer resp.Body.Close()

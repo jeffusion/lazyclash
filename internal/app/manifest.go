@@ -129,6 +129,7 @@ func readGenerationRecipeSource(dir string, m *manifest, rootOwned bool) error {
 type deployedConfig struct {
 	target, manifestSHA string
 	raw                 []byte
+	binary              os.FileInfo // The file actually hashed under this lock.
 }
 
 // Keep one parsed result per App. The manifest digest covers the saved
@@ -252,7 +253,8 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 		return m, deployedConfig{}, err
 	}
 	bin, _, _ := a.paths()
-	if err := m.verifyCoreImage(ctx, bin); err != nil {
+	deployed.binary, err = m.verifyCoreImage(ctx, bin)
+	if err != nil {
 		return m, deployedConfig{}, err
 	}
 	m.Listeners.CoreOS = installedCoreOS(bin)
@@ -271,30 +273,41 @@ func (a *App) readGeneration(ctx context.Context, target string) (manifest, depl
 
 // A missing ACL can make the image unreadable before the usual grant
 // check runs. Do not offer a repair that would execute an unverified file.
-func (m manifest) verifyCoreImage(ctx context.Context, bin string) error {
-	err := m.checkCoreDigest(ctx, bin)
+func (m manifest) verifyCoreImage(ctx context.Context, bin string) (os.FileInfo, error) {
+	info, err := m.checkCoreDigest(ctx, bin)
 	if m.networkAdmin && err != nil && ctx.Err() == nil {
-		return diag.New("diagnostic.tun.coreImage", "Cannot verify the authorized Mihomo binary. Have an administrator check the protected image and its ACL before authorizing TUN again. %w", err)
+		return nil, diag.New("diagnostic.tun.coreImage", "Cannot verify the authorized Mihomo binary. Have an administrator check the protected image and its ACL before authorizing TUN again. %w", err)
 	}
-	return err
+	return info, err
 }
 
-func (m manifest) checkCoreDigest(ctx context.Context, bin string) error {
+// Verify and identify the same open file. A later lookup by path could
+// identify an unverified replacement when checking listener ownership.
+func (m manifest) checkCoreDigest(ctx context.Context, bin string) (os.FileInfo, error) {
 	info, err := os.Lstat(bin)
 	if err != nil {
-		return diag.New("diagnostic.installation.binaryUnavailable", "installation binary is unavailable: %v", err)
+		return nil, diag.New("diagnostic.installation.binaryUnavailable", "installation binary is unavailable: %v", err)
 	}
 	if !info.Mode().IsRegular() {
-		return diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
+		return nil, diag.New("diagnostic.installation.binaryRegular", "installed binary is not a regular file")
 	}
-	hash, err := fileDigestContext(ctx, bin)
+	f, err := os.Open(bin)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if hash != m.BinarySHA {
-		return diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	hash, err := hashContents(contextReader{ctx, f})
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, opened) || hash != m.BinarySHA {
+		return nil, diag.New("diagnostic.installation.binaryModified", "installed binary was modified; refusing to operate")
+	}
+	return opened, nil
 }
 
 func (a *App) readGenerationConfig(target, sha string) ([]byte, error) {

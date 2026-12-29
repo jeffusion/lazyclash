@@ -269,6 +269,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.renderLayout()
 		return m.syncNotificationTimers(time.Now())
 	case tea.FocusMsg:
+		// Another client may have changed the desktop while this terminal
+		// was in the background. Reuse the next verified status read.
+		if m.blurred && m.snapshotReady && m.snapshot.Capabilities.SystemProxy.Supported &&
+			(m.page == "overview" || m.page == "settings") {
+			m.runtime.refreshNeeded = true
+		}
 		m.blurred = false
 	case tea.BlurMsg:
 		m.blurred = true

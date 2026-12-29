@@ -280,7 +280,7 @@ func (m *Model) activateNetwork(id string) tea.Cmd {
 		}
 	}
 	switch id {
-	case "system.enable", "system.disable", "system.release", "system.cleanup":
+	case "system.enable", "system.disable":
 		if p.Open && p.Kind == "system" && id == m.navigationOptions().networkView().DesktopAction() {
 			m.closeNetwork()
 			return m.systemProxyAction(id == "system.enable")

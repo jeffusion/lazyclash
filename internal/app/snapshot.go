@@ -13,6 +13,7 @@ import (
 	"github.com/nelvko/lazyclash/internal/prefs"
 	"github.com/nelvko/lazyclash/internal/proxy"
 	"github.com/nelvko/lazyclash/internal/proxy/shellproxy"
+	"github.com/nelvko/lazyclash/internal/proxy/sysproxy"
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/store"
@@ -183,7 +184,7 @@ func (a *App) snapshot(ctx context.Context, previous *ConfigSource) (Snapshot, e
 				observed = read.config
 				if read.deferPortDisable && observed.MixedPort != nil && *observed.MixedPort == 0 {
 					// Unknown to endpoint publication only. Zero would revoke
-					// shell requests and restore an owned desktop proxy.
+					// shell requests and turn off the desktop proxy we set.
 					observed.MixedPort = nil
 				}
 			case out.Installed && out.ServiceError != "":
@@ -413,8 +414,23 @@ func (a *App) publishSnapshotLocked(ctx context.Context, out *Snapshot, m manife
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	desktopBypass := saved.BypassRules.For(proxy.SystemBypass)
-	out.Capabilities.SystemProxy, out.SystemProxy = a.observeSystemProxy(ctx, desktopPort, desktopBypass)
-	out.SystemProxy.Bypass.Custom = desktopBypass
+	// Both consumers use the same local SOCKS negotiation. A credentialed
+	// shell endpoint is not suitable for desktop applications.
+	mixed := out.MixedPort
+	if observed.MixedPort != nil {
+		mixed = *observed.MixedPort
+	}
+	if desktopPort > 0 && (probeErr != nil || endpoint.AuthHash != "") {
+		desktopPort = -1
+		if probeErr == nil {
+			probeErr = errTerminalAuthRequired
+		}
+	}
+	custom := saved.BypassRules.For(proxy.SystemBypass)
+	actual, desktopErr := sysproxy.Reconcile(ctx, a.proxyNamespace(), desktopPort, custom)
+	if actual.Mode != "" && desktopErr == nil {
+		desktopErr = probeErr
+	}
+	out.Capabilities.SystemProxy, out.SystemProxy = systemProxyStatus(actual, mixed, desktopPort, custom, desktopErr)
 	return endpointErr, ctx.Err()
 }

@@ -20,6 +20,8 @@
 
 Manage proxies on your Linux machine or [connect over SSH](https://lazyclash.pages.dev/en/guide/ssh/) from a Mac, Windows PC or another Linux machine. When you connect remotely, both lazyclash and Mihomo run on the Linux server. No desktop environment is required.
 
+On KDE Plasma, GNOME and other supported Linux desktops, use the [system proxy](docs/desktop-proxy.md) switch in a local terminal to send desktop-aware apps through Mihomo. Turning it on replaces the current proxy. Turning it off leaves the desktop proxy off. No Python or Qt bindings are required.
+
 Open **Proxies** and hover over a node card. Click the lightning bolt or latency reading in the upper right to test latency. Click the card body to switch nodes. With the keyboard, use the arrow keys to focus a node, `t` to test latency, and `Enter` to switch.
 
 ## Installation

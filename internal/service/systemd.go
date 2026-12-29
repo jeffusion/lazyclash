@@ -597,15 +597,13 @@ func (s *Systemd) reloadInstalled(ctx context.Context) error {
 
 const unitOwnershipFields = "FragmentPath,DropInPaths,NeedDaemonReload"
 
-// InspectOwned obtains the process and the loaded unit definition from
-// the same manager reply. Use this for observations, never as a receipt
-// authorizing a later change. A failed check returns no process.
+// InspectOwned also reports the user manager's linger policy.
 func (s *Systemd) InspectOwned(ctx context.Context, bin, config, data string) (Status, error) {
 	return s.inspectOwned(ctx, bin, config, data, true)
 }
 
-// InspectOwnedProcess checks the same loaded unit and files as InspectOwned
-// without asking the login manager about autostart policy.
+// InspectOwnedProcess checks ownership and process state in one manager
+// reply, without querying autostart policy. The result is a point-in-time observation.
 func (s *Systemd) InspectOwnedProcess(ctx context.Context, bin, config, data string) (Status, error) {
 	return s.inspectOwned(ctx, bin, config, data, false)
 }

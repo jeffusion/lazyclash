@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -13,27 +12,54 @@ import (
 	"github.com/nelvko/lazyclash/internal/app"
 	"github.com/nelvko/lazyclash/internal/i18n"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
-	"github.com/nelvko/lazyclash/internal/tui/pages/settings"
 )
 
 type systemProxyBackend struct {
 	*fakeBackend
 	requests []bool
-	external bool
+}
+
+func TestUnsupportedSystemProxyShowsLocalizedReason(t *testing.T) {
+	for _, lang := range []string{i18n.English, i18n.Chinese} {
+		b := hostTUNBackend()
+		b.snapshot.Capabilities.SystemProxy = app.Capability{Reason: i18n.New(i18n.English).T("diagnostic.systemProxy.policy")}
+		b.snapshot.SystemProxy = app.SystemProxyStatus{Desktop: "GNOME"}
+		m := ready(b)
+		m.locale = i18n.New(lang)
+		doc := modal.Document{Width: 160, Locale: m.locale}
+		actions := m.systemProxyDocument(&doc)
+		m.stopRuntime()
+		text := ansi.Strip(strings.Join(doc.Lines, "\n"))
+		if len(actions) != 1 || actions[0].ID != "ports.cancel" || !strings.Contains(text, "GNOME") ||
+			!strings.Contains(text, m.tr("diagnostic.systemProxy.policy")) || strings.Contains(text, m.tr("bypass.offline")) {
+			t.Fatalf("unavailable proxy (%s) %v\n%s", lang, actions, text)
+		}
+	}
 }
 
 func (b *systemProxyBackend) SetSystemProxy(_ context.Context, enabled bool) error {
 	b.requests = append(b.requests, enabled)
 	s := &b.snapshot.SystemProxy
-	if b.external {
-		s.State, s.CanDisable, s.CanEnable = "conflict", true, false
-		return errors.New("desktop settings changed externally")
-	}
-	s.State, s.CanDisable, s.CanEnable = "off", enabled, !enabled
+	s.CanEnable, s.CanDisable = b.snapshot.Installed && !enabled, enabled
+	s.State, s.Mode, s.Address = "off", "none", ""
 	if enabled {
-		s.State = "on"
+		s.State, s.Mode, s.Address = "on", "manual", "127.0.0.1:7890"
 	}
 	return nil
+}
+
+func TestSystemProxyRefreshOnDesktopReturn(t *testing.T) {
+	b := hostTUNBackend()
+	b.snapshot.Capabilities.SystemProxy.Supported = true
+	b.snapshot.SystemProxy = app.SystemProxyStatus{State: "off", CanEnable: true}
+	m := ready(b)
+	defer m.stopRuntime()
+	b.snapshot.SystemProxy = app.SystemProxyStatus{Mode: "manual", State: "on", CanDisable: true}
+	m, cmd := update(m, tea.BlurMsg{}, tea.FocusMsg{})
+	m, _ = update(m, awaitMessage(t, cmd, func(msg tea.Msg) bool { _, ok := msg.(coreStatusMsg); return ok }))
+	if m.snapshot.SystemProxy.State != "on" {
+		t.Fatal("stale desktop proxy after switching back to the terminal")
+	}
 }
 
 func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
@@ -54,10 +80,6 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 		t.Fatalf("unexpected desktop controls: %v", m.network.Controls)
 	}
 	m.layout()
-	if screen := ansi.Strip(m.screen); !strings.Contains(screen, "KDE Plasma") ||
-		!strings.Contains(screen, strings.Fields(m.tr("system.plasmaReload"))[0]) {
-		t.Fatal("the Plasma details did not explain application reloads")
-	}
 	m, _ = update(m, special(tea.KeyEscape), special(tea.KeyEscape))
 	if m.page != "overview" || m.focus != "network.configure" {
 		t.Fatalf("Escape lost the overview entry: %s %s", m.page, m.focus)
@@ -80,7 +102,7 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 		if !strings.Contains(details, m.tr("system.scope")) {
 			t.Fatal("system proxy details must explain which apps use it")
 		}
-		if status.Label() != label || !strings.Contains(details, label) {
+		if status.Label() != label || want && !strings.Contains(details, "127.0.0.1:7890") || !want && !strings.Contains(details, label) {
 			t.Fatalf("desktop summary and details should both show %q after readback", label)
 		}
 		control := status.Toggle
@@ -92,12 +114,6 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 	if !slices.Equal(b.requests, []bool{true, false}) {
 		t.Fatalf("incorrect desktop requests: %v", b.requests)
 	}
-	b.external = true
-	cmd := m.activate("system.toggle")
-	m, _ = update(m, actionCmd(t, cmd)())
-	if m.failure == "" || m.navigationOptions().networkView().DesktopAction() != "system.release" {
-		t.Fatal("an external change was shown as a successful enable")
-	}
 	b.snapshot.Capabilities.SystemProxy.Supported = false
 	m.adoptSnapshot(b.snapshot)
 	if m.activate("system.toggle") != nil || hasAction(overviewFrame(m.navigationOptions()).Card("overview.card.dashboard.overview.network", 80).Targets, "system.toggle") {
@@ -105,121 +121,52 @@ func TestSystemProxyRoundTripUsesDesktopReadback(t *testing.T) {
 	}
 }
 
-func TestUninstalledCoreCanReleaseOwnedDesktopSettings(t *testing.T) {
-	b := &systemProxyBackend{fakeBackend: hostTUNBackend()}
-	b.snapshot.Installed = false
-	b.snapshot.Capabilities.SystemProxy.Supported = true
-	b.snapshot.SystemProxy = app.SystemProxyStatus{Desktop: "GNOME", State: "conflict", CanDisable: true}
-	m := ready(b.fakeBackend)
-	defer m.stopRuntime()
-	m.backend, m.page, m.focus = b, "settings", "network.systemDetails"
-	m.width, m.height = 120, 32
-	m.layout()
-	card := settings.NetworkCard(m.navigationOptions().settingsView(), 80)
-	if !hasAction(card.Targets, m.focus) || len(card.Targets) != 1 {
-		t.Fatalf("expected the remaining desktop receipt only: %v", card.Targets)
-	}
-	m.activate(m.focus)
-	m.layout()
-	if !m.network.Open || m.network.Focus != "ports.cancel" || !hasAction(m.targets, "system.release") ||
-		!strings.Contains(ansi.Strip(m.screen), m.tr("system.keepExternal")) {
-		t.Fatal("external changes are missing their explicit release action")
-	}
-	cmd := m.activateNetwork("system.release")
-	m, _ = update(m, actionCmd(t, cmd)())
-	if !slices.Equal(b.requests, []bool{false}) || m.network.Open || m.focus != "install" ||
-		len(settings.NetworkCard(m.navigationOptions().settingsView(), 80).Targets) != 0 {
-		t.Fatal("release did not clear the residual desktop settings entry")
-	}
-}
-
-func TestSystemProxyVisibilityAndUnknownState(t *testing.T) {
+func TestOtherProxyLooksOffAndCanBeDisabledWithoutCore(t *testing.T) {
 	for _, lang := range []string{i18n.English, i18n.Chinese} {
-		o := dashboardOptions{Snapshot: hostTUNBackend().snapshot, Locale: i18n.New(lang)}
-		o.Snapshot.TerminalProxy.State = "off"
-		o.Snapshot.SystemProxy = app.SystemProxyStatus{State: "unavailable", CanDisable: true}
-		for _, width := range []int{16, 36, 80} {
-			if hasAction(overviewFrame(o).Card("overview.card.dashboard.overview.network", width).Targets, "system.toggle") || !hasAction(settings.NetworkCard(o.settingsView(), width).Targets, "network.systemDetails") {
-				t.Fatal("headless session must expose saved settings without a desktop switch")
+		for _, installed := range []bool{true, false} {
+			b := &systemProxyBackend{fakeBackend: hostTUNBackend()}
+			b.snapshot.Installed = installed
+			b.snapshot.Capabilities.SystemProxy.Supported = true
+			b.snapshot.SystemProxy = app.SystemProxyStatus{State: "off", Desktop: "GNOME", Mode: "manual", Address: "proxy.example:3128", CanDisable: true, CanEnable: installed}
+			m := ready(b.fakeBackend)
+			m.backend, m.width, m.height, m.locale = b, 100, 30, i18n.New(lang)
+			m.page, m.focus = "settings", "network.systemDetails"
+			m.layout()
+			if text := ansi.Strip(m.screen); strings.Contains(text, "proxy.example") || strings.Contains(text, m.tr("system.mode.manual")) || hasAction(m.targets, "system.toggle") != installed {
+				t.Fatalf("extra information or incorrect switch in the proxy row\n%s", text)
 			}
-			o.Snapshot.Capabilities.SystemProxy.Supported = true
-			for _, state := range []string{"unavailable", "unapplied", "conflict"} {
-				o.Snapshot.SystemProxy.State = state
-				card := overviewFrame(o).Card("overview.card.dashboard.overview.network", width)
-				assertRegions(t, card.Targets, width, len(card.Lines))
-				if hasAction(card.Targets, "system.toggle") || hasAction(card.Targets, "system.details") || !hasAction(card.Targets, "network.configure") || !strings.Contains(ansi.Strip(strings.Join(card.Lines, "\n")), o.Locale.T("system.summary."+state)) {
-					t.Fatalf("%s, width %d: desktop %q needs a visible status and a disabled switch", lang, width, state)
-				}
+			m, _ = update(m, special(tea.KeyEnter))
+			m.layout()
+			if !m.network.Open || m.network.Focus != "ports.cancel" || !slices.Equal(m.network.Controls, []string{"ports.cancel", "system.disable"}) || !strings.Contains(ansi.Strip(m.screen), "proxy.example:3128") {
+				t.Fatalf("incorrect external desktop actions %v\n%s", m.network.Controls, ansi.Strip(m.screen))
 			}
-			o.Snapshot.SystemProxy.State = "error"
-			o.Snapshot.SystemProxy.CanDisable = false
-			if hasAction(overviewFrame(o).Card("overview.card.dashboard.overview.network", width).Targets, "system.toggle") || !hasAction(settings.NetworkCard(o.settingsView(), width).Targets, "network.systemDetails") {
-				t.Fatal("failed desktop readback must leave only the settings diagnostic")
+			m, cmd := clickTarget(t, m, "system.disable")
+			m, _ = update(m, actionCmd(t, cmd)())
+			if !slices.Equal(b.requests, []bool{false}) || m.network.Open || m.snapshot.SystemProxy.CanDisable {
+				t.Fatal("desktop proxy was not turned off")
 			}
-			o.Snapshot.Capabilities.SystemProxy.Supported = false
-			o.Snapshot.SystemProxy.CanDisable = true
+			m.stopRuntime()
 		}
 	}
 }
 
-func TestSystemProxyOverviewRequiresExplicitDesktopRecovery(t *testing.T) {
-	for _, tc := range []struct {
-		name, state, action string
-		owned               bool
-	}{
-		{"external edit", "conflict", "system.release", true},
-		{"original settings", "unapplied", "system.cleanup", true},
-		{"endpoint lost", "unavailable", "system.disable", true},
-		{"another owner", "conflict", "", false},
-		{"unknown owner", "error", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b := &systemProxyBackend{fakeBackend: hostTUNBackend()}
-			b.snapshot.Capabilities.SystemProxy.Supported = true
-			b.snapshot.SystemProxy = app.SystemProxyStatus{Desktop: "GNOME", State: tc.state, CanDisable: tc.owned}
-			m := ready(b.fakeBackend)
-			defer m.stopRuntime()
-			m.width, m.height, m.backend, m.focus = 120, 36, b, "network.configure"
-			m.layout()
-			if m.activate("system.toggle") != nil || hasAction(m.targets, "system.toggle") {
-				t.Fatal("a stale toggle could modify the desktop")
-			}
-			m, _ = clickTarget(t, m, "network.configure")
-			m, _ = clickTarget(t, m, "network.systemDetails")
-			m.layout()
-			if !m.network.Open || m.network.Kind != "system" || m.network.Focus != "ports.cancel" || m.busy || len(b.requests) != 0 {
-				t.Fatal("click must only open details, focused on Close")
-			}
-			m, _ = update(m, special(tea.KeyEscape))
-			if m.network.Open || m.focus != "network.systemDetails" || m.busy {
-				t.Fatal("Escape did not return to desktop details in settings")
-			}
-			m, _ = update(m, special(tea.KeyEnter))
-			m.layout()
-			if !m.network.Open || m.busy || len(b.requests) != 0 {
-				t.Fatal("keyboard entry must also only open details")
-			}
-			for _, id := range []string{"system.enable", "system.disable", "system.release", "system.cleanup"} {
-				if id != tc.action && (hasAction(m.targets, id) || m.activateNetwork(id) != nil) {
-					t.Fatalf("unexpected desktop action %s", id)
-				}
-			}
-			if tc.action == "" {
-				return
-			}
-			if tc.action == "system.cleanup" {
-				// A refreshed observation must invalidate the old cleanup button.
-				m.snapshot.SystemProxy.State = "on"
-				if m.activateNetwork(tc.action) != nil || !m.network.Open || m.busy {
-					t.Fatal("a stale cleanup request could restore desktop settings")
-				}
-				m.snapshot.SystemProxy.State = tc.state
-			}
-			m, cmd := clickTarget(t, m, tc.action)
-			m, _ = update(m, actionCmd(t, cmd)())
-			if !slices.Equal(b.requests, []bool{false}) || m.network.Open || m.focus != "network.systemDetails" {
-				t.Fatalf("recovery requested %v, focus %q", b.requests, m.focus)
-			}
-		})
+func TestExternalPACSwitchEnablesWithoutConfirmation(t *testing.T) {
+	b := &systemProxyBackend{fakeBackend: hostTUNBackend()}
+	b.snapshot.Capabilities.SystemProxy.Supported = true
+	b.snapshot.SystemProxy = app.SystemProxyStatus{State: "off", Desktop: "KDE Plasma", Mode: "auto", CanEnable: true, CanDisable: true}
+	m := ready(b.fakeBackend)
+	defer m.stopRuntime()
+	m.backend, m.focus, m.width, m.height = b, "system.toggle", 120, 32
+	m.layout()
+	if s := m.navigationOptions().networkView().DesktopStatus(); !s.Toggle.Enabled() || s.Toggle.On || s.Label() != m.tr("dashboard.network.off") || strings.Contains(ansi.Strip(m.screen), "PAC") {
+		t.Fatal("the main switch should look like a normal OFF switch")
+	}
+	m, cmd := update(m, special(tea.KeyEnter))
+	if !m.busy || m.network.Open {
+		t.Fatal("direct click was blocked")
+	}
+	m, _ = update(m, actionCmd(t, cmd)())
+	if !slices.Equal(b.requests, []bool{true}) || m.snapshot.SystemProxy.State != "on" {
+		t.Fatal("failed to enable over PAC")
 	}
 }

@@ -271,7 +271,7 @@ func (m *Model) acceptBypass(msg networkMsg) {
 		return
 	} else if msg.snapshot.BypassRules != p.BypassOriginal {
 		p.RefreshError = m.tr("bypass.stale")
-	} else if desktop := msg.snapshot.SystemProxy; msg.err == nil && (!p.SystemBypassChanged || desktop.State != "error" && (desktop.State != "on" || desktop.BypassApplied())) {
+	} else if desktop := msg.snapshot.SystemProxy; msg.err == nil && (!p.SystemBypassChanged || desktop.State != "on" || desktop.BypassApplied()) {
 		p.Problem = ""
 		m.message = m.bypassStatus()
 		m.closeNetwork()

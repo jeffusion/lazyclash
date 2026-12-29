@@ -60,9 +60,9 @@ func (m *Model) requestCoreRefresh() tea.Cmd {
 	return m.refreshCoreStatus()
 }
 
-// A status recovery or selection readback needs two local checks and
-// may queue behind one poll. Bound each allowance independently. Slow
-// controller responses and lock contention do not increase this budget.
+// Status recovery, node selection and desktop proxy readback can require
+// two local checks and queue behind a poll. Bound each allowance separately.
+// Controller latency and lock contention do not increase the budget.
 func (m *Model) verifiedRefreshTimeout() time.Duration {
 	check := m.snapshot.LocalVerification
 	if check <= time.Second {

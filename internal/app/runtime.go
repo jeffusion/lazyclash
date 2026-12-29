@@ -42,8 +42,13 @@ func (a *App) verifiedStatus(ctx context.Context) (service.Status, error) {
 	return a.Service.Inspect(ctx)
 }
 
-// verifiedProcess keeps the ownership check before inspecting the unit.
+// verifiedProcess checks ownership and process identity together when
+// systemd can report them from the same unit snapshot.
 func (a *App) verifiedProcess(ctx context.Context) (service.Status, error) {
+	if manager, ok := a.Service.(*service.Systemd); ok {
+		bin, config, data := a.paths()
+		return manager.InspectOwnedProcess(ctx, bin, config, data)
+	}
 	if err := a.verifyService(ctx); err != nil {
 		return service.Status{}, err
 	}
@@ -198,6 +203,12 @@ func (a *App) waitReady(ctx context.Context, m manifest) error {
 }
 
 func (a *App) waitCoreReady(ctx context.Context, m manifest) error {
+	return a.waitReadyFrom(ctx, m, service.Status{})
+}
+
+// A listener PATCH has just verified the active process. Only the first
+// attempt can use that observation. A retry always inspects the unit again.
+func (a *App) waitReadyFrom(ctx context.Context, m manifest, status service.Status) error {
 	ctx, cancel := context.WithTimeout(ctx, coreReadyTimeout)
 	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
@@ -217,9 +228,12 @@ func (a *App) waitCoreReady(ctx context.Context, m manifest) error {
 		if err := ctx.Err(); err != nil {
 			return timeout(err)
 		}
-		status, err := a.serviceProcess(ctx)
-		if err != nil {
-			return err
+		if !status.Active {
+			var err error
+			status, err = a.serviceProcess(ctx)
+			if err != nil {
+				return err
+			}
 		}
 		if status.State == "failed" {
 			return diag.New("diagnostic.runtime.serviceFailed", "Mihomo service failed (result=%s, exit=%d); inspect status before retrying", status.Result, status.ExitCode)
@@ -241,6 +255,7 @@ func (a *App) waitCoreReady(ctx context.Context, m manifest) error {
 		case <-ctx.Done():
 			return timeout(ctx.Err())
 		case <-tick.C:
+			status = service.Status{}
 		}
 	}
 }
@@ -412,7 +427,7 @@ func (a *App) startOrRestartLocked(ctx context.Context, action string) error {
 	if err := a.finishOperation(r, raw, a.markHasRunLocked(ctx)); err != nil {
 		return err
 	}
-	return a.syncRunningDesktopLocked(ctx)
+	return a.syncRunningDesktopLocked(ctx, a.systemListener)
 }
 
 type startLimitResetter interface {

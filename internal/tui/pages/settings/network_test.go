@@ -256,7 +256,7 @@ func TestNetworkCardSummarizesOnlyCurrentObservation(t *testing.T) {
 		s.Capabilities.SystemProxy.Supported = true
 		s.SystemProxy = app.SystemProxyStatus{State: "off", CanEnable: true}
 		check()
-		s.SystemProxy = app.SystemProxyStatus{State: "conflict"}
+		s.SystemProxy = app.SystemProxyStatus{State: "off", Mode: "manual", Address: "proxy.test:3128", CanEnable: true, CanDisable: true}
 		check()
 		s.Capabilities.SystemProxy.Supported = false
 		s.TerminalDefault = false

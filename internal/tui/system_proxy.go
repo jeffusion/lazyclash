@@ -2,63 +2,60 @@ package tui
 
 import (
 	"context"
-	"net"
-	"strconv"
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/nelvko/lazyclash/internal/proxy"
 	"github.com/nelvko/lazyclash/internal/tui/internal/modal"
 	"github.com/nelvko/lazyclash/internal/tui/layout"
 )
 
 func (m *Model) systemProxyDocument(d *modal.Document) []modal.Action {
-	buttons := []modal.Action{{ID: "ports.cancel", Label: m.tr("profiles.close")}}
-	o := m.navigationOptions()
-	if !o.networkView().CanOpenSettings() || o.StateUnavailable {
+	buttons := []modal.Action{{ID: "ports.cancel", Label: m.tr("ports.back")}}
+	view := m.navigationOptions().networkView()
+	if view.StateUnavailable {
 		d.Line(m.tr("dashboard.status.unavailable"))
 		return buttons
 	}
-	desktop := o.networkView().HasDesktop()
-	if desktop {
-		m.systemProxyReadback(d)
-		d.Blank()
-	}
+	m.systemProxyReadback(d)
+	d.Blank()
 	d.Hint(m.tr("system.scope"))
-	if !desktop {
-		d.Blank()
-		d.Line(m.tr("bypass.offline"))
-	}
-	if action := o.networkView().DesktopAction(); action != "" {
+	if action := view.DesktopAction(); action != "" {
 		buttons = append(buttons, modal.Action{ID: action, Label: m.tr(action)})
 	}
 	return buttons
 }
 
 func (m *Model) systemProxyReadback(d *modal.Document) {
-	o := m.navigationOptions()
-	s := o.Snapshot.SystemProxy
-	d.Value(m.tr("system.desktop"), s.Desktop)
+	s := m.snapshot.SystemProxy
+	if s.Desktop != "" {
+		d.Value(m.tr("system.desktop"), s.Desktop)
+	}
+	if reason := m.snapshot.Capabilities.SystemProxy.Reason; !m.snapshot.Capabilities.SystemProxy.Supported {
+		if reason == "" {
+			reason = m.tr("bypass.offline")
+		}
+		d.Line(layout.Clean(m.locale.Detail(reason)))
+		return
+	}
 	state := m.tr("dashboard.status.unknown")
-	switch s.State {
-	case "on", "off":
-		state = m.tr("dashboard.network." + s.State)
-	case "unavailable", "unapplied", "conflict":
-		state = m.tr("system.state." + s.State)
+	switch {
+	case s.State == "on":
+		state = "lazyclash"
+	case s.CanDisable:
+		state = m.tr("system.mode." + s.Mode)
+	case s.State == "off":
+		state = m.tr("dashboard.network.off")
 	}
 	d.Value(m.tr("dashboard.field.systemProxy"), state)
-	if s.Port > 0 {
-		d.Value(m.tr("ports.proxy_address"), net.JoinHostPort(proxy.Host, strconv.Itoa(s.Port)))
+	if s.Address != "" {
+		d.Value(m.tr("settings.proxyAddress"), layout.Clean(s.Address))
+	} else if s.Mode == "manual" {
+		d.Line(m.tr("system.hiddenAddress"))
 	}
-	if o.networkView().DesktopAction() == "system.release" {
-		d.Line(m.tr("system.keepExternal"))
-	} else if s.Detail != "" {
+	if s.Detail != "" {
 		d.Line(layout.Clean(m.locale.Detail(s.Detail)))
-	} else if s.State == "off" && !s.CanEnable {
+	} else if !s.CanEnable && s.State == "off" {
 		d.Line(m.tr("system.listenerRequired"))
-	}
-	if s.Desktop == "KDE Plasma" {
-		d.Line(m.tr("system.plasmaReload"))
 	}
 }
 

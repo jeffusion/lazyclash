@@ -137,9 +137,6 @@ func TestNetworkRowsAlignLabelsDetailsAndSwitches(t *testing.T) {
 					if hit.W != ansi.StringWidth((widget.Switch{}).View(o.switchOptions(tc.id, ""))) || strings.ContainsAny(line, "○●") || !strings.ContainsAny(face, "░\ue0b6") {
 						t.Fatalf("duplicate marker or missing switch: %q", line)
 					}
-					if tc.id == "system.toggle" && hit.Tooltip.MessageKey != "system.disable" {
-						t.Fatal("no restore hint on desktop switch")
-					}
 				}
 			}
 		}

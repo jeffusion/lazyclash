@@ -27,27 +27,17 @@ func (o State) statusText(summary, detail string) string {
 
 func (o State) DesktopStatus() widget.StatusControl {
 	control := o.networkStatus()
-	on, action := o.desktop()
-	control.Toggle.On, control.Toggle.Disabled = on, action == ""
-	if !o.HasDesktop() || o.StateUnavailable {
+	s := o.Snapshot.SystemProxy
+	control.Toggle.On = s.State == "on"
+	control.Toggle.Disabled = o.Busy || o.StateUnavailable || !o.HasDesktop() ||
+		!(s.State == "on" && s.CanDisable || s.State == "off" && s.CanEnable)
+	switch {
+	case o.StateUnavailable:
 		control.Message = o.Locale.T("dashboard.status.unknown")
-		if !o.StateUnavailable {
-			control.Message = o.Locale.T("dashboard.status.unavailable")
-		}
-		return control
-	}
-	state := o.Snapshot.SystemProxy.State
-	switch state {
-	case "on", "off":
-	case "unavailable", "unapplied", "conflict":
-		control.Toggle.Disabled = true
-		control.Message, control.Color = o.Locale.T("system.summary."+state), theme.Warning
-	case "error":
-		control.Toggle.Disabled = true
+	case !o.HasDesktop():
+		control.Message = o.Locale.T("dashboard.status.unavailable")
+	case s.State != "on" && s.State != "off":
 		control.Message = o.Locale.T("dashboard.status.unknown")
-	default:
-		control.Message = o.Locale.T("dashboard.status.unknown")
-		return control
 	}
 	if o.desktopPending() {
 		control.Toggle.Pending, control.Message = true, o.statusText("dashboard.network.updating", "system.updating")

@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -16,6 +17,52 @@ import (
 	"github.com/nelvko/lazyclash/internal/service"
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
+
+func TestPatchedDesktopRejectsStaleEvidence(t *testing.T) {
+	ctx := t.Context()
+	a, svc := testApp(t)
+	sleep, err := exec.LookPath("sleep")
+	testutil.NoError(t, err)
+	testutil.NoError(t, installTestCore(ctx, a, sleep))
+	bin, config, _ := a.paths()
+	core := exec.Command(bin, "60")
+	testutil.NoError(t, core.Start())
+	t.Cleanup(func() {
+		_ = core.Process.Kill()
+		_ = core.Wait()
+	})
+	status := service.Status{Active: true, State: "active", PID: core.Process.Pid, StartTimestampMonotonic: 1}
+	current := status
+	a.Service = monitorService{Services: svc, inspect: func(context.Context) (service.Status, error) {
+		return current, nil
+	}}
+	m, installed, err := a.loadCurrent()
+	testutil.NoError(t, err)
+	tx := stageFixtureGeneration(t, a)
+	testutil.NoError(t, tx.publish())
+	check := func(want string) {
+		t.Helper()
+		_, err := tx.patchedSystemListener(ctx, m, installed.binary, status)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %q, got %v", want, err)
+		}
+	}
+	// The confirmed PATCH alone cannot authorize the desktop. Read back
+	// the live access rules from the same process after commit.
+	serveConfigReadback(a, `{"mode":"rule","tun":{"enable":false},"mixed-port":12345,"bind-address":"*","allow-lan":false,"lan-allowed-ips":[],"lan-disallowed-ips":[]}`)
+	check("exclude 127.0.0.1")
+	current.StartTimestampMonotonic++
+	check("service changed")
+	current = status
+	testutil.NoError(t, os.Rename(bin, bin+".old"))
+	testutil.NoError(t, os.WriteFile(bin, []byte("replacement"), 0700))
+	check("binary was modified")
+	testutil.NoError(t, os.Rename(bin+".old", bin))
+	m, installed, err = a.loadCurrent()
+	testutil.NoError(t, err)
+	testutil.NoError(t, os.WriteFile(config, []byte("changed"), 0600))
+	check("target changed")
+}
 
 func TestCheckRuntimePortsTransfersOnlyOwnedRedirUDP(t *testing.T) {
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})

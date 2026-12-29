@@ -38,7 +38,7 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		label = m.Locale.T("network.manualConfig.format")
 	case "terminal.updateIntegration":
 		return m.Locale.T("navigation.hints.control", m.Locale.T("dashboard.network.updateIntegration"))
-	case "system.enable", "system.disable", "system.release", "system.cleanup":
+	case "system.enable", "system.disable":
 		label = m.Locale.T(p.Focus)
 	case "ports.manual":
 		label = m.Locale.T("ports.startConflict.manual")
@@ -56,7 +56,9 @@ func (m Editor) Help(canConfigureTUN bool) string {
 		}
 	case "ports.cancel", "ports.done":
 		label = m.Locale.T(p.Focus)
-		if p.Kind == "system" || p.Kind == "terminal" && !slices.Contains(p.Controls, "terminal.default") || p.Kind == "bypass" && p.Step != "edit" || p.Kind == "tun" && !canConfigureTUN {
+		if p.Kind == "system" {
+			label = m.Locale.T("ports.back")
+		} else if p.Kind == "terminal" && !slices.Contains(p.Controls, "terminal.default") || p.Kind == "bypass" && p.Step != "edit" || p.Kind == "tun" && !canConfigureTUN {
 			label = m.Locale.T("profiles.close")
 		}
 	case "terminal.default", "ports.private", ControlEnabledID, AllowLANID, CoreEnabledID:

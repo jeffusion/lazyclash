@@ -1,367 +1,407 @@
 package sysproxy
 
 import (
-	"github.com/nelvko/lazyclash/internal/testutil"
-
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"reflect"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/nelvko/lazyclash/internal/testutil"
 )
 
-type fakeDesktop struct {
-	live        snapshot
-	beforeWrite func()
-	afterWrite  func()
-}
-
-func newFake(t *testing.T) (manager, *fakeDesktop) {
+// t.TempDir follows the test runner's umask. Desktop fixtures must
+// start with a private directory even on systems with umask 0002.
+func privateDir(t *testing.T) string {
 	t.Helper()
-	s := snapshot{"mode": {"none", false}, "ignore-hosts": {[]any{"corp.invalid"}, true},
-		"use-same-proxy": {true, false}, "http.use-authentication": {true, true}}
+	dir := t.TempDir()
+	testutil.NoError(t, os.Chmod(dir, 0700))
+	return dir
+}
+
+func setTestACL(t *testing.T, path, acl string) {
+	t.Helper()
+	tool, err := exec.LookPath("setfacl")
+	if err != nil {
+		t.Skip("optional POSIX ACL tools not installed")
+	}
+	if err := exec.CommandContext(t.Context(), tool, "-m", acl, path).Run(); err != nil {
+		t.Skip("POSIX ACLs not supported on this filesystem")
+	}
+}
+
+func checkConfigACLs(t *testing.T, file string, read func() error) {
+	t.Helper()
+	dir := filepath.Dir(file)
+	testutil.NoError(t, read())
+	for _, tc := range []struct{ path, acl string }{
+		{file, "u:65532:r--"}, {dir, "d:u:65532:r--"},
+	} {
+		setTestACL(t, tc.path, tc.acl)
+		if err := read(); err != errACL {
+			t.Fatal("accepted a configuration that would change access on replacement")
+		}
+		testutil.NoError(t, exec.CommandContext(t.Context(), "setfacl", "-b", tc.path).Run())
+	}
+}
+
+func gnomeDefaults() snapshot {
+	s := snapshot{"mode": {"none", false}, "ignore-hosts": {"corp.invalid\x00", true},
+		"use-same-proxy": {"true", false}, "http/use-authentication": {"true", true}}
 	for _, scheme := range []string{"http", "https", "ftp", "socks"} {
-		s[scheme+".host"], s[scheme+".port"] = field{"", false}, field{float64(0), false}
+		s[scheme+"/host"], s[scheme+"/port"] = field{"", false}, field{"0", false}
 	}
-	s["http.host"], s["http.port"] = field{"old.invalid", true}, field{float64(8123), true}
-	f := &fakeDesktop{live: s}
-	m := manager{dir: filepath.Join(t.TempDir(), "desktop-proxy"), desktop: "GNOME", desktopSettings: gsettingsBackend("gnome")}
-	m.access = f.backend
-	return m, f
+	s["http/host"], s["http/port"] = field{"old.invalid", true}, field{"8123", true}
+	return s
 }
 
-func (f *fakeDesktop) backend(ctx context.Context, req *change) (snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+// One in-memory atomic store for failures and interleavings that cannot
+// reliably be scheduled against the real desktop.
+func testDesktop(t *testing.T, live snapshot) (manager, *snapshot) {
+	t.Helper()
+	m := manager{dir: privateDir(t), desktop: "GNOME", database: "gnome"}
+	m.access = func(ctx context.Context, c *change) (snapshot, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if c == nil {
+			return live, nil
+		}
+		if !maps.Equal(live, c.Before) {
+			return live, errChanged
+		}
+		live = c.After
+		return nil, nil
 	}
-	if req == nil {
-		return maps.Clone(f.live), nil
-	}
-	if f.beforeWrite != nil {
-		f.beforeWrite()
-	}
-	if !reflect.DeepEqual(f.live, req.Before) {
-		return nil, errChanged
-	}
-	f.live = maps.Clone(req.After)
-	if f.afterWrite != nil {
-		f.afterWrite()
-	}
-	return nil, nil
+	return m, &live
 }
 
-func TestBypassEditAtSamePortRecoversAndRespectsExternalChanges(t *testing.T) {
-	for _, after := range []bool{false, true} {
-		m, f := newFake(t)
-		ctx := t.Context()
-		before := maps.Clone(f.live)
-		old, updated := []string{"localhost", "old.test"}, []string{"localhost", "new.test"}
-		testutil.NoError(t, m.update(ctx, "owner", 7897, old, false))
-		m.access = func(ctx context.Context, c *change) (snapshot, error) {
-			if c != nil {
-				if after {
-					_, _ = f.backend(ctx, c)
-				}
-				return nil, context.Canceled
+func TestManualProxyAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		desktop snapshot
+		address string
+		port    int
+	}{
+		{snapshot{"ProxyType": {"1", true}, "httpProxy": {"http://127.0.0.1 18181", true}, "socksProxy": {"socks5://127.0.0.1:18181", true}}, "127.0.0.1:18181", 18181},
+		{snapshot{"ProxyType": {"1", true}, "httpProxy": {"http://user:pass@127.0.0.1:18181", true}}, "", 0},
+		{snapshot{"http/host": {"localhost", true}, "http/port": {"18181", true}}, "localhost:18181", 18181},
+		{snapshot{"http/host": {"127.0.0.1", true}, "http/port": {"18181", true}, "https/host": {"2001:db8::1", true}, "https/port": {"3128", true}}, "HTTP 127.0.0.1:18181 · HTTPS [2001:db8::1]:3128", 0},
+	} {
+		if addr, port := tc.desktop.address(); addr != tc.address || port != tc.port {
+			t.Errorf("unexpected proxy destination, want %q, local port %d", tc.address, tc.port)
+		}
+	}
+}
+
+func TestManualSwitchAndAutomaticChanges(t *testing.T) {
+	for _, mode := range []string{"none", "manual", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			s := gnomeDefaults()
+			s["mode"] = field{mode, true}
+			m, live := testDesktop(t, s)
+			set := func(owner string, port int, automatic bool, bypass ...string) Status {
+				t.Helper()
+				got, err := m.run(t.Context(), owner, &endpoint{port, strings.Join(bypass, ",")}, automatic)
+				testutil.NoError(t, err)
+				return got
 			}
-			return f.backend(ctx, nil)
-		}
-		if err := m.update(ctx, "owner", 7897, updated, true); !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-		m.access = f.backend
-		testutil.NoError(t, m.update(ctx, "owner", 7897, updated, true))
-		s, err := m.inspect(ctx, "owner")
-		if err != nil || !s.Applied || s.LiveBypass != "corp.invalid,localhost,new.test" || s.InheritedBypass != "corp.invalid" {
-			t.Fatalf("same-port readback %+v %v", s, err)
-		}
-		if after {
-			f.live["ignore-hosts"] = field{[]any{"external.test"}, true}
-			before = maps.Clone(f.live)
-			testutil.NoError(t, m.update(ctx, "owner", 7897, old, true))
-		}
-		if err := m.update(ctx, "owner", 0, nil, false); err != nil || !reflect.DeepEqual(f.live, before) {
-			t.Fatalf("restoration or external edit lost: %v", err)
-		}
+			set("one", 18181, true)
+			set("one", 0, true)
+			if !maps.Equal(*live, s) {
+				t.Fatal("an automatic operation modified an external proxy")
+			}
+			got := set("one", 18181, false, "localhost", "one.test")
+			if !got.Managed || got.LiveBypass != "corp.invalid,localhost,127.0.0.1,::1,one.test" || got.InheritedBypass != "corp.invalid" {
+				t.Fatal(got)
+			}
+			got = set("one", 18181, true, "localhost", "two.test")
+			if got.LiveBypass != "corp.invalid,localhost,127.0.0.1,::1,two.test" {
+				t.Fatal(got)
+			}
+			got = set("two", 0, true)
+			if got.Managed || got.Port != 18181 {
+				t.Fatal("automatic foreign disable succeeded")
+			}
+			got = set("two", 18182, false, "localhost")
+			if !got.Managed || got.Port != 18182 {
+				t.Fatal(got)
+			}
+			if got = set("one", 18183, true); got.Port != 18182 || got.Managed {
+				t.Fatal(got)
+			}
+			got = set("one", 0, false)
+			if got.Mode != "none" || got.Managed || !maps.Equal(*live, s.disabled()) {
+				t.Fatal("off restored a previous mode or lost dormant settings")
+			}
+		})
 	}
 }
 
-func TestReconcileCannotAcquireOrReplaceAnExternalProxy(t *testing.T) {
-	ctx := t.Context()
-	m, f := newFake(t)
-	original := maps.Clone(f.live)
-	update := func(owner string, port int, automatic bool) error {
-		return m.update(ctx, owner, port, []string{"localhost"}, automatic)
-	}
-	if err := update("one", 17890, true); err != nil || !reflect.DeepEqual(original, f.live) {
-		t.Fatalf("unowned reconcile: %v", err)
-	}
-	testutil.NoError(t, update("one", 17890, false))
-	if got := f.live["ignore-hosts"]; !reflect.DeepEqual(got.Value, []any{"corp.invalid", "localhost"}) {
-		t.Fatalf("lost user's previous exceptions")
-	}
-	if err := update("two", 17891, false); !errors.Is(err, errChanged) {
-		t.Fatalf("foreign acquisition: %v", err)
-	}
-	testutil.NoError(t, update("two", 0, true))
-	s, err := m.inspect(ctx, "one")
-	if err != nil || !s.Applied || s.Port != 17890 {
-		t.Fatalf("changed another owner's proxy: %+v, %v", s, err)
-	}
-	f.live["https.port"] = field{float64(3128), true}
-	edit := maps.Clone(f.live)
-	testutil.NoError(t, update("one", 17891, true))
-	s, err = m.inspect(ctx, "one")
-	if err != nil || !s.Owned || !s.Conflict || s.Applied {
-		t.Fatalf("stale desktop reported applied: %+v %v", s, err)
-	}
-	if err := update("one", 0, false); err != nil || !reflect.DeepEqual(edit, f.live) {
-		t.Fatalf("release overwrote external configuration: %v", err)
-	}
-	if err := update("two", 17891, false); !errors.Is(err, errChanged) {
-		t.Fatalf("took over externally enabled proxy: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(m.dir, "gnome.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale owner remains: %v", err)
+func TestExternalEditPermanentlyEndsAutomaticWrites(t *testing.T) {
+	for _, key := range []string{"mode", "https/host", "ignore-hosts", "http/port", "http/use-authentication"} {
+		t.Run(key, func(t *testing.T) {
+			ctx := t.Context()
+			m, live := testDesktop(t, gnomeDefaults())
+			first := &endpoint{Port: 18181}
+			_, err := m.run(ctx, "one", first, false)
+			testutil.NoError(t, err)
+			matching := *live
+			edited := maps.Clone(matching)
+			v := edited[key]
+			v.User = false // Even an edit that keeps the same effective value.
+			edited[key] = v
+			*live = edited
+			if s, err := m.run(ctx, "another", nil, true); err != nil || s.Managed {
+				t.Fatal(s, err)
+			}
+			*live = matching
+			restarted := manager{dir: m.dir, database: m.database, access: m.access}
+			for _, want := range []*endpoint{first, {Port: 18182}, {}} {
+				got, err := restarted.run(ctx, "one", want, true)
+				if err != nil || got.Managed || got.Port != 18181 || !maps.Equal(matching, *live) {
+					t.Fatal("external return to an old address restored authority")
+				}
+			}
+			if s, err := restarted.run(ctx, "one", first, false); err != nil || s.Managed {
+				t.Fatal("identical external settings claimed without a write")
+			}
+			_, err = restarted.run(ctx, "one", &endpoint{}, false)
+			if err != nil || !maps.Equal(*live, matching.disabled()) {
+				t.Fatal("external disable must only touch mode")
+			}
+		})
 	}
 }
 
-func TestClearingUnappliedDesktopRecordKeepsOriginalSettings(t *testing.T) {
-	ctx := t.Context()
-	m, f := newFake(t)
-	original := maps.Clone(f.live)
-	testutil.NoError(t, m.update(ctx, "one", 17890, nil, false))
-	f.live = original // The desktop has already returned to its original settings.
-	f.beforeWrite = func() { t.Fatal("cleanup must not write desktop settings") }
-	testutil.NoError(t, m.update(ctx, "two", 0, nil, false))
-	s, err := m.inspect(ctx, "one")
-	if err != nil || !s.Owned || s.Applied || s.Conflict {
-		t.Fatalf("another instance cleared the record: %+v, %v", s, err)
-	}
-	testutil.NoError(t, m.update(ctx, "one", 0, nil, false))
-	if s, err := m.inspect(ctx, "one"); err != nil || s.Owned || s.Conflict {
-		t.Fatalf("record remains after cleanup: %+v, %v", s, err)
-	}
-}
-
-func TestInterruptedPortChangeRecoversFromObservedTransaction(t *testing.T) {
-	for _, committed := range []bool{false, true} {
-		t.Run(map[bool]string{true: "after_commit", false: "before_commit"}[committed], func(t *testing.T) {
-			m, f := newFake(t)
-			original := maps.Clone(f.live)
-			testutil.NoError(t, m.update(t.Context(), "owner", 18001, nil, false))
-			backend := m.access
-			m.access = func(ctx context.Context, req *change) (snapshot, error) {
-				if req != nil {
+func TestInterruptedDesktopUpdate(t *testing.T) {
+	for _, next := range []endpoint{{Port: 18182}, {18181, "new.test"}, {}} {
+		for _, committed := range []bool{false, true} {
+			m, live := testDesktop(t, gnomeDefaults())
+			_, err := m.run(t.Context(), "one", &endpoint{Port: 18181}, false)
+			testutil.NoError(t, err)
+			access := m.access
+			ctx, cancel := context.WithCancel(t.Context())
+			m.access = func(ctx context.Context, c *change) (snapshot, error) {
+				if c != nil {
 					if committed {
-						_, _ = backend(ctx, req)
+						*live = c.After
 					}
-					return nil, context.Canceled
+					cancel() // The process stops before it can read back.
+					return nil, nil
 				}
-				return backend(ctx, req)
+				return access(ctx, c)
 			}
-			if err := m.update(t.Context(), "owner", 18002, nil, true); !errors.Is(err, context.Canceled) {
-				t.Fatalf("write failure: %v", err)
+			_, err = m.run(ctx, "one", &next, false)
+			cancel()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
 			}
-			m.access = backend
-			s, err := m.inspect(t.Context(), "owner")
-			want := map[bool]int{true: 18002, false: 18001}[committed]
-			if err != nil || !s.Applied || s.Port != want {
-				t.Fatalf("restart observed %+v %v, wanted port %d", s, err, want)
-			}
-			testutil.NoError(t, m.update(t.Context(), "owner", 18003, nil, true))
-			if err := m.update(t.Context(), "owner", 0, nil, false); err != nil || !reflect.DeepEqual(original, f.live) {
-				t.Fatalf("rollback after restart: %v", err)
-			}
-		})
-	}
-}
-
-func TestExternalChangeBetweenReadAndWriteSurvivesFailedEnable(t *testing.T) {
-	m, f := newFake(t)
-	f.beforeWrite = func() { f.live["mode"] = field{"auto", true} }
-	if err := m.update(t.Context(), "owner", 18001, nil, false); !errors.Is(err, errChanged) {
-		t.Fatalf("expected compare failure: %v", err)
-	}
-	f.beforeWrite = nil
-	if err := m.update(t.Context(), "owner", 0, nil, false); err != nil || f.live["mode"].Value != "auto" {
-		t.Fatalf("external PAC mode lost: %v", err)
-	}
-}
-
-func TestObservedPortChangeProtectsExternalReturnToPreviousPort(t *testing.T) {
-	for _, when := range []string{"after_snapshot", "during_snapshot", "during_automatic_update"} {
-		t.Run(when, func(t *testing.T) {
-			ctx := t.Context()
-			m, f := newFake(t)
-			const oldPort, newPort = 18001, 18002
-			testutil.NoError(t, m.update(ctx, "owner", oldPort, nil, false))
-			old := maps.Clone(f.live)
-			// The desktop applied the new port, but the process did not
-			// reach its final journal update.
-			m.access = func(ctx context.Context, c *change) (snapshot, error) {
-				s, err := f.backend(ctx, c)
-				if err == nil && c != nil {
-					err = context.Canceled
+			m.access = access
+			got, err := m.run(t.Context(), "one", &endpoint{Port: -1}, true)
+			testutil.NoError(t, err)
+			if next.Port == 0 {
+				if got.Managed || got.Mode != "none" {
+					t.Fatal("interrupted shutdown reversed on restart")
 				}
-				return s, err
+				continue
 			}
-			if err := m.update(ctx, "owner", newPort, nil, true); !errors.Is(err, context.Canceled) {
-				t.Fatalf("expected an interrupted change: %v", err)
+			want := endpoint{Port: 18181}
+			if committed {
+				want = next
 			}
-			m.access = func(ctx context.Context, c *change) (snapshot, error) {
-				s, err := f.backend(ctx, c)
-				if when != "after_snapshot" && c == nil {
-					f.live = maps.Clone(old)
-				}
-				return s, err
+			if !got.Managed || !maps.Equal(*live, gnomeDefaults().target(want)) {
+				t.Fatal("wrong update recovered")
 			}
-			if when == "during_automatic_update" {
-				testutil.NoError(t, m.update(ctx, "owner", newPort, nil, true))
+			// Only one side of the interrupted update may survive readback.
+			if committed {
+				*live = gnomeDefaults().target(endpoint{Port: 18181})
 			} else {
-				s, err := m.inspect(ctx, "owner")
-				if err != nil || !s.Applied || s.Port != newPort {
-					t.Fatalf("could not confirm committed port: %+v, %v", s, err)
-				}
+				*live = gnomeDefaults().target(next)
 			}
-			m.access = f.backend
-			if when == "after_snapshot" {
-				f.live = maps.Clone(old)
+			got, err = m.run(t.Context(), "one", &endpoint{}, true)
+			if err != nil || got.Mode != "manual" || got.Managed {
+				t.Fatal("stale candidate affected a new external setting")
 			}
-			testutil.NoError(t, m.update(ctx, "owner", newPort, nil, true))
-			s, err := m.inspect(ctx, "owner")
-			if err != nil || !s.Conflict || s.Applied || !reflect.DeepEqual(old, f.live) {
-				t.Fatalf("automatic reconciliation reclaimed an external edit: %+v, %v", s, err)
-			}
-		})
+		}
 	}
 }
 
-func TestProxyReadbackFailureDoesNotReportSuccess(t *testing.T) {
-	m, f := newFake(t)
-	f.afterWrite = func() { f.live["https.port"] = field{float64(3000), true} }
-	if err := m.update(t.Context(), "owner", 18001, nil, false); err == nil {
-		t.Fatal("write accepted without observing the requested group of settings")
-	}
-	if s, err := m.inspect(t.Context(), "owner"); err != nil || s.Applied || !s.Conflict {
-		t.Fatalf("partial readback: %+v, %v", s, err)
-	}
-}
-
-func TestCredentialBearingDormantProxyIsNotRecorded(t *testing.T) {
-	m, f := newFake(t)
-	f.live["http.host"] = field{"user:secret@proxy.invalid", true}
-	if err := m.update(t.Context(), "owner", 18001, nil, false); !errors.Is(err, errChanged) {
-		t.Fatalf("accepted unsafe dormant host: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(m.dir, "gnome.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("unexpected recovery record")
-	}
-}
-
-func TestDamagedOwnershipRecordLeavesSettingsVisibleAndUntouched(t *testing.T) {
-	m, f := newFake(t)
-	testutil.NoError(t, m.update(t.Context(), "owner", 18001, nil, false))
-	want := maps.Clone(f.live)
-	testutil.NoError(t, os.WriteFile(filepath.Join(m.dir, "gnome.json"), []byte("{}"), 0600))
-	status, err := m.inspect(t.Context(), "owner")
-	if !status.Available || status.Applied || err == nil {
-		t.Fatalf("corrupt recovery state reported as %+v, %v", status, err)
-	}
-	if err := m.update(t.Context(), "owner", 0, nil, false); err == nil || !reflect.DeepEqual(f.live, want) {
-		t.Fatalf("release with damaged state: %v", err)
-	}
-}
-
-func TestOwnedDesktopBecomingReadOnlyReportsPartialFailure(t *testing.T) {
-	m, f := newFake(t)
-	testutil.NoError(t, m.update(t.Context(), "owner", 18001, nil, false))
-	m.access = func(context.Context, *change) (snapshot, error) { return nil, errUnavailable }
-	if err := m.update(t.Context(), "owner", 0, nil, true); !errors.Is(err, errUnavailable) {
-		t.Fatalf("unconfirmed restoration reported as %v", err)
-	}
-	if s, err := m.inspect(t.Context(), "owner"); s.Available || !errors.Is(err, errUnavailable) {
-		t.Fatalf("read-only desktop still advertised: %+v, %v", s, err)
-	}
-	testutil.NoError(t, m.update(t.Context(), "another", 0, nil, true))
-	m.access = f.backend
-	if s, err := m.inspect(t.Context(), "owner"); err != nil || !s.Applied {
-		t.Fatalf("ownership lost after failure: %+v, %v", s, err)
-	}
-}
-
-func TestFailedClientNotificationRetriesAfterRestart(t *testing.T) {
-	for _, release := range []bool{false, true} {
-		t.Run(map[bool]string{false: "apply", true: "release"}[release], func(t *testing.T) {
-			m, f := newFake(t)
-			ctx := t.Context()
-			original := maps.Clone(f.live)
-			notifyErr := errors.New("bus unavailable")
-			calls := 0
-			m.refresh = func(context.Context) error { calls++; return nil }
-			testutil.NoError(t, m.update(ctx, "owner", 18001, nil, false))
-			m.refresh = func(context.Context) error { calls++; return notifyErr }
-			port := 18002
-			if release {
-				port = 0
-			}
-			if err := m.update(ctx, "owner", port, nil, false); !errors.Is(err, notifyErr) {
-				t.Fatalf("notification failure: %v", err)
-			}
-			status, err := m.inspect(ctx, "owner")
-			if err != nil || !status.Owned || !status.RefreshPending {
-				t.Fatalf("lost pending notification: %+v %v", status, err)
-			}
-			m.refresh = func(context.Context) error { calls++; return nil }
-			testutil.NoError(t, m.update(ctx, "owner", 18002, nil, true))
-			status, err = m.inspect(ctx, "owner")
-			if err != nil || status.RefreshPending || calls != 3 || release != !status.Owned {
-				t.Fatalf("after retry: %+v %v, calls %d", status, err, calls)
-			}
-			if release && !reflect.DeepEqual(original, f.live) || !release && status.Port != port {
-				t.Fatal("retry selected the wrong settings")
-			}
-		})
-	}
-}
-
-func TestDesktopJournalFollowsSettingsDatabase(t *testing.T) {
-	m, f := newFake(t)
+func TestFailedDesktopWritesAndNotifications(t *testing.T) {
 	ctx := t.Context()
-	original := maps.Clone(f.live)
-	testutil.NoError(t, m.update(ctx, "one", 18001, nil, false))
-	other, _ := newFake(t)
-	other.dir = m.dir
-	other.database = "kioslaverc"
-	if got, err := other.inspect(ctx, "one"); err != nil || got.Owned {
-		t.Fatalf("unrelated desktop store inherited ownership: %+v %v", got, err)
-	}
-	shared := m
-	shared.desktop = "Cinnamon"
-	if got, err := shared.inspect(ctx, "one"); err != nil || !got.Applied || got.Desktop != "Cinnamon" {
-		t.Fatalf("shared dconf lost ownership: %+v %v", got, err)
-	}
-	if err := shared.update(ctx, "two", 18002, nil, false); !errors.Is(err, errChanged) {
-		t.Fatalf("second instance took over shared settings: %v", err)
-	}
-	if err := shared.update(ctx, "one", 0, nil, false); err != nil || !reflect.DeepEqual(f.live, original) {
-		t.Fatalf("release from second desktop: %v", err)
+	for _, failure := range []string{"locked", "racing editor", "last comparison", "changed after write", "previous after write", "notification"} {
+		t.Run(failure, func(t *testing.T) {
+			m, live := testDesktop(t, gnomeDefaults())
+			_, err := m.run(ctx, "one", &endpoint{Port: 18181}, false)
+			testutil.NoError(t, err)
+			access := m.access
+			next := endpoint{Port: 18182}
+			notifyErr := errors.New("notification failed")
+			count := 0
+			m.notify = func(context.Context) error { count++; return notifyErr }
+			m.access = func(ctx context.Context, c *change) (snapshot, error) {
+				if c == nil {
+					return access(ctx, c)
+				}
+				switch failure {
+				case "locked":
+					return nil, errLocked
+				case "racing editor":
+					*live = gnomeDefaults().target(next)
+				case "last comparison":
+					return nil, errChanged // KConfig detects a later file replacement.
+				case "previous after write":
+					return nil, nil // The old values reappear before readback.
+				case "changed after write":
+					*live = gnomeDefaults()
+					return nil, nil
+				}
+				return access(ctx, c)
+			}
+			_, err = m.run(ctx, "one", &next, true)
+			want := map[string]error{
+				"locked": errLocked, "racing editor": errChanged, "last comparison": errChanged,
+				"changed after write": errUnconfirmed, "previous after write": errUnconfirmed,
+				"notification": notifyErr,
+			}[failure]
+			if !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			m.access = access
+			got, err := m.run(ctx, "one", nil, true)
+			testutil.NoError(t, err)
+			if failure == "notification" {
+				if !got.Managed || got.Port != next.Port || count != 1 {
+					t.Fatal("committed settings rolled back or notification repeated")
+				}
+			} else if count != 0 || got.Managed != (failure == "locked") {
+				t.Fatal("rejected write kept incorrect permissions")
+			}
+			*live = gnomeDefaults().target(endpoint{Port: 18181})
+			got, err = m.run(ctx, "one", nil, true)
+			if err != nil || got.Managed != (failure == "locked") {
+				t.Fatal("old authority reappeared")
+			}
+		})
 	}
 }
 
-func TestDesktopProxyConfigScope(t *testing.T) {
-	home := t.TempDir()
-	standard := filepath.Join(home, ".config")
-	for _, value := range []string{"", "../relative", standard} {
-		if got, err := desktopJournalDir(home, value); err != nil || got != filepath.Join(standard, "lazyclash", "desktop-proxy") {
-			t.Fatalf("XDG_CONFIG_HOME=%q: got %q, %v", value, got, err)
+func TestUnrecognizedExternalEditStopsAutomaticChanges(t *testing.T) {
+	m, live := testDesktop(t, gnomeDefaults())
+	_, err := m.run(t.Context(), "one", &endpoint{Port: 18181}, false)
+	testutil.NoError(t, err)
+	written, read := *live, m.access
+	m.access = func(context.Context, *change) (snapshot, error) { return nil, errDatabase }
+	if _, err := m.run(t.Context(), "two", nil, true); !errors.Is(err, errDatabase) {
+		t.Fatal("failed to report unsupported database")
+	}
+	m.access = read
+	got, err := m.run(t.Context(), "one", &endpoint{}, true)
+	if err != nil || got.Managed || !maps.Equal(*live, written) {
+		t.Fatal("automatic changes resumed after an unsupported edit")
+	}
+}
+
+func TestPrivateDirectoryACLDoesNotStrandAProxy(t *testing.T) {
+	base := gnomeDefaults()
+	base["mode"] = field{"auto", true}
+	m, live := testDesktop(t, base)
+	setTestACL(t, m.dir, "d:u:65532:r--")
+	if _, err := m.run(t.Context(), "one", &endpoint{Port: 18181}, false); !errors.Is(err, errACL) || !maps.Equal(*live, base) {
+		t.Fatal("published a proxy with an unreadable recovery file")
+	}
+	if _, err := m.run(t.Context(), "one", &endpoint{}, false); err != nil || !maps.Equal(*live, base.disabled()) {
+		t.Fatal("turning off an external proxy should not need a recovery file")
+	}
+}
+
+func TestBrokenReceiptCannotRestoreSettings(t *testing.T) {
+	for _, damage := range []string{"missing flag", "duplicate key", "bad permissions", "link"} {
+		m, live := testDesktop(t, gnomeDefaults())
+		_, err := m.run(t.Context(), "one", &endpoint{Port: 18181}, false)
+		testutil.NoError(t, err)
+		raw, err := os.ReadFile(m.path())
+		testutil.NoError(t, err)
+		switch damage {
+		case "missing flag":
+			raw = bytes.Replace(raw, []byte(",\"user\":true"), nil, 1)
+			testutil.NoError(t, os.WriteFile(m.path(), raw, 0600))
+		case "duplicate key":
+			testutil.NoError(t, os.WriteFile(m.path(), append([]byte("{\"Off\":null,"), raw[1:]...), 0600))
+		case "bad permissions":
+			testutil.NoError(t, os.Chmod(m.path(), 0644))
+		case "link":
+			testutil.NoError(t, os.Link(m.path(), m.path()+".link"))
+		}
+		before := *live
+		if s, _ := m.run(t.Context(), "one", &endpoint{Port: 18182}, true); s.Managed || !maps.Equal(*live, before) {
+			t.Fatal("automatic update used a broken receipt")
+		}
+		if _, err := m.run(t.Context(), "one", &endpoint{}, false); err != nil || !maps.Equal(*live, before.disabled()) {
+			t.Fatalf("%s: off blocked or restored untrusted settings: %v", damage, err)
 		}
 	}
-	for _, value := range []string{filepath.Join(home, "custom"), home + "/elsewhere/../.config"} {
-		if _, err := desktopJournalDir(home, value); !errors.Is(err, errUnavailable) {
-			t.Fatalf("accepted nonstandard desktop config %q: %v", value, err)
+}
+
+func TestConcurrentExplicitChangesUseOneBaseline(t *testing.T) {
+	m, live := testDesktop(t, gnomeDefaults())
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			if _, err := m.run(t.Context(), fmt.Sprint(i), &endpoint{Port: 20000 + i}, false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	got, err := m.run(t.Context(), "any", &endpoint{}, false)
+	if err != nil || got.Mode != "none" || !maps.Equal(*live, gnomeDefaults().disabled()) {
+		t.Fatal("concurrent changes lost the original fields")
+	}
+}
+
+func TestUnsafeValuesAreNeverStoredOrDisplayed(t *testing.T) {
+	for _, key := range []string{"http/host", "ignore-hosts"} {
+		s := gnomeDefaults()
+		s["mode"] = field{"manual", true}
+		s[key] = field{"login:private@example.org", true}
+		m, _ := testDesktop(t, s)
+		status, err := m.run(t.Context(), "owner", &endpoint{Port: 12345}, false)
+		if !errors.Is(err, errBackup) || strings.Contains(fmt.Sprint(status, err), "private") {
+			t.Fatal("unsafe value saved or displayed")
 		}
+		if _, err := os.Stat(m.path()); !os.IsNotExist(err) {
+			t.Fatal("secret entered a receipt")
+		}
+	}
+	m, _ := testDesktop(t, gnomeDefaults())
+	for _, ep := range []endpoint{{Port: -1}, {Port: 65536}, {1, "one,,test"}, {1, "secret@host"}} {
+		if _, err := m.run(t.Context(), "owner", &ep, false); err == nil {
+			t.Fatal("invalid request accepted")
+		}
+	}
+}
+
+func TestDesktopBypassPreservesExistingDuplicatesAndBoundsAdditions(t *testing.T) {
+	ep := endpoint{Bypass: "two,three,localhost"}
+	if got := ep.mergeHosts("one,one,two", ","); got != "one,one,two,localhost,127.0.0.1,::1,three" {
+		t.Fatalf("KConfig bypass = %q", got)
+	}
+	const original = "one,two\x00\x00one,two\x00"
+	if got := ep.mergeHosts(original, "\x00"); got != original+"localhost\x00127.0.0.1\x00::1\x00two\x00three\x00" || ep.mergeHosts(got, "\x00") != got {
+		t.Fatalf("GSettings bypass = %q", got)
+	}
+	var list []string
+	for i := range 2048 {
+		list = append(list, fmt.Sprintf("h%06d", i))
+	}
+	custom := strings.Join(list, ",")
+	if !(endpoint{18001, custom}).valid() || (endpoint{18001, custom + ",extra"}).valid() {
+		t.Fatal("system bypass budget must count only custom entries")
 	}
 }
