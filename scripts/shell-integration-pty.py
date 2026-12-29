@@ -365,6 +365,9 @@ def run_suite(args, parser):
                         assert journal.read_text() == "interrupted\n"
                         journal.unlink()
                     action(second, "enable")
+                    # The command marker precedes the prompt hook. Observe each
+                    # reactivation before corrupting the next session file.
+                    second.command(assert_cmd('"$http_proxy" = http://127.0.0.1:17891'))
                 request = endpoint.with_name("request")
                 original = request.read_bytes()
                 request.write_text("interrupted\n")
