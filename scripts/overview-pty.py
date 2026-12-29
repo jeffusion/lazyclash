@@ -1578,6 +1578,8 @@ def exercise_profile_state(preview, terminal, output, words, profile, scenario, 
 
 
 def open_terminal_settings(terminal, words, *, manual=False):
+    # The initial compact frame can show the same heading at a different position.
+    terminal.wait_until(lambda: "".join(terminal.screen.cells[-1]).strip(), "Missing full-height overview footer")
     terminal.click(*heading_point(terminal, words["dashboard.overview.network"]))
     # Both cards are named Proxy Settings. Wait for the actual settings row.
     terminal.wait("17897 ❯")
