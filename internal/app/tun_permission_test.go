@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,53 @@ import (
 	"github.com/nelvko/lazyclash/internal/service/tun"
 	"github.com/nelvko/lazyclash/internal/testutil"
 )
+
+func TestTUNFormerUserGrantDoesNotAuthorizeHost(t *testing.T) {
+	for name, enabled := range map[string]bool{"saved-off": false, "saved-on": true} {
+		t.Run(name, func(t *testing.T) {
+			a, svc := installedApp(t)
+			s := attachTUN(t, a, svc)
+			s.scope = service.User
+			if enabled {
+				testutil.NoError(t, a.SetTUN(t.Context(), true))
+			}
+			// Use the real grant check with a record from the single-UID layout.
+			a.tunNetwork = nil
+			m, before, err := a.loadCurrent()
+			testutil.NoError(t, err)
+			bin, _, _ := a.paths()
+			path := filepath.Join(a.Home, "installation", service.InstanceFile)
+			raw, err := json.Marshal(map[string]string{"id": m.ID, "backend": m.Backend, "tun_key": strings.Repeat("a", 48)})
+			testutil.NoError(t, err)
+			write(t, path, raw)
+
+			if enabled && os.Geteuid() != 0 {
+				if err := a.ServiceLifecycle(t.Context(), "prepare"); err == nil || !strings.Contains(err.Error(), "requires new authorization") {
+					t.Fatalf("unexpected launch decision for an old TUN policy: %v", err)
+				}
+			}
+			s.active = true
+			var issue *diag.Error
+			if err := a.SetTUN(t.Context(), true); !errors.As(err, &issue) || issue.Code != "diagnostic.runtime.tunAuthorization" {
+				t.Fatalf("expected explicit host authorization, got %v", err)
+			}
+			current, after, err := a.loadCurrent()
+			testutil.NoError(t, err)
+			now, _, _ := a.paths()
+			if current.networkAdmin || now != bin || !bytes.Equal(read(t, path), raw) {
+				t.Fatal("an old user TUN record was promoted to a host grant")
+			}
+			if current.TUN != enabled || after.target != before.target || !bytes.Equal(after.raw, before.raw) {
+				t.Fatal("rejected activation changed the saved policy or configuration")
+			}
+			if !s.active || len(s.actions) != 0 || s.installs != 1 || s.removes != 0 {
+				t.Fatal("rejected activation disturbed the running proxy")
+			}
+			assertMissing(t, filepath.Join(a.Home, permissionJournalName))
+			assertMissing(t, filepath.Join(a.Home, "apply-pending.json"))
+		})
+	}
+}
 
 func TestTUNPermissionJournalPreservesUnpublishedGrantAndRejectsDifferentTargets(t *testing.T) {
 	a, svc := installedApp(t)
