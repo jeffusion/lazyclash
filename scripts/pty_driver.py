@@ -38,7 +38,7 @@ os.execv(sys.argv[5], sys.argv[5:])
 
 
 def char_width(char):
-    if unicodedata.combining(char) or char in "\ufe0e\ufe0f\u200d":
+    if unicodedata.combining(char) or char in "\u034f\ufe0e\ufe0f\u200d":
         return 0
     return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
 
@@ -183,6 +183,10 @@ class Screen:
                 self.x = max(0, self.x - 1)
             elif char == "\t":
                 self.x = min(self.columns - 1, (self.x // 8 + 1) * 8)
+            elif char == "\u034f":
+                # The terminal writer can separate a wide icon and VS15
+                # with a combining grapheme joiner. It paints no cell.
+                continue
             elif ord(char) >= 32 and char != "\x7f":
                 width = char_width(char)
                 if width == 0:

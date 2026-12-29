@@ -452,6 +452,12 @@ class PollingTests(unittest.TestCase):
 
 
 class ScreenLookupTests(unittest.TestCase):
+    def test_grapheme_joiner_does_not_shift_or_split_the_wide_icon(self):
+        screen = smoke.Screen(10, 1)
+        screen.feed("⚡\u034f\ufe0eX".encode())
+        self.assertEqual(screen.cells[0][:3], ["⚡︎", "", "X"])
+        self.assertEqual(screen.find_text("X"), (2, 0))
+
     def test_literal_matches_keep_visual_order_and_cell_coordinates(self):
         screen = smoke.Screen(20, 3)
         screen.feed("中文 é X\r\nX 中文\r\nX".encode())
