@@ -264,6 +264,20 @@ exit 0
 	}
 }
 
+func TestBashExportedPromptIsSafeInChildWithoutIntegration(t *testing.T) {
+	script, _ := hookFixture(t, "bash")
+	runHookShell(t, "bash", fmt.Sprintf(`
+export PROMPT_COMMAND=': original_prompt'
+. %s || exit 1
+. %s || exit 2
+bash --noprofile --norc -uc '
+    case $PROMPT_COMMAND in *original_prompt*) ;; *) exit 3 ;; esac
+    eval "$PROMPT_COMMAND"
+' || exit 4
+exit 0
+`, hookQuote(script), hookQuote(script)))
+}
+
 func TestBashPromptArrayAndStatusPreserved(t *testing.T) {
 	script, _ := hookFixture(t, "bash")
 	runHookShell(t, "bash", fmt.Sprintf(`

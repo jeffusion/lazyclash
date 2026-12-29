@@ -82,13 +82,16 @@ __lazyclash_load() {
         __lazyclash_names=(no_proxy NO_PROXY http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY)
     fi
     export LAZYCLASH_SHELL_SESSION="$__lazyclash_pid:$__lazyclash_session"
+    # An already exported PROMPT_COMMAND also runs in child shells without
+    # the hook. A case statement preserves the previous command's status.
+    local __lc_prompt='case ${__lazyclash_dir:-} in ?*) __lazyclash_prompt "$?" && : ;; esac'
     case $__lc_flags in
         -a*)
             for __lc_entry in "${PROMPT_COMMAND[@]}"; do case $__lc_entry in *'__lazyclash_prompt '*) __lc_found=1 ;; esac; done
-            if [ "$__lc_found" = 0 ]; then PROMPT_COMMAND+=( '__lazyclash_prompt "$?" && :' ); fi
+            if [ "$__lc_found" = 0 ]; then PROMPT_COMMAND+=( "$__lc_prompt" ); fi
             ;;
         *) case ${PROMPT_COMMAND:-} in *'__lazyclash_prompt '*) ;; *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
-}__lazyclash_prompt \"\$?\" && :" ;; esac ;;
+}$__lc_prompt" ;; esac ;;
     esac
     # Bash has no additive EXIT hook; never replace an existing user trap.
     if [ -z "$(trap -p EXIT)" ]; then trap '__lazyclash_cleanup' EXIT; fi
